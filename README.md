@@ -1,93 +1,298 @@
 # VentureScope
 
+VentureScope is an MVP for explainable startup financial modeling. The product accepts a free-form business idea, optional documents, missing external facts from the web, and produces a deterministic preliminary model with assumptions, evidence, and uncertainty markers.
 
+Current repository status: project skeleton. The folders, interfaces, and infra scaffolding are already laid out; the domain logic is the next implementation step.
 
-## Getting started
+## Product Goal
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+The system should help a founder or investor answer a practical question:
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+> "If this startup or offline business is launched in a specific region with a specific model, what does the rough financial picture look like, and which assumptions drive it most?"
 
-## Add your files
+The MVP is intentionally narrow:
 
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+- no multi-agent system;
+- no custom RAG pipeline;
+- no LLM-based math;
+- no heavy backend split;
+- one orchestration layer, tool adapters, and a deterministic financial core.
 
+## Architecture Principles
+
+The architecture is built around a few strict rules:
+
+1. `schema.py` is the central contract.
+   Every module should read and write the same normalized data model.
+2. LLMs collect and normalize information, but do not calculate formulas.
+   Financial metrics are computed only inside the deterministic calculator.
+3. External integrations are isolated behind interfaces.
+   OpenAI retrieval, LLM calls, and web search providers live in adapters and can be replaced later.
+4. Old calculations must stay reproducible.
+   Web lookup results are snapshotted in project storage and reused unless the user explicitly requests fresh data.
+5. Cost must be visible.
+   Token usage and estimated dollar cost are part of the report payload for audit and product economics tracking.
+
+## High-Level Flow
+
+The target request pipeline is:
+
+1. User enters the idea and optional project details in Streamlit.
+2. The orchestrator classifies the business archetype and identifies missing high-impact inputs.
+3. If documents were uploaded, retrieval finds relevant fragments.
+4. Extractors normalize facts from user input and document evidence.
+5. Web lookup fills only external mutable facts such as rent, salaries, population, API pricing, or regulatory thresholds.
+6. If a parameter is high-impact and still unreliable, the system asks the user instead of silently guessing.
+7. The normalized model is passed into the deterministic calculator.
+8. The report layer assembles metrics, assumptions, sources, uncertainty, and token usage.
+9. The UI renders the result and allows recalculation with fresh data.
+
+In shorthand:
+
+```text
+Streamlit UI
+  -> orchestrator
+  -> retrieval / extractors / web lookup
+  -> normalized schema
+  -> deterministic calculator
+  -> report payload
+  -> UI rendering
 ```
-cd existing_repo
-git remote add origin https://gitlab.com/vit.belov87/venturescope.git
-git branch -M main
-git push -uf origin main
+
+## Core Components
+
+### `schema.py`
+
+This is the most important file in the system. It is the shared contract across UI, orchestration, retrieval, extraction, calculation, and reporting.
+
+The first real implementation should define the core entities for:
+
+- sourced values and evidence references;
+- business archetype and normalized input model;
+- financial metrics;
+- assumptions and report payload;
+- `TokenUsage` for prompt tokens, completion tokens, and estimated `cost_usd`;
+- web lookup snapshots and stored evidence fragments.
+
+Why this matters:
+
+- it prevents each module from inventing its own shape;
+- it keeps calculations reproducible;
+- it makes explanations and audits possible;
+- it reduces coupling between orchestration and vendor SDKs.
+
+### `orchestrator.py`
+
+The orchestrator coordinates the full request lifecycle. It should contain workflow logic, not SDK details and not financial formulas.
+
+Responsibilities:
+
+- choose business archetype;
+- decide when to retrieve documents;
+- decide when to use web lookup;
+- enforce `web -> default -> ask user`;
+- decide whether to reuse stored snapshots or fetch fresh data;
+- assemble the normalized input for the calculator;
+- trigger report assembly.
+
+### `retrieval.py` and `adapters/openai_retrieval.py`
+
+Document search is planned via managed OpenAI retrieval. The public service layer should expose a stable internal API, while the OpenAI-specific details remain in the adapter.
+
+This separation is deliberate: if retrieval backend changes later, the orchestrator should not need a rewrite.
+
+### `extractors.py`
+
+Extractors pull structured facts from:
+
+- user-provided text;
+- retrieved document fragments;
+- later, possibly structured web snippets.
+
+The extractor layer is responsible for normalization, not for final financial reasoning.
+
+### `web_lookup.py` and `adapters/search_backend.py`
+
+Web lookup is a narrow fact lookup layer, not a generic research engine. It should only fetch mutable external facts that materially improve the estimate.
+
+Examples:
+
+- rent benchmarks;
+- salary ranges;
+- city population;
+- API prices;
+- tariffs or regulatory thresholds.
+
+Required behavior:
+
+- every web-derived value has a source and timestamp/freshness;
+- noisy or low-quality results fall back to trusted defaults;
+- high-impact unresolved parameters trigger a user question;
+- raw web evidence is stored in project snapshots for idempotent replay.
+
+### `calculator.py` and `calculators/`
+
+This is the deterministic financial core. No LLM should perform formulas here.
+
+The calculator layer will compute metrics such as:
+
+- CAPEX;
+- OPEX;
+- gross margin;
+- CAC;
+- LTV;
+- break-even;
+- runway;
+- payback period.
+
+Archetype-specific formulas are separated into:
+
+- `calculators/saas_subscription.py`
+- `calculators/offline_rental.py`
+
+This keeps the core extensible without turning the orchestrator into a branching mess.
+
+### `report.py`
+
+The report layer assembles the final presentation model for the UI. It should combine:
+
+- key metrics;
+- normalized inputs;
+- assumptions;
+- sources;
+- uncertainty flags;
+- token usage and estimated run cost;
+- next-step validation hints.
+
+### `adapters/local_project_store.py`
+
+Project storage is file-based in the MVP and backed by local volume on the server.
+
+It should persist:
+
+- uploaded file references;
+- project metadata;
+- normalized inputs;
+- calculator outputs;
+- report payloads;
+- web lookup snapshots and raw evidence;
+- token usage audit data.
+
+This is what enables reopening an old project without silently changing results because the web changed in the meantime.
+
+### `app.py`
+
+The UI layer is a Streamlit chat-style application. It should remain thin and presentation-oriented.
+
+Main UI responsibilities:
+
+- accept free-form business input;
+- upload files;
+- show pipeline progress;
+- display metrics, assumptions, and sources;
+- show missing parameters;
+- expose "Recalculate with fresh data";
+- show a technical footer with token usage and run cost.
+
+## Ask vs Assume Rule
+
+The system should ask the user only when a parameter:
+
+- materially changes the model;
+- represents a founder decision;
+- strongly affects the outcome and cannot be trusted from docs/web/defaults.
+
+The system should assume or look up a value when it is:
+
+- an external market benchmark;
+- discoverable from uploaded documents;
+- discoverable from public web sources;
+- safely replaceable with a default range.
+
+Required fallback chain:
+
+```text
+web lookup -> trusted default -> ask user
 ```
 
-## Integrate with your tools
+## Repository Layout
 
-* [Set up project integrations](https://gitlab.com/vit.belov87/venturescope/-/settings/integrations)
+```text
+src/venturescope/
+  app.py                  Streamlit UI entrypoint
+  config.py               application settings
+  schema.py               central data contract
+  ports.py                interfaces for adapters
+  orchestrator.py         workflow coordination
+  extractors.py           structured fact extraction
+  retrieval.py            retrieval service layer
+  web_lookup.py           external fact lookup logic
+  calculator.py           financial calculation facade
+  report.py               final report assembly
+  calculators/            archetype-specific formulas
+  adapters/               OpenAI/search/storage integrations
+  prompts/                prompt templates
+  resources/defaults.yml  trusted default ranges and medians
 
-## Collaborate with your team
+tests/
+  unit/                   formula and schema tests
+  integration/            orchestration and adapter boundary tests
+  smoke/                  app/container startup checks
 
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+infra/
+  compose/                production Docker Compose config
+  caddy/                  reverse proxy config
+  deploy/                 deployment script for single VM
+```
 
-## Test and Deploy
+## Runtime And Deployment
 
-Use the built-in continuous integration in GitLab.
+The current deployment target is intentionally simple:
 
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
+- Python 3.12
+- Poetry for dependency management
+- Streamlit app container
+- Caddy reverse proxy
+- Docker Compose on a single Linux VM
+- GitLab CI for lint, test, build, and manual production deploy
 
-***
+Pipeline shape:
 
-# Editing this README
+1. `lint`
+2. `test`
+3. `build` Docker image
+4. `deploy_prod` as a manual job from `main`
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+This is enough for an MVP and keeps operational complexity under control while preserving a clean upgrade path to a split API or worker model later.
 
-## Suggestions for a good README
+## Local Setup
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+1. Install Python 3.12 and Poetry.
+2. Copy `.env.example` to `.env`.
+3. Run `poetry install`.
+4. Start the app with:
 
-## Name
-Choose a self-explaining name for your project.
+```bash
+poetry run streamlit run src/venturescope/app.py
+```
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+Useful commands:
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+```bash
+make install
+make lint
+make test
+make run
+make lock
+```
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+## Current Status
 
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+The repository currently contains the project scaffold only:
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+- infra and packaging templates are in place;
+- module boundaries are defined;
+- `poetry.lock` has been generated;
+- application modules are still placeholders and need implementation.
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
-
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
-
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
-
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
-
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
-
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
-
-## License
-For open source projects, say how it is licensed.
-
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+The next implementation milestone is `schema.py`, because every other module depends on that contract.

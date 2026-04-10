@@ -1,0 +1,4 @@
+{$APP_BASE_URL} {
+    encode gzip zstd
+    reverse_proxy app:8501
+}

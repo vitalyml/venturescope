@@ -1,0 +1,61 @@
+stages:
+  - lint
+  - test
+  - build
+  - deploy_prod
+
+default:
+  before_script:
+    - pip install poetry==1.8.2
+    - poetry install --with dev
+
+lint:
+  image: python:3.12-slim
+  stage: lint
+  script:
+    - poetry run ruff check .
+    - poetry run ruff format --check .
+    - poetry run mypy src
+
+test:
+  image: python:3.12-slim
+  stage: test
+  script:
+    - poetry run pytest
+
+build:
+  image: docker:24.0.5
+  stage: build
+  services:
+    - docker:24.0.5-dind
+  variables:
+    DOCKER_TLS_CERTDIR: "/certs"
+  before_script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login "$CI_REGISTRY" -u "$CI_REGISTRY_USER" --password-stdin
+  script:
+    - docker build -t "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA" -t "$CI_REGISTRY_IMAGE:main" .
+    - docker push "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA"
+    - docker push "$CI_REGISTRY_IMAGE:main"
+  rules:
+    - if: '$CI_COMMIT_BRANCH'
+
+deploy_prod:
+  image: alpine:3.20
+  stage: deploy_prod
+  before_script:
+    - apk add --no-cache openssh-client bash curl
+    - mkdir -p ~/.ssh
+    - echo "$DEPLOY_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+    - chmod 600 ~/.ssh/known_hosts
+    - eval "$(ssh-agent -s)"
+    - echo "$DEPLOY_SSH_PRIVATE_KEY" | tr -d '\r' | ssh-add -
+  script:
+    - scp infra/compose/docker-compose.prod.yml "$DEPLOY_USER@$DEPLOY_HOST:/opt/venturescope/docker-compose.prod.yml"
+    - scp infra/caddy/Caddyfile "$DEPLOY_USER@$DEPLOY_HOST:/opt/venturescope/Caddyfile"
+    - scp infra/deploy/deploy.sh "$DEPLOY_USER@$DEPLOY_HOST:/opt/venturescope/deploy.sh"
+    - ssh "$DEPLOY_USER@$DEPLOY_HOST" "chmod +x /opt/venturescope/deploy.sh && /opt/venturescope/deploy.sh"
+  environment:
+    name: production
+  when: manual
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
