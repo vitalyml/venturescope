@@ -1,5 +1,13 @@
-"""Streamlit entrypoint for the VentureScope user interface.
+"""Minimal Streamlit entrypoint."""
 
-This module will host chat-style interaction, file upload controls, status
-indicators, and final report rendering for a single project session.
-"""
+import streamlit as st
+
+
+def main() -> None:
+    st.set_page_config(page_title="VentureScope")
+    st.title("VentureScope")
+    st.write("Minimal project template.")
+
+
+if __name__ == "__main__":
+    main()

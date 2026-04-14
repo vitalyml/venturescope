@@ -1,25 +1,3 @@
-services:
-  app:
-    image: ${APP_IMAGE:-registry.gitlab.com/vit.belov87/venturescope:main}
-    container_name: venturescope-app
-    env_file:
-      - /opt/venturescope/.env
-    restart: unless-stopped
-    expose:
-      - "8501"
-    volumes:
-      - /opt/venturescope/data:/app/data
+# Docker Compose placeholder.
 
-  caddy:
-    image: caddy:2.8
-    container_name: venturescope-caddy
-    depends_on:
-      - app
-    restart: unless-stopped
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - /opt/venturescope/Caddyfile:/etc/caddy/Caddyfile:ro
-      - /opt/venturescope/data/caddy:/data
-      - /opt/venturescope/data/caddy-config:/config
+services: {}
