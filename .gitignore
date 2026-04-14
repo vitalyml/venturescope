@@ -214,3 +214,18 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Project-local files
+.DS_Store
+.idea/
+.vscode/
+
+.env.*
+!.env.example
+poetry.toml
+.streamlit/*.local
+
+data/
+logs/
+tmp/
+*.log
