@@ -25,5 +25,3 @@ notebooks/
 poetry install
 poetry run streamlit run src/venturescope/app.py
 ```
-
-Docker, GitLab CI, and deployment files are placeholders for now.
