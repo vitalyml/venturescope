@@ -1,0 +1,36 @@
+{
+  "name": "project_contract",
+  "display_name": "Project / Contract Model",
+  "description": "Large contracts, long sales cycles, and payment after delivery or milestones. Covers agencies, consulting, enterprise sales, custom development, and construction.",
+  "terminology": {
+    "price_per_unit": "average contract value",
+    "unit_name": "contract",
+    "units_per_month_initial": "contracts per month",
+    "variable_cost_per_unit": "direct cost per contract",
+    "acquisition_cost_per_customer": "customer acquisition cost"
+  },
+  "critical_parameters": [
+    "revenue_streams[0].price_per_unit",
+    "revenue_streams[0].units_per_month_initial",
+    "revenue_streams[0].variable_cost_per_unit",
+    "customer_dynamics.acquisition_cost_per_customer",
+    "core.opex_salaries_monthly",
+    "core.team_size"
+  ],
+  "sanity_ranges": {
+    "gross_margin_implied": [0.30, 0.60],
+    "labor_to_revenue_ratio": [0.40, 0.70]
+  },
+  "suggested_question_order": [
+    "price_per_unit",
+    "units_per_month_initial",
+    "team_size",
+    "opex_salaries_monthly",
+    "acquisition_cost_per_customer"
+  ],
+  "defaults_hints": {
+    "growth_pattern": "LINEAR",
+    "effective_tax_rate": 0.20,
+    "customer_dynamics_applicable": true
+  }
+}

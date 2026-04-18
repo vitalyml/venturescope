@@ -1,0 +1,1 @@
+"""Universal business schema models."""
