@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TypeVar
+from typing import TypeVar, cast
 
 from pydantic import BaseModel, Field
 
@@ -11,9 +11,10 @@ from venturescope.schema.base import Parameter
 T = TypeVar("T")
 
 
-def _empty_param(type_arg: type[T]) -> Parameter[T]:
+def _empty_param(_type_arg: type[T]) -> Parameter[T]:
     """Factory helper for Parameter defaults. Reduces boilerplate in schema definitions."""
-    return Field(default_factory=lambda: Parameter[type_arg]())
+    parameter_cls = cast(type[Parameter[T]], Parameter)
+    return Field(default_factory=lambda: parameter_cls())
 
 
 class CoreSchema(BaseModel):
