@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import inspect
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from pydantic import BaseModel
@@ -14,6 +14,9 @@ from venturescope.llm import (
     LLMInvalidOutputError,
     LLMTimeoutError,
 )
+
+if TYPE_CHECKING:
+    from langchain_openai import ChatOpenAI
 
 
 class DummySchema(BaseModel):
@@ -49,6 +52,7 @@ class _FakeChatModel:
         self._invoke_error = invoke_error
         self._structured = structured
         self.invoke_calls: list[tuple[Any, dict[str, Any]]] = []
+        self.structured_calls: list[tuple[type, dict[str, Any]]] = []
 
     def invoke(self, messages: Any, **kwargs: Any) -> Any:
         self.invoke_calls.append((messages, kwargs))
@@ -56,8 +60,9 @@ class _FakeChatModel:
             raise self._invoke_error
         return self._invoke_result
 
-    def with_structured_output(self, schema: type) -> _FakeStructured:
+    def with_structured_output(self, schema: type, **kwargs: Any) -> _FakeStructured:
         assert self._structured is not None
+        self.structured_calls.append((schema, kwargs))
         return self._structured
 
 
@@ -70,7 +75,7 @@ def _make_client(chat: _FakeChatModel) -> LangChainOpenAIClient:
         model="gpt-4o-mini",
         api_key="test-key",
         timeout=1.0,
-        chat_model=chat,  # type: ignore[arg-type]
+        chat_model=cast("ChatOpenAI", cast(object, chat)),
     )
 
 
@@ -163,6 +168,7 @@ def test_structured_returns_validated_schema_and_passes_temperature() -> None:
 
     assert isinstance(result, DummySchema)
     assert result.label == "ok"
+    assert chat.structured_calls == [(DummySchema, {"method": "function_calling"})]
     assert len(structured.invoke_calls) == 1
     _, kwargs = structured.invoke_calls[0]
     assert kwargs == {"temperature": 0.5}
