@@ -3,6 +3,7 @@
 from uuid import UUID, uuid4
 
 import streamlit as st
+import streamlit.components.v1 as components
 from sqlalchemy import text
 
 from venturescope.config import get_settings
@@ -18,6 +19,48 @@ from venturescope.db.engine import SessionLocal, get_engine
 from venturescope.extraction.extractor import BusinessSchemaExtractor
 from venturescope.llm.factory import build_llm
 from venturescope.router.factory import build_router
+
+_CHAT_INPUT_FOCUS_FLAG = "restore_chat_input_focus"
+_CHAT_INPUT_SELECTOR = 'textarea[aria-label="Your message"]:not([disabled])'
+
+
+def _request_chat_input_focus() -> None:
+    st.session_state[_CHAT_INPUT_FOCUS_FLAG] = True
+
+
+def _maybe_restore_chat_input_focus() -> None:
+    if not st.session_state.pop(_CHAT_INPUT_FOCUS_FLAG, False):
+        return
+
+    components.html(
+        f"""
+        <script>
+        const selector = { _CHAT_INPUT_SELECTOR!r };
+        const focusChatInput = () => {{
+            const input = window.parent.document.querySelector(selector);
+            if (!input) return false;
+            input.focus();
+            const valueLength = input.value?.length ?? 0;
+            if (typeof input.setSelectionRange === "function") {{
+                input.setSelectionRange(valueLength, valueLength);
+            }}
+            return window.parent.document.activeElement === input;
+        }};
+
+        if (!focusChatInput()) {{
+            let attempts = 0;
+            const timer = window.setInterval(() => {{
+                attempts += 1;
+                if (focusChatInput() || attempts >= 20) {{
+                    window.clearInterval(timer);
+                }}
+            }}, 100);
+        }};
+        </script>
+        """,
+        height=0,
+        width=0,
+    )
 
 
 @st.cache_resource
@@ -125,6 +168,7 @@ def main() -> None:
             st.session_state.pop("conversation_id", None)
             st.session_state.pop("turn_in_flight", None)
             st.session_state.pop("pending_prompt", None)
+            st.session_state.pop(_CHAT_INPUT_FOCUS_FLAG, None)
             st.query_params.clear()
             st.rerun()
 
@@ -140,6 +184,7 @@ def main() -> None:
                     st.session_state["conversation_id"] = c.id
                     st.session_state.pop("turn_in_flight", None)
                     st.session_state.pop("pending_prompt", None)
+                    st.session_state.pop(_CHAT_INPUT_FOCUS_FLAG, None)
                     st.query_params["conv"] = str(c.id)
                     st.rerun()
         except Exception:
@@ -214,9 +259,11 @@ def main() -> None:
             st.session_state.pop(id_key, None)
             st.session_state["turn_in_flight"] = False
             st.session_state.pop("pending_prompt", None)
+            _request_chat_input_focus()
             st.rerun()
     else:
         prompt = st.chat_input("Your message", disabled=False, key="chat_input")
+        _maybe_restore_chat_input_focus()
         if prompt:
             st.session_state["turn_in_flight"] = True
             st.session_state["pending_prompt"] = prompt

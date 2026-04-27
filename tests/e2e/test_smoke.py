@@ -24,6 +24,12 @@ WAIT_REPLY_FN = (
     " && /subscription/i.test(m.innerText)"
     " && m.innerText.includes('?'))"
 )
+WAIT_CHAT_INPUT_FOCUS_FN = (
+    "() => {"
+    "const el = document.querySelector(\"textarea[aria-label='Your message']\");"
+    "return !!el && !el.disabled && document.activeElement === el;"
+    "}"
+)
 
 
 def _wait_for_history_loaded(page: Page, timeout_ms: int = 15_000) -> None:
@@ -48,6 +54,10 @@ def _last_assistant_text(page: Page) -> str:
 def _wait_for_assistant_reply(page: Page, timeout_ms: int = 30_000) -> str:
     page.wait_for_function(WAIT_REPLY_FN, timeout=timeout_ms)
     return _last_assistant_text(page)
+
+
+def _wait_for_chat_input_focus(page: Page, timeout_ms: int = 10_000) -> None:
+    page.wait_for_function(WAIT_CHAT_INPUT_FOCUS_FN, timeout=timeout_ms)
 
 
 def test_new_chat_classify_and_ask(streamlit_server: str, page: Page) -> None:
@@ -91,6 +101,7 @@ def test_turn_in_progress_disables_input(streamlit_server: str, page: Page) -> N
     expect(textarea).to_be_disabled(timeout=500)
     _wait_for_assistant_reply(page, timeout_ms=10_000)
     expect(textarea).to_be_enabled(timeout=10_000)
+    _wait_for_chat_input_focus(page)
 
 
 def test_history_persists_across_reload(streamlit_server: str, page: Page) -> None:
