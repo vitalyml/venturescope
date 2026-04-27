@@ -1,9 +1,0 @@
-- generic [ref=e3]:
-  - banner [ref=e4]:
-    - generic [ref=e7]:
-      - button "Deploy" [ref=e9] [cursor=pointer]:
-        - generic [ref=e11]: Deploy
-      - button "Main menu" [ref=e13] [cursor=pointer]:
-        - img [ref=e14]
-  - alert [ref=e22]:
-    - paragraph [ref=e27]: Database is unavailable. Run 'make db-up' and reload the page.
