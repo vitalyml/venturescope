@@ -4,11 +4,21 @@ version = "0.1.0"
 description = "MVP for explainable startup financial modeling."
 authors = []
 readme = "README.md"
-packages = [{ include = "venturescope", from = "src" }]
+packages = [
+    { include = "venturescope", from = "src" },
+    { include = "yb" },
+]
 
 [tool.poetry.dependencies]
 python = "^3.12"
 streamlit = "^1.44.0"
+langgraph = "^1.1.0"
+langchain-core = "^1.0.0"
+langchain-litellm = "^0.6.0"
+langchain-tavily = "^0.2.0"
+pydantic = "^2.9.0"
+pydantic-settings = "^2.6.0"
+python-dotenv = "^1.1.0"
 
 [tool.poetry.group.dev.dependencies]
 ruff = "^0.11.5"
