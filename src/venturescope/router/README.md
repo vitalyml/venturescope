@@ -1,0 +1,170 @@
+# Router
+
+`venturescope.router` выбирает бизнес-профиль для идеи пользователя.
+
+Главная задача роутера - понять, к какому concrete profile из
+`src/venturescope/schema/profiles` относится идея. Если по первому описанию это
+непонятно, роутер задает один или несколько уточняющих вопросов.
+
+## Общая идея
+
+Роутер состоит из двух разных LLM-ролей:
+
+- **Agent** ведет диалог. Он решает, что делать дальше: классифицировать идею,
+  спросить пользователя или завершить работу.
+- **Classifier** не ведет диалог. Он получает идею и контекст, выбирает один
+  label профиля и через `logprobs` дает распределение вероятностей по всем
+  профилям.
+
+Это разделение важно. Agent отвечает за процесс и вопросы, а Classifier - за
+более стабильную оценку профилей. Финальный ответ строится не только из текста
+агента, но и из последнего распределения classifier.
+
+## Как проходит один диалог
+
+1. `start_router_dialog()` загружает профили из JSON, назначает им короткие
+   labels `A`, `B`, `C` и создает `RouterSession`.
+2. `continue_router_dialog()` вызывает agent model.
+3. Agent вызывает один из рабочих инструментов:
+   `classify`, `ask_user` или `submit_final_answer`.
+4. Если вызван `classify`, `dialog.py` запускает `classifier.py`. Результат
+   сохраняется в `session.last_distribution`.
+5. Если вызван `ask_user`, роутер возвращает `RouterStep` со статусом
+   `question`. Вопрос содержит короткое поле `reason`, зачем он нужен.
+6. Когда пользователь отвечает, этот ответ записывается в историю как tool
+   response, и `continue_router_dialog()` продолжает цикл.
+7. Когда agent вызывает `submit_final_answer`, роутер возвращает `RouterResult`.
+
+Упрощенно:
+
+```text
+user idea
+  -> RouterSession
+  -> agent decides next action
+  -> classifier scores profiles OR router asks user
+  -> agent decides again
+  -> RouterResult
+```
+
+## Состояние
+
+Вся память диалога лежит в `RouterSession`.
+
+Самые важные поля:
+
+- `messages` - история для Chat Completions, включая system prompt, tool calls и
+  tool responses.
+- `dialogue` - человекочитаемая история для UI: что написал пользователь и что
+  спросил роутер.
+- `last_distribution` - последняя вероятность по профилям от classifier.
+- `needs_classification` - флаг, что перед финальным ответом нужен свежий
+  `classify` с текущим контекстом.
+- `pending_question` - вопрос, на который сейчас нужен ответ пользователя.
+- `pending_tool_call_id` - id tool call, к которому нужно привязать ответ
+  пользователя.
+
+Важно: после каждого вызова берите новую `session` из `RouterStep`. В ней лежит
+обновленное состояние.
+
+## Публичный API
+
+Обычный ручной цикл:
+
+```python
+from venturescope.router import continue_router_dialog, start_router_dialog
+
+session = start_router_dialog("B2B SaaS для аналитики маркетинга")
+step = continue_router_dialog(session)
+
+if step.question:
+    step = continue_router_dialog(step.session, "Команды маркетинга платят подписку")
+
+if step.result:
+    print(step.result.selected_profiles)
+```
+
+Автоматический цикл, если ответы можно получить из функции:
+
+```python
+from venturescope.router import run_router_dialog
+
+result = run_router_dialog(
+    "Маркетплейс услуг для ремонта",
+    answer_provider=lambda question: "Клиенты платят комиссию с заказа",
+)
+```
+
+Ручная проверка через Streamlit:
+
+```bash
+poetry run venturescope-router
+```
+
+## Что возвращает роутер
+
+`continue_router_dialog()` возвращает `RouterStep`.
+
+Возможные варианты:
+
+- `status = question` - нужно показать пользователю `step.question`.
+- `status = complete` - работа завершена, результат лежит в `step.result`.
+- `status = error` - произошла ошибка, детали лежат в `step.error` и
+  `step.result.error`.
+
+Финальный `RouterResult` содержит:
+
+- `selected_profiles` - выбранные concrete profiles, максимум два.
+- `all_profile_probabilities` - последняя вероятность по всем профилям.
+- `agent_confidence` - общая уверенность агента в финальном ответе.
+- `dialogue` - история вопросов и ответов.
+- `reasoning` - короткое объяснение финального выбора.
+
+## Объяснения действий
+
+Отдельного protocol tool для объяснений нет. Короткие объяснения лежат прямо в
+рабочих действиях:
+
+- `ask_user.reason` - почему сейчас нужен этот вопрос.
+- `submit_final_answer.reasoning` - почему выбран финальный набор профилей.
+
+## Как выбираются профили
+
+Профили лежат в `src/venturescope/schema/profiles`.
+
+`profiles.py`:
+
+- читает все JSON-файлы профилей;
+- пропускает `generic`, потому что финальный ответ должен быть конкретным;
+- назначает профилям labels `A`, `B`, `C` для classifier.
+
+`classifier.py` просит модель ответить ровно одним label. Затем берет logprobs
+по допустимым labels, сглаживает вероятности и переводит их в проценты, сумма
+которых равна 100.
+
+Если classifier уверен достаточно сильно, agent обычно завершает диалог. Если
+распределение размыто или идея слишком общая, agent задает уточняющий вопрос.
+
+## Файлы модуля
+
+- `dialog.py` - главный контроллер цикла. Здесь исполняются tool calls и
+  меняется состояние сессии.
+- `agent.py` - один вызов agent model и нормализация tool calls.
+- `classifier.py` - классификация идеи по профилям через single-token label и
+  `logprobs`.
+- `profiles.py` - загрузка JSON-профилей и подготовка контекста для prompt.
+- `prompts.py` - system prompt для agent.
+- `tools.py` - JSON-схемы инструментов agent.
+- `models.py` - Pydantic-модели публичного контракта.
+- `config.py` - модели, лимиты и числовые настройки.
+- `app.py` - Streamlit UI для ручной проверки.
+
+## Лимиты и fallback
+
+- `DEFAULT_MAX_QUESTIONS` ограничивает число вопросов пользователю.
+- `DEFAULT_MAX_ITERATIONS` ограничивает внутренний цикл agent/tool calls.
+- Если agent не смог нормально завершить сценарий, роутер пытается собрать
+  fallback-результат из `last_distribution`.
+- После ответа пользователя router не принимает `submit_final_answer` до нового
+  вызова `classify`, чтобы не использовать старое распределение вероятностей.
+- Для реальных вызовов нужен OpenAI-клиент. В тестах можно передать fake
+  `client` в `continue_router_dialog()` или `run_router_dialog()`.

@@ -1,0 +1,434 @@
+"""Dialog controller for the independent router module."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from typing import Any
+
+from loguru import logger
+from openai import OpenAI
+
+from venturescope.config import get_settings
+from venturescope.router.agent import (
+    AgentToolCall,
+    parse_tool_arguments,
+    run_agent_turn,
+)
+from venturescope.router.classifier import (
+    classify,
+    high_confidence_threshold,
+)
+from venturescope.router.config import (
+    DEFAULT_AGENT_MODEL,
+    DEFAULT_CLASSIFIER_MODEL,
+    DEFAULT_MAX_QUESTIONS,
+    GENERIC_PROFILE_NAME,
+    LABEL_PROB_SMOOTHING,
+    MAX_SELECTED_PROFILES,
+)
+from venturescope.router.models import (
+    AnswerKind,
+    AnswerOption,
+    DialogueTurn,
+    ProfileMatch,
+    RouterQuestion,
+    RouterResult,
+    RouterSession,
+    RouterStep,
+    RouterStepStatus,
+    UserAnswer,
+)
+from venturescope.router.profiles import (
+    assign_profile_labels,
+    build_profile_context,
+    load_router_profiles,
+)
+from venturescope.router.prompts import build_system_prompt
+from venturescope.router.tools import build_tools
+
+OPENAI_API_KEY_ERROR = (
+    "OpenAI API key is not configured. Set OPENAI_API_KEY in the environment "
+    "or in the project .env file, or pass an OpenAI-compatible client."
+)
+
+
+def start_router_dialog(
+    initial_idea: str,
+    *,
+    max_questions: int = DEFAULT_MAX_QUESTIONS,
+    agent_model: str = DEFAULT_AGENT_MODEL,
+    classifier_model: str = DEFAULT_CLASSIFIER_MODEL,
+    label_prob_smoothing: float = LABEL_PROB_SMOOTHING,
+) -> RouterSession:
+    profiles = load_router_profiles()
+    label_to_profile = assign_profile_labels(profiles)
+    profile_context = build_profile_context(profiles)
+    system_prompt = build_system_prompt(
+        profile_context=profile_context,
+        profile_names=list(label_to_profile.values()),
+        profile_count=len(label_to_profile),
+        max_questions=max_questions,
+        label_prob_smoothing=label_prob_smoothing,
+    )
+    tools = build_tools(list(label_to_profile.values()))
+    logger.info("router dialog started")
+    logger.info("router profiles loaded: {}", label_to_profile)
+    return RouterSession(
+        initial_idea=initial_idea,
+        label_to_profile=label_to_profile,
+        profile_context=profile_context,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": initial_idea},
+        ],
+        tools=tools,
+        dialogue=[DialogueTurn(role="user", content=initial_idea)],
+        max_questions=max_questions,
+        agent_model=agent_model,
+        classifier_model=classifier_model,
+        label_prob_smoothing=label_prob_smoothing,
+    )
+
+
+def continue_router_dialog(
+    session: RouterSession,
+    user_answer: UserAnswer | str | None = None,
+    *,
+    client: Any | None = None,
+) -> RouterStep:
+    session = _mutable_session_copy(session)
+
+    if session.pending_question is not None:
+        if user_answer is None:
+            return RouterStep(
+                status=RouterStepStatus.QUESTION,
+                session=session,
+                question=session.pending_question,
+            )
+        answer_step = _record_user_answer(session, user_answer)
+        if answer_step is not None:
+            return answer_step
+
+    try:
+        openai_client = _openai_client(client)
+    except RuntimeError as exc:
+        return _error_step(session, str(exc))
+
+    while session.iteration_count < session.max_iterations:
+        session.iteration_count += 1
+        logger.info("router agent call started; iteration={}", session.iteration_count)
+        try:
+            agent_turn = run_agent_turn(session, openai_client)
+        except Exception as exc:  # pragma: no cover - depends on OpenAI runtime.
+            logger.exception("router agent call failed")
+            return _error_step(session, str(exc))
+
+        if not agent_turn.tool_calls:
+            result = _fallback_final(
+                session,
+                (
+                    "Agent finished without submitting answer; derived profiles from "
+                    "last classification if available."
+                ),
+            )
+            return RouterStep(status=RouterStepStatus.COMPLETE, session=session, result=result)
+
+        session.messages.append(agent_turn.assistant_message)
+        for tool_call in agent_turn.tool_calls:
+            try:
+                step = _handle_tool_call(session, openai_client, tool_call)
+            except ValueError as exc:
+                logger.exception("router tool arguments parse failed")
+                return _error_step(session, str(exc))
+            except Exception as exc:
+                logger.exception("router tool execution failed")
+                return _error_step(session, str(exc))
+            if step is not None:
+                return step
+
+    result = _fallback_final(
+        session,
+        "Max iterations reached; derived profiles from last classification if available.",
+    )
+    return RouterStep(status=RouterStepStatus.COMPLETE, session=session, result=result)
+
+
+def run_router_dialog(
+    initial_idea: str,
+    answer_provider: Callable[[RouterQuestion], UserAnswer | str],
+    *,
+    max_questions: int = DEFAULT_MAX_QUESTIONS,
+    client: Any | None = None,
+) -> RouterResult:
+    session = start_router_dialog(initial_idea, max_questions=max_questions)
+    try:
+        openai_client = _openai_client(client)
+    except RuntimeError as exc:
+        error_step = _error_step(session, str(exc))
+        if error_step.result is None:  # pragma: no cover - _error_step always sets result.
+            raise AssertionError("_error_step returned no result") from exc
+        return error_step.result
+
+    while True:
+        step = continue_router_dialog(session, client=openai_client)
+        session = step.session
+        if step.result is not None:
+            return step.result
+        if step.question is None:
+            return RouterResult(
+                dialogue=session.dialogue,
+                reasoning="Router stopped without a question or final result.",
+                error="Router stopped without a question or final result.",
+            )
+
+        answer = answer_provider(step.question)
+        step = continue_router_dialog(session, answer, client=openai_client)
+        session = step.session
+        if step.result is not None:
+            return step.result
+
+
+def _openai_client(client: Any | None) -> Any:
+    """Return the provided client or construct one from loaded project settings."""
+    if client is not None:
+        return client
+
+    settings = get_settings()
+    if not settings.openai_api_key:
+        raise RuntimeError(OPENAI_API_KEY_ERROR)
+    return OpenAI(api_key=settings.openai_api_key)
+
+
+def _mutable_session_copy(session: RouterSession) -> RouterSession:
+    return session.model_copy(
+        update={
+            "messages": list(session.messages),
+            "dialogue": list(session.dialogue),
+        }
+    )
+
+
+def _handle_tool_call(
+    session: RouterSession,
+    client: Any,
+    tool_call: AgentToolCall,
+) -> RouterStep | None:
+    args = parse_tool_arguments(tool_call)
+    name = tool_call.name
+
+    if name == "classify":
+        result = classify(
+            client=client,
+            model=session.classifier_model,
+            idea=args["idea"],
+            context=args.get("context", ""),
+            label_to_profile=session.label_to_profile,
+            profile_context=session.profile_context,
+            smoothing=session.label_prob_smoothing,
+        )
+        session.last_distribution = result["distribution"]
+        session.needs_classification = False
+        _append_tool_result(session, tool_call.id, json.dumps(result, ensure_ascii=False))
+        return None
+
+    if name == "ask_user":
+        return _handle_ask_user(session, tool_call.id, args)
+
+    if name == "submit_final_answer":
+        if session.needs_classification:
+            _append_tool_result(
+                session,
+                tool_call.id,
+                (
+                    "Protocol error: call classify with the current idea and all "
+                    "user-confirmed context before submitting the final answer."
+                ),
+            )
+            session.messages.append(
+                {
+                    "role": "system",
+                    "content": (
+                        "Before submit_final_answer, call classify with the current "
+                        "idea and any user-confirmed context. Then submit the final "
+                        "answer using that latest distribution."
+                    ),
+                }
+            )
+            return None
+        return _handle_submit_final(session, args)
+
+    logger.error("router unknown tool: {}", name)
+    _append_tool_result(session, tool_call.id, f"Error: unknown tool '{name}'")
+    return None
+
+
+def _handle_ask_user(
+    session: RouterSession,
+    tool_call_id: str,
+    args: dict[str, Any],
+) -> RouterStep | None:
+    if session.question_count >= session.max_questions:
+        logger.warning("router question limit reached")
+        session.messages.append(
+            {
+                "role": "system",
+                "content": "Question limit reached. Submit the best final answer now.",
+            }
+        )
+        return None
+
+    question = RouterQuestion(
+        text=args["question"],
+        options=[
+            AnswerOption(id=f"opt_{index + 1}", label=label)
+            for index, label in enumerate(args.get("options", []))
+        ],
+        allow_free_text=True,
+        reason=args.get("reason"),
+    )
+    session.pending_question = question
+    session.pending_tool_call_id = tool_call_id
+    session.question_count += 1
+
+    session.dialogue.append(
+        DialogueTurn(
+            role="router",
+            content=question.text,
+            options=question.options,
+            reason=question.reason,
+        )
+    )
+    logger.info("router asked question: {}", question.model_dump())
+    return RouterStep(status=RouterStepStatus.QUESTION, session=session, question=question)
+
+
+def _handle_submit_final(session: RouterSession, args: dict[str, Any]) -> RouterStep:
+    profile_names = set(session.label_to_profile.values())
+    profiles = [
+        profile
+        for profile in args.get("profiles", [])
+        if profile in profile_names and profile != GENERIC_PROFILE_NAME
+    ][:MAX_SELECTED_PROFILES]
+
+    if not profiles:
+        result = _fallback_final(
+            session,
+            "Agent submitted no concrete profiles; derived fallback from last distribution.",
+        )
+    else:
+        distribution = session.last_distribution or {}
+        result = RouterResult(
+            selected_profiles=[
+                ProfileMatch(
+                    profile_name=profile,
+                    probability=distribution.get(profile, 0),
+                )
+                for profile in profiles
+            ],
+            all_profile_probabilities=distribution,
+            agent_confidence=args["confidence"],
+            dialogue=session.dialogue,
+            reasoning=args["reasoning"],
+        )
+    logger.info("router final profiles: {}", [p.model_dump() for p in result.selected_profiles])
+    return RouterStep(status=RouterStepStatus.COMPLETE, session=session, result=result)
+
+
+def _record_user_answer(
+    session: RouterSession,
+    user_answer: UserAnswer | str,
+) -> RouterStep | None:
+    if isinstance(user_answer, str):
+        answer = UserAnswer(kind=AnswerKind.TEXT, text=user_answer)
+    else:
+        answer = UserAnswer.model_validate(user_answer)
+
+    question = session.pending_question
+    tool_call_id = session.pending_tool_call_id
+    if question is None or tool_call_id is None:
+        return _error_step(session, "No pending router question to answer.")
+
+    selected_option_id = None
+    if answer.kind == AnswerKind.OPTION:
+        option_by_id = {option.id: option for option in question.options}
+        selected = option_by_id.get(answer.option_id or "")
+        if selected is None:
+            return _error_step(session, f"Unknown answer option: {answer.option_id}")
+        answer_text = selected.label
+        selected_option_id = selected.id
+    else:
+        if not question.allow_free_text:
+            return _error_step(session, "Free-text answer is not allowed for this question.")
+        answer_text = answer.text or ""
+
+    session.dialogue.append(
+        DialogueTurn(
+            role="user",
+            content=answer_text,
+            selected_option_id=selected_option_id,
+        )
+    )
+    session.messages.append(
+        {
+            "role": "tool",
+            "tool_call_id": tool_call_id,
+            "content": answer_text,
+        }
+    )
+    logger.info("router user answer recorded: {}", answer.model_dump())
+    session.pending_question = None
+    session.pending_tool_call_id = None
+    session.needs_classification = True
+    return None
+
+
+def _fallback_final(session: RouterSession, reasoning: str) -> RouterResult:
+    distribution = session.last_distribution or {}
+    profiles = _profiles_from_distribution(
+        distribution,
+        threshold=high_confidence_threshold(
+            len(session.label_to_profile),
+            session.label_prob_smoothing,
+        ),
+    )
+    if not profiles:
+        return RouterResult(
+            dialogue=session.dialogue,
+            reasoning=reasoning,
+            error="Router stopped before any concrete classification was available.",
+        )
+    return RouterResult(
+        selected_profiles=[
+            ProfileMatch(profile_name=profile, probability=distribution.get(profile, 0))
+            for profile in profiles
+        ],
+        all_profile_probabilities=distribution,
+        dialogue=session.dialogue,
+        reasoning=reasoning,
+    )
+
+
+def _profiles_from_distribution(distribution: dict[str, int], threshold: int) -> list[str]:
+    ranked = sorted(distribution.items(), key=lambda item: -item[1])
+    if not ranked:
+        return []
+    if ranked[0][1] >= threshold or len(ranked) == 1:
+        return [ranked[0][0]]
+    return [name for name, _ in ranked[:MAX_SELECTED_PROFILES]]
+
+
+def _append_tool_result(session: RouterSession, tool_call_id: str, content: str) -> None:
+    session.messages.append({"role": "tool", "tool_call_id": tool_call_id, "content": content})
+
+
+def _error_step(session: RouterSession, error: str) -> RouterStep:
+    logger.error("router error: {}", error)
+    result = RouterResult(
+        selected_profiles=[],
+        all_profile_probabilities=session.last_distribution or {},
+        dialogue=session.dialogue,
+        reasoning=error,
+        error=error,
+    )
+    return RouterStep(status=RouterStepStatus.ERROR, session=session, result=result, error=error)
