@@ -1,0 +1,35 @@
+{
+  "name": "marketplace_platform",
+  "display_name": "Marketplace / Platform Model",
+  "description": "The business earns a commission or take rate from transactions between two or more sides. GMV, take rate, and liquidity on both sides are critical. Covers marketplaces, aggregators, payment platforms, and gig platforms.",
+  "terminology": {
+    "price_per_unit": "commission per transaction (take rate x average GMV)",
+    "unit_name": "platform transaction",
+    "units_per_month_initial": "transactions per month",
+    "variable_cost_per_unit": "variable cost per transaction (processing, support)"
+  },
+  "critical_parameters": [
+    "revenue_streams[0].price_per_unit",
+    "revenue_streams[0].units_per_month_initial",
+    "customer_dynamics.acquisition_cost_per_customer",
+    "customer_dynamics.monthly_churn_rate",
+    "core.opex_salaries_monthly"
+  ],
+  "sanity_ranges": {
+    "gross_margin_implied": [0.50, 0.85],
+    "monthly_churn_rate": [0.02, 0.15],
+    "take_rate_implied": [0.05, 0.30]
+  },
+  "suggested_question_order": [
+    "price_per_unit",
+    "units_per_month_initial",
+    "acquisition_cost_per_customer",
+    "monthly_churn_rate",
+    "opex_salaries_monthly"
+  ],
+  "defaults_hints": {
+    "growth_pattern": "EXPONENTIAL",
+    "effective_tax_rate": 0.20,
+    "customer_dynamics_applicable": true
+  }
+}

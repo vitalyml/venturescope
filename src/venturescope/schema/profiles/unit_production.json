@@ -1,0 +1,34 @@
+{
+  "name": "unit_production",
+  "display_name": "Unit Production Model",
+  "description": "The business produces physical goods in batches and sells them wholesale or by unit. Unit cost, production volume, inventory turnover, and equipment CAPEX are critical. Covers manufacturing, CPG, hardware startups, and scaled craft production.",
+  "terminology": {
+    "price_per_unit": "unit sale price",
+    "unit_name": "product unit",
+    "units_per_month_initial": "units produced per month",
+    "variable_cost_per_unit": "unit cost"
+  },
+  "critical_parameters": [
+    "revenue_streams[0].price_per_unit",
+    "revenue_streams[0].units_per_month_initial",
+    "revenue_streams[0].variable_cost_per_unit",
+    "core.capex_initial",
+    "core.opex_salaries_monthly"
+  ],
+  "sanity_ranges": {
+    "gross_margin_implied": [0.20, 0.60],
+    "capex_to_annual_revenue_ratio": [0.15, 1.0]
+  },
+  "suggested_question_order": [
+    "price_per_unit",
+    "variable_cost_per_unit",
+    "units_per_month_initial",
+    "capex_initial",
+    "opex_salaries_monthly"
+  ],
+  "defaults_hints": {
+    "growth_pattern": "LINEAR",
+    "effective_tax_rate": 0.20,
+    "customer_dynamics_applicable": false
+  }
+}
