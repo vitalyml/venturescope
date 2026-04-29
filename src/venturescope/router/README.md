@@ -100,6 +100,22 @@ result = run_router_dialog(
 poetry run venturescope-router
 ```
 
+Оценка на фиксированном calibration dataset:
+
+```bash
+poetry run venturescope-router-eval
+```
+
+Или из notebook:
+
+```python
+from venturescope.router import format_evaluation_summary, run_and_save_evaluation
+
+rows, summary, path = run_and_save_evaluation()
+print(path)
+print(format_evaluation_summary(summary))
+```
+
 ## Что возвращает роутер
 
 `continue_router_dialog()` возвращает `RouterStep`.
@@ -154,6 +170,8 @@ poetry run venturescope-router
 - `profiles.py` - загрузка JSON-профилей и подготовка контекста для prompt.
 - `prompts.py` - system prompt для agent.
 - `tools.py` - JSON-схемы инструментов agent.
+- `evaluator.py` - scripted calibration dataset, запуск реального dialog API и
+  сводные метрики качества.
 - `models.py` - Pydantic-модели публичного контракта.
 - `config.py` - модели, лимиты и числовые настройки.
 - `app.py` - Streamlit UI для ручной проверки.
