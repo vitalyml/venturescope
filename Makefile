@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 
-COMPOSE_DEV := infra/compose/docker-compose.dev.yml
+COMPOSE_FILE ?= infra/compose/docker-compose.dev.yml
 
 .PHONY: help install lint run lock db-up db-down db-reset migrate browsers test e2e
 
@@ -19,13 +19,13 @@ lock: ## Regenerate poetry.lock
 	poetry lock
 
 db-up: ## Start Postgres container (dev)
-	docker compose -f $(COMPOSE_DEV) up -d --wait
+	docker compose -f $(COMPOSE_FILE) up -d --wait
 
 db-down: ## Stop Postgres container (dev)
-	docker compose -f $(COMPOSE_DEV) down
+	docker compose -f $(COMPOSE_FILE) down
 
 db-reset: ## Wipe Postgres volume (dev) — does not restart
-	docker compose -f $(COMPOSE_DEV) down -v
+	docker compose -f $(COMPOSE_FILE) down -v
 
 migrate: ## Run Alembic migrations and set up LangGraph checkpointer schema
 	poetry run alembic upgrade head

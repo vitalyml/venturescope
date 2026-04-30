@@ -1,0 +1,20 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: venturescope_postgres_e2e
+    environment:
+      POSTGRES_USER: venture
+      POSTGRES_PASSWORD: venture
+      POSTGRES_DB: venturescope_e2e
+    ports:
+      - "5433:5432"
+    volumes:
+      - venturescope_e2e_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U venture"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  venturescope_e2e_pgdata:

@@ -14,13 +14,24 @@ from pathlib import Path
 import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+E2E_COMPOSE_FILE = PROJECT_ROOT / "infra/compose/docker-compose.e2e.yml"
+E2E_DATABASE_URL = (
+    "postgresql+psycopg://venture:venture@localhost:5433/venturescope_e2e"
+)
 STREAMLIT_PORT = 8799
 STREAMLIT_HEALTH_URL = f"http://localhost:{STREAMLIT_PORT}/_stcore/health"
 STREAMLIT_BASE_URL = f"http://localhost:{STREAMLIT_PORT}"
 
 
+def _e2e_env() -> dict[str, str]:
+    env = os.environ.copy()
+    env["COMPOSE_FILE"] = str(E2E_COMPOSE_FILE)
+    env["VENTURESCOPE_DATABASE_URL"] = E2E_DATABASE_URL
+    return env
+
+
 def _run(
-    cmd: list[str], *, check: bool = True, timeout: int = 120
+    cmd: list[str], *, check: bool = True, timeout: int = 120, env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(  # noqa: S603
         cmd,
@@ -29,6 +40,7 @@ def _run(
         capture_output=True,
         text=True,
         timeout=timeout,
+        env=env,
     )
 
 
@@ -46,23 +58,28 @@ def _wait_for_health(url: str, timeout: float = 30.0) -> bool:
 
 
 def _make(
-    target: str, *, check: bool = True, timeout: int = 180
+    target: str,
+    *,
+    check: bool = True,
+    timeout: int = 180,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    return _run(["make", target], check=check, timeout=timeout)
+    return _run(["make", target], check=check, timeout=timeout, env=env)
 
 
 @pytest.fixture(scope="session")
 def pg_ready() -> Iterator[None]:
-    _make("db-reset", check=False)
-    _make("db-up")
+    env = _e2e_env()
+    _make("db-reset", check=False, env=env)
+    _make("db-up", env=env)
     time.sleep(3)
-    _make("migrate")
+    _make("migrate", env=env)
     yield
 
 
 @pytest.fixture(scope="session")
 def streamlit_server(pg_ready: None) -> Iterator[str]:  # noqa: ARG001
-    env = os.environ.copy()
+    env = _e2e_env()
     env["VENTURESCOPE_FAKE_LLM"] = "1"
     env["VENTURESCOPE_ROUTER"] = "fixed:subscription_recurring"
 

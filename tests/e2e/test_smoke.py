@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import time
+from pathlib import Path
 
 from playwright.sync_api import Page, expect
 
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+E2E_COMPOSE_FILE = PROJECT_ROOT / "infra/compose/docker-compose.e2e.yml"
+E2E_DATABASE_URL = "postgresql+psycopg://venture:venture@localhost:5433/venturescope_e2e"
 CYRILLIC_RE = re.compile(r"[\u0400-\u04FF]")
 USER_MESSAGE = "I run a subscription SaaS with monthly billing"
 HISTORY_MARKER = "[data-testid='history-loaded']"
@@ -58,6 +63,13 @@ def _wait_for_assistant_reply(page: Page, timeout_ms: int = 30_000) -> str:
 
 def _wait_for_chat_input_focus(page: Page, timeout_ms: int = 10_000) -> None:
     page.wait_for_function(WAIT_CHAT_INPUT_FOCUS_FN, timeout=timeout_ms)
+
+
+def _e2e_env() -> dict[str, str]:
+    env = os.environ.copy()
+    env["COMPOSE_FILE"] = str(E2E_COMPOSE_FILE)
+    env["VENTURESCOPE_DATABASE_URL"] = E2E_DATABASE_URL
+    return env
 
 
 def test_new_chat_classify_and_ask(streamlit_server: str, page: Page) -> None:
@@ -126,9 +138,16 @@ def test_history_persists_across_reload(streamlit_server: str, page: Page) -> No
 
 
 def test_db_down_banner(streamlit_server: str, page: Page) -> None:
+    env = _e2e_env()
     try:
         subprocess.run(  # noqa: S603, S607
-            ["make", "db-down"], check=True, capture_output=True, text=True, timeout=60
+            ["make", "db-down"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            cwd=PROJECT_ROOT,
+            env=env,
         )
         time.sleep(2)
 
@@ -136,9 +155,21 @@ def test_db_down_banner(streamlit_server: str, page: Page) -> None:
         expect(page.get_by_text("Database is unavailable").first).to_be_visible(timeout=15_000)
     finally:
         subprocess.run(  # noqa: S603, S607
-            ["make", "db-up"], check=True, capture_output=True, text=True, timeout=120
+            ["make", "db-up"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            cwd=PROJECT_ROOT,
+            env=env,
         )
         time.sleep(3)
         subprocess.run(  # noqa: S603, S607
-            ["make", "migrate"], check=True, capture_output=True, text=True, timeout=120
+            ["make", "migrate"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            cwd=PROJECT_ROOT,
+            env=env,
         )
