@@ -9,8 +9,6 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from venturescope.conversation.router_adapter import RoutingResult
-
 FIELD_TO_PATH: dict[str, str | None] = {
     "price_per_unit": "revenue_streams[0].price_per_unit",
     "units_per_month_initial": "revenue_streams[0].units_per_month_initial",
@@ -44,13 +42,12 @@ class ConversationState(BaseModel):
     conversation_id: UUID
     messages: list[Msg] = Field(default_factory=list)
     detected_profile: str | None = None
+    detected_profile_confidence: float | None = None
     profile_questions: list[str] = Field(default_factory=list)
     current_question_index: int = 0
     prior_schema: dict[str, Any] = Field(default_factory=dict)
     last_user_message: str | None = None
     status: Literal["active", "finalized", "failed"] = "active"
-    routing_result: RoutingResult | None = None
-    profile_confirmation_pending: bool = False
     router_session: dict[str, Any] | None = None
     assistant_reply: str | None = None
     suggested_answers: list[str] = Field(default_factory=list)

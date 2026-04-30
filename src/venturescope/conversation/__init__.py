@@ -6,7 +6,6 @@ from venturescope.conversation.graph import (
     build_graph,
     is_profile_complete,
     run_turn,
-    suggested_answers_for_question,
 )
 from venturescope.conversation.manager import (
     ERROR_BANNER_TEMPLATE,
@@ -63,5 +62,4 @@ __all__ = [
     "is_schema_path_filled",
     "question_to_schema_path",
     "run_turn",
-    "suggested_answers_for_question",
 ]

@@ -26,7 +26,6 @@ from sqlalchemy.orm import Session
 from venturescope.conversation.graph import (
     CompiledConversationGraph,
     run_turn,
-    suggested_answers_for_question,
 )
 from venturescope.conversation.router_adapter import ConversationRouter
 from venturescope.db.models import Conversation, Message, SchemaSnapshot
@@ -38,7 +37,6 @@ from venturescope.db.repositories import (
 from venturescope.extraction.extractor import BusinessSchemaExtractor
 from venturescope.llm.client import LLMClient
 from venturescope.llm.errors import LLMTimeoutError
-from venturescope.schema.profiles import load_profile
 
 SEED_GREETING = "Describe your business idea in plain words."
 ERROR_BANNER_TEMPLATE = "An error occurred: {detail}. Please try again."
@@ -159,28 +157,9 @@ class ConversationManager:
 
         raw_options = values.get("suggested_answers")
         if isinstance(raw_options, list):
-            options = _clean_suggested_answers(raw_options)
-            if options:
-                return options
+            return _clean_suggested_answers(raw_options)
 
-        detected_profile = values.get("detected_profile")
-        if not isinstance(detected_profile, str):
-            return []
-
-        profile_questions = values.get("profile_questions")
-        current_question_index = values.get("current_question_index")
-        if not isinstance(profile_questions, list) or not isinstance(current_question_index, int):
-            return []
-
-        active_question_index = current_question_index - 1
-        if active_question_index < 0 or active_question_index >= len(profile_questions):
-            return []
-
-        field_name = profile_questions[active_question_index]
-        if not isinstance(field_name, str):
-            return []
-
-        return suggested_answers_for_question(load_profile(detected_profile), field_name)
+        return []
 
     # ------------------------------------------------------------------
     # Write-side API
@@ -351,10 +330,7 @@ class ConversationManager:
         status_value = state_out.get("status", "active")
         extraction_error = state_out.get("extraction_error")
         new_schema = state_out.get("new_schema")
-        routing_result = state_out.get("routing_result")
-        confidence: float | None = None
-        if routing_result is not None:
-            confidence = getattr(routing_result, "confidence", None)
+        confidence: float | None = state_out.get("detected_profile_confidence")
 
         snapshot_id: UUID | None = None
 

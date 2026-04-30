@@ -18,6 +18,10 @@ from venturescope.router.models import (
     RouterSession,
     RouterStepStatus,
 )
+from venturescope.schema.profiles import load_profile
+
+PROFILE_CONFIRMATION_OPTIONS = ("Yes, use this profile", "No, choose another profile")
+_AWAITING_CONFIRMATION = "_awaiting_confirmation"
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -63,6 +67,9 @@ class SchemaDialogRouter:
         user_text: str,
         session_payload: dict[str, Any] | None,
     ) -> RouterTurn:
+        if session_payload and session_payload.get(_AWAITING_CONFIRMATION):
+            return self._handle_confirmation(user_text, session_payload)
+
         if session_payload is None:
             session = start_router_dialog(user_text)
             step = continue_router_dialog(session, client=self._client)
@@ -83,7 +90,49 @@ class SchemaDialogRouter:
         result = step.result
         if result is None:
             raise RuntimeError("Router returned no selected profile.")
-        return _turn_from_result(result)
+
+        turn = _turn_from_result(result)
+        if turn.routing_result is not None:
+            return RouterTurn(
+                question_text=_confirmation_question(turn.routing_result.profile_name),
+                question_options=PROFILE_CONFIRMATION_OPTIONS,
+                session_payload={
+                    _AWAITING_CONFIRMATION: True,
+                    "profile_name": turn.routing_result.profile_name,
+                    "confidence": turn.routing_result.confidence,
+                    "rationale": turn.routing_result.rationale,
+                    "raw": turn.routing_result.raw,
+                },
+            )
+        return turn
+
+    def _handle_confirmation(self, user_text: str, session: dict[str, Any]) -> RouterTurn:
+        answer = _profile_confirmation_answer(user_text)
+        profile_name = session["profile_name"]
+
+        if answer == "yes":
+            return RouterTurn(
+                routing_result=RoutingResult(
+                    profile_name=profile_name,
+                    confidence=session.get("confidence"),
+                    rationale=session.get("rationale", ""),
+                    raw=session.get("raw", {}),
+                ),
+                session_payload=None,
+            )
+
+        if answer == "no":
+            return RouterTurn(
+                question_text="Understood. Please describe the revenue model that fits better.",
+                question_options=(),
+                session_payload=None,
+            )
+
+        return RouterTurn(
+            question_text=_confirmation_question(profile_name),
+            question_options=PROFILE_CONFIRMATION_OPTIONS,
+            session_payload=session,
+        )
 
 
 def _turn_from_result(result: RouterResult) -> RouterTurn:
@@ -115,6 +164,25 @@ def _turn_from_result(result: RouterResult) -> RouterTurn:
         missing_fields=tuple(result.missing_fields),
         raw=raw,
     )
+
+
+def _profile_confirmation_answer(text: str) -> str | None:
+    normalized = " ".join(text.lower().replace(",", " ").replace(".", " ").split())
+    if not normalized:
+        return None
+    yes_prefixes = ("yes", "yeah", "yep", "correct", "right", "agree", "ok", "okay", "use this")
+    no_prefixes = ("no", "not", "wrong", "different", "choose another")
+    if normalized.startswith(yes_prefixes):
+        return "yes"
+    if normalized.startswith(no_prefixes):
+        return "no"
+    return None
+
+
+def _confirmation_question(profile_name: str) -> str:
+    profile = load_profile(profile_name)
+    display_name = profile.get("display_name") or profile.get("name") or profile_name
+    return f'I think this is the "{display_name}" profile. Does that look right?'
 
 
 class _RouterSettings(Protocol):

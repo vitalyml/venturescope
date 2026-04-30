@@ -28,10 +28,6 @@ from .state import (
 )
 
 SOFT_NOTICE_PREFIX = "I couldn't fully parse that — let's try again. "
-PROFILE_CONFIRMATION_OPTIONS = [
-    "Yes, use this profile",
-    "No, choose another profile",
-]
 
 
 class ExtractorProtocol(Protocol):
@@ -62,119 +58,6 @@ def is_profile_complete(profile: Mapping[str, Any], schema: Mapping[str, Any] | 
     )
 
 
-def suggested_answers_for_question(profile: Mapping[str, Any], field_name: str) -> list[str]:
-    profile_name = profile.get("name")
-    field_name = field_name_for_path(field_name) or field_name
-
-    by_profile: dict[str, dict[str, list[str]]] = {
-        "subscription_recurring": {
-            "customer_segment": [
-                "Small businesses",
-                "Enterprise teams",
-                "Individual consumers",
-                "Creators or professionals",
-            ],
-            "price_per_unit": ["$10 per month", "$29 per month", "$99 per month"],
-            "units_per_month_initial": [
-                "100 active subscribers",
-                "500 active subscribers",
-                "1,000 active subscribers",
-            ],
-        },
-        "marketplace_platform": {
-            "price_per_unit": [
-                "5% take rate on $100 GMV",
-                "10% take rate on $50 GMV",
-                "$3 commission per transaction",
-            ],
-            "units_per_month_initial": [
-                "100 transactions per month",
-                "1,000 transactions per month",
-                "10,000 transactions per month",
-            ],
-        },
-        "project_contract": {
-            "price_per_unit": [
-                "$5,000 per contract",
-                "$15,000 per contract",
-                "$50,000 per contract",
-            ],
-            "units_per_month_initial": [
-                "1 contract per month",
-                "3 contracts per month",
-                "10 contracts per month",
-            ],
-        },
-        "transactional_retail": {
-            "price_per_unit": ["$20 average order", "$50 average order", "$100 average order"],
-            "units_per_month_initial": [
-                "100 transactions per month",
-                "1,000 transactions per month",
-                "5,000 transactions per month",
-            ],
-            "variable_cost_per_unit": [
-                "$8 cost of goods per transaction",
-                "$20 cost of goods per transaction",
-                "$50 cost of goods per transaction",
-            ],
-        },
-        "unit_production": {
-            "price_per_unit": ["$25 per unit", "$100 per unit", "$500 per unit"],
-            "units_per_month_initial": [
-                "100 units per month",
-                "1,000 units per month",
-                "10,000 units per month",
-            ],
-            "variable_cost_per_unit": ["$10 per unit", "$40 per unit", "$200 per unit"],
-        },
-    }
-    generic: dict[str, list[str]] = {
-        "price_per_unit": ["$10 per unit", "$50 per unit", "$200 per unit"],
-        "units_per_month_initial": [
-            "100 units per month",
-            "1,000 units per month",
-            "10,000 units per month",
-        ],
-        "variable_cost_per_unit": ["$5 per unit", "$20 per unit", "$100 per unit"],
-        "monthly_churn_rate": ["2% per month", "5% per month", "10% per month"],
-        "acquisition_cost_per_customer": [
-            "$25 per customer",
-            "$100 per customer",
-            "$500 per customer",
-        ],
-        "opex_salaries_monthly": [
-            "$5,000 per month",
-            "$15,000 per month",
-            "$40,000 per month",
-        ],
-        "opex_rent_utilities_monthly": [
-            "$1,000 per month",
-            "$5,000 per month",
-            "$15,000 per month",
-        ],
-        "capex_initial": ["$5,000 upfront", "$25,000 upfront", "$100,000 upfront"],
-        "founding_capital": [
-            "$10,000 available",
-            "$50,000 available",
-            "$250,000 available",
-        ],
-        "team_size": ["Solo founder", "2 people", "5 people"],
-        "customer_segment": [
-            "Small businesses",
-            "Consumers",
-            "Enterprise teams",
-            "Professional users",
-        ],
-    }
-
-    if isinstance(profile_name, str):
-        profile_options = by_profile.get(profile_name, {})
-        if field_name in profile_options:
-            return profile_options[field_name]
-
-    return generic.get(field_name, [])
-
-
 def build_graph(
     llm: LLMClient,
     router: ConversationRouter,
@@ -197,15 +80,6 @@ def build_graph(
 
         if not state.last_user_message:
             return updates
-
-        if state.profile_confirmation_pending:
-            confirmation_updates = _handle_profile_confirmation(
-                state=state,
-                user_text=state.last_user_message,
-            )
-            if confirmation_updates is not None:
-                updates.update(confirmation_updates)
-                return updates
 
         turn = router.advance(state.last_user_message, state.router_session)
         if turn.question_text is not None:
@@ -237,11 +111,10 @@ def build_graph(
         profile = load_profile(routing_result.profile_name)
         updates.update(
             {
-                "assistant_reply": _build_profile_confirmation_question(profile),
-                "suggested_answers": PROFILE_CONFIRMATION_OPTIONS,
-                "routing_result": routing_result,
+                "detected_profile": routing_result.profile_name,
+                "detected_profile_confidence": routing_result.confidence,
+                "profile_questions": list(profile.get("suggested_question_order", [])),
                 "router_session": None,
-                "profile_confirmation_pending": True,
             }
         )
         return updates
@@ -316,10 +189,7 @@ def build_graph(
         if state.extraction_error:
             reply = f"{SOFT_NOTICE_PREFIX}{reply}"
 
-        return {
-            "assistant_reply": reply,
-            "suggested_answers": _suggested_answers_for_state(state, profile),
-        }
+        return {"assistant_reply": reply}
 
     def advance(state: ConversationState) -> dict[str, Any]:
         next_index = state.current_question_index
@@ -386,81 +256,6 @@ def _active_schema(state: ConversationState) -> dict[str, Any]:
     return state.prior_schema
 
 
-def _handle_profile_confirmation(
-    *,
-    state: ConversationState,
-    user_text: str,
-) -> dict[str, Any] | None:
-    answer = _profile_confirmation_answer(user_text)
-    if answer == "yes":
-        routing_result = state.routing_result
-        if routing_result is None:
-            return {
-                "assistant_reply": (
-                    "I lost the proposed profile context. Please describe the revenue model again."
-                ),
-                "profile_confirmation_pending": False,
-                "router_session": None,
-            }
-
-        profile = load_profile(routing_result.profile_name)
-        return {
-            "detected_profile": routing_result.profile_name,
-            "profile_questions": list(profile.get("suggested_question_order", [])),
-            "profile_confirmation_pending": False,
-            "router_session": None,
-        }
-
-    if answer == "no":
-        return {
-            "assistant_reply": ("Understood. Please describe the revenue model that fits better."),
-            "suggested_answers": [],
-            "routing_result": None,
-            "profile_confirmation_pending": False,
-            "router_session": None,
-        }
-
-    routing_result = state.routing_result
-    if routing_result is None:
-        return None
-    profile = load_profile(routing_result.profile_name)
-    return {
-        "assistant_reply": _build_profile_confirmation_question(profile),
-        "suggested_answers": PROFILE_CONFIRMATION_OPTIONS,
-        "profile_confirmation_pending": True,
-    }
-
-
-def _profile_confirmation_answer(text: str) -> str | None:
-    normalized = " ".join(text.lower().replace(",", " ").replace(".", " ").split())
-    if not normalized:
-        return None
-
-    yes_prefixes = (
-        "yes",
-        "yeah",
-        "yep",
-        "correct",
-        "right",
-        "agree",
-        "ok",
-        "okay",
-        "use this",
-    )
-    no_prefixes = (
-        "no",
-        "not",
-        "wrong",
-        "different",
-        "choose another",
-    )
-    if normalized.startswith(yes_prefixes):
-        return "yes"
-    if normalized.startswith(no_prefixes):
-        return "no"
-    return None
-
-
 def _previous_question_field(state: ConversationState) -> str | None:
     previous_index = state.current_question_index - 1
     if previous_index < 0 or previous_index >= len(state.profile_questions):
@@ -488,24 +283,6 @@ def _question_text_for_index(
         field_name_for_path(profile_questions[question_index]) or profile_questions[question_index]
     )
     return prompt_builder.build_question_text(dict(profile), field_name)
-
-
-def _suggested_answers_for_state(
-    state: ConversationState,
-    profile: Mapping[str, Any],
-) -> list[str]:
-    if state.status == "finalized":
-        return []
-
-    question_index = _reply_question_index(state)
-    if question_index < 0 or question_index >= len(state.profile_questions):
-        return []
-
-    field_name = (
-        field_name_for_path(state.profile_questions[question_index])
-        or (state.profile_questions[question_index])
-    )
-    return suggested_answers_for_question(profile, field_name)
 
 
 def _question_was_asked(state: ConversationState) -> bool:
@@ -617,11 +394,6 @@ def _build_finalized_reply(profile: Mapping[str, Any], schema: Mapping[str, Any]
     return f"Profile: {display_name}. Key parameters collected:\n" + "\n".join(bullets)
 
 
-def _build_profile_confirmation_question(profile: Mapping[str, Any]) -> str:
-    display_name = _display_name(profile)
-    return f'I think this is the "{display_name}" profile. Does that look right?'
-
-
 def _build_unresolved_router_reply(
     *,
     resolution: str,
@@ -680,5 +452,4 @@ __all__ = [
     "build_graph",
     "is_profile_complete",
     "run_turn",
-    "suggested_answers_for_question",
 ]
