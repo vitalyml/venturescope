@@ -33,5 +33,40 @@
     "growth_pattern": "EXPONENTIAL",
     "effective_tax_rate": 0.20,
     "customer_dynamics_applicable": true
+  },
+  "routing": {
+    "positive_signals": [
+      "monthly subscription",
+      "annual subscription",
+      "recurring payment",
+      "regular fee",
+      "membership",
+      "SaaS subscription",
+      "per seat pricing",
+      "active subscribers",
+      "subscriber",
+      "monthly churn",
+      "retention",
+      "LTV"
+    ],
+    "negative_signals": [
+      "one-time custom project or contract",
+      "commission from marketplace transactions",
+      "one-off purchase per order",
+      "physical goods produced and sold by unit",
+      "payment only after delivery or milestones"
+    ],
+    "required_evidence": [
+      "customers pay periodically",
+      "payment is monthly, annual, or otherwise recurring",
+      "there is a subscriber, member, seat, or recurring customer unit"
+    ],
+    "insufficient_evidence_examples": [
+      "AI bot",
+      "SaaS-like tool without pricing details",
+      "platform for businesses without saying how customers pay",
+      "app or service with no monetization mechanism described"
+    ],
+    "default_clarifying_question": "Do customers pay a recurring monthly or annual fee for access?"
   }
 }

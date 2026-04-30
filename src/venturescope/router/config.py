@@ -10,6 +10,8 @@ DEFAULT_MAX_QUESTIONS = 5  # Maximum number of questions shown to the user.
 
 # Profile and probability conventions.
 GENERIC_PROFILE_NAME = "generic"  # Fallback schema excluded from concrete routing.
+UNCLEAR_LABEL_NAME = "unclear"  # Classifier label for "not enough monetization info".
+UNCLEAR_DOMINANT_THRESHOLD = 0.30  # Raw logprob above this triggers a forced question.
 LABEL_PROB_SMOOTHING = 0.25  # Uniform smoothing mixed into classifier probabilities.
 PERCENT_MIN = 0  # Lower bound for percent-like fields.
 PERCENT_TOTAL = 100  # Total probability mass after percent normalization.

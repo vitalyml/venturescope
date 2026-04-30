@@ -7,14 +7,12 @@ from collections.abc import Callable
 from typing import Any
 
 from loguru import logger
-from openai import OpenAI
 
 from venturescope.config import get_settings
-from venturescope.router.agent import (
-    AgentToolCall,
-    parse_tool_arguments,
-    run_agent_turn,
-)
+from venturescope.llm.client import LLMClient
+from venturescope.llm.factory import build_llm
+from venturescope.llm.tools import ToolCall
+from venturescope.router.agent import run_agent_turn
 from venturescope.router.classifier import (
     classify,
     high_confidence_threshold,
@@ -49,7 +47,7 @@ from venturescope.router.tools import build_tools
 
 OPENAI_API_KEY_ERROR = (
     "OpenAI API key is not configured. Set OPENAI_API_KEY in the environment "
-    "or in the project .env file, or pass an OpenAI-compatible client."
+    "or in the project .env file, or pass an LLM/OpenAI-compatible client."
 )
 
 
@@ -111,7 +109,7 @@ def continue_router_dialog(
             return answer_step
 
     try:
-        openai_client = _openai_client(client)
+        llm_client = _llm_client(client)
     except RuntimeError as exc:
         return _error_step(session, str(exc))
 
@@ -119,7 +117,7 @@ def continue_router_dialog(
         session.iteration_count += 1
         logger.info("router agent call started; iteration={}", session.iteration_count)
         try:
-            agent_turn = run_agent_turn(session, openai_client)
+            agent_turn = run_agent_turn(session, llm_client)
         except Exception as exc:  # pragma: no cover - depends on OpenAI runtime.
             logger.exception("router agent call failed")
             return _error_step(session, str(exc))
@@ -137,7 +135,7 @@ def continue_router_dialog(
         session.messages.append(agent_turn.assistant_message)
         for tool_call in agent_turn.tool_calls:
             try:
-                step = _handle_tool_call(session, openai_client, tool_call)
+                step = _handle_tool_call(session, llm_client, tool_call)
             except ValueError as exc:
                 logger.exception("router tool arguments parse failed")
                 return _error_step(session, str(exc))
@@ -163,7 +161,7 @@ def run_router_dialog(
 ) -> RouterResult:
     session = start_router_dialog(initial_idea, max_questions=max_questions)
     try:
-        openai_client = _openai_client(client)
+        llm_client = _llm_client(client)
     except RuntimeError as exc:
         error_step = _error_step(session, str(exc))
         if error_step.result is None:  # pragma: no cover - _error_step always sets result.
@@ -171,7 +169,7 @@ def run_router_dialog(
         return error_step.result
 
     while True:
-        step = continue_router_dialog(session, client=openai_client)
+        step = continue_router_dialog(session, client=llm_client)
         session = step.session
         if step.result is not None:
             return step.result
@@ -183,21 +181,21 @@ def run_router_dialog(
             )
 
         answer = answer_provider(step.question)
-        step = continue_router_dialog(session, answer, client=openai_client)
+        step = continue_router_dialog(session, answer, client=llm_client)
         session = step.session
         if step.result is not None:
             return step.result
 
 
-def _openai_client(client: Any | None) -> Any:
+def _llm_client(client: Any | None) -> LLMClient:
     """Return the provided client or construct one from loaded project settings."""
     if client is not None:
-        return client
+        return client  # type: ignore[return-value]
 
     settings = get_settings()
-    if not settings.openai_api_key:
+    if not getattr(settings, "fake_llm", False) and not settings.openai_api_key:
         raise RuntimeError(OPENAI_API_KEY_ERROR)
-    return OpenAI(api_key=settings.openai_api_key)
+    return build_llm(settings)
 
 
 def _mutable_session_copy(session: RouterSession) -> RouterSession:
@@ -211,10 +209,10 @@ def _mutable_session_copy(session: RouterSession) -> RouterSession:
 
 def _handle_tool_call(
     session: RouterSession,
-    client: Any,
-    tool_call: AgentToolCall,
+    client: LLMClient,
+    tool_call: ToolCall,
 ) -> RouterStep | None:
-    args = parse_tool_arguments(tool_call)
+    args = tool_call.parsed_arguments()
     name = tool_call.name
 
     if name == "classify":
@@ -252,6 +250,25 @@ def _handle_tool_call(
                         "Before submit_final_answer, call classify with the current "
                         "idea and any user-confirmed context. Then submit the final "
                         "answer using that latest distribution."
+                    ),
+                }
+            )
+            return None
+        if session.question_count == 0:
+            _append_tool_result(
+                session,
+                tool_call.id,
+                (
+                    "Protocol error: at least one clarifying question must be asked "
+                    "before submitting the final answer."
+                ),
+            )
+            session.messages.append(
+                {
+                    "role": "system",
+                    "content": (
+                        "You must ask the user at least one clarifying question via "
+                        "ask_user before submitting the final answer."
                     ),
                 }
             )

@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from venturescope.llm.tools import ToolParam
 from venturescope.router.config import (
     DEFAULT_AGENT_MODEL,
     DEFAULT_CLASSIFIER_MODEL,
@@ -85,7 +86,7 @@ class RouterSession(BaseModel):
     label_to_profile: dict[str, str]
     profile_context: str
     messages: list[dict[str, Any]]
-    tools: list[dict[str, Any]] = Field(default_factory=list)
+    tools: list[ToolParam] = Field(default_factory=list)
     dialogue: list[DialogueTurn] = Field(default_factory=list)
     last_distribution: dict[str, int] | None = None
     needs_classification: bool = True

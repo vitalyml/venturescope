@@ -1,0 +1,71 @@
+"""LangGraph PostgresSaver checkpointer pool and setup helpers.
+
+The checkpointer owns its own Postgres schema (``settings.langgraph_schema``)
+and is kept strictly separate from the Alembic-managed ``public`` schema.
+Schema isolation is enforced at the connection level via ``search_path``.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from langgraph.checkpoint.postgres import PostgresSaver
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+from psycopg import Connection, sql
+from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
+
+from venturescope.config import Settings
+
+CheckpointerConnection = Connection[dict[str, Any]]
+CheckpointerPool = ConnectionPool[CheckpointerConnection]
+
+
+def _to_libpq_dsn(database_url: str) -> str:
+    prefix = "postgresql+psycopg://"
+    if database_url.startswith(prefix):
+        return "postgresql://" + database_url[len(prefix) :]
+    return database_url
+
+
+def build_checkpointer_pool(settings: Settings) -> CheckpointerPool:
+    dsn = _to_libpq_dsn(settings.database_url)
+    schema = settings.langgraph_schema
+
+    def _configure(conn: CheckpointerConnection) -> None:
+        conn.execute(sql.SQL("SET search_path TO {}, public").format(sql.Identifier(schema)))
+
+    pool: CheckpointerPool = ConnectionPool(
+        conninfo=dsn,
+        min_size=1,
+        max_size=10,
+        max_idle=300.0,
+        max_lifetime=3600.0,
+        kwargs={
+            "autocommit": True,
+            "row_factory": dict_row,
+        },
+        configure=_configure,
+        open=False,
+    )
+    pool.open()
+    pool.wait()
+    return pool
+
+
+def ensure_schema(pool: CheckpointerPool, schema_name: str) -> None:
+    with pool.connection() as conn:
+        conn.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(sql.Identifier(schema_name)))
+
+
+def build_checkpointer(pool: CheckpointerPool) -> PostgresSaver:
+    serde = JsonPlusSerializer(
+        allowed_msgpack_modules=[("venturescope.conversation.router_adapter", "RoutingResult")]
+    )
+    return PostgresSaver(pool, serde=serde)
+
+
+def setup_checkpointer(pool: CheckpointerPool, schema_name: str) -> None:
+    ensure_schema(pool, schema_name)
+    saver = build_checkpointer(pool)
+    saver.setup()

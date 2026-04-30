@@ -6,15 +6,25 @@ import json
 import string
 from pathlib import Path
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from venturescope.router.config import GENERIC_PROFILE_NAME
+
+
+class RouterProfileRouting(BaseModel):
+    positive_signals: list[str] = Field(default_factory=list)
+    negative_signals: list[str] = Field(default_factory=list)
+    required_evidence: list[str] = Field(default_factory=list)
+    insufficient_evidence_examples: list[str] = Field(default_factory=list)
+    default_clarifying_question: str = ""
 
 
 class RouterProfile(BaseModel):
     name: str
     display_name: str
     description: str
+    terminology: dict[str, str] = Field(default_factory=dict)
+    routing: RouterProfileRouting = Field(default_factory=RouterProfileRouting)
 
 
 def load_router_profiles(profile_dir: Path | None = None) -> list[RouterProfile]:
@@ -45,6 +55,29 @@ def assign_profile_labels(profiles: list[RouterProfile]) -> dict[str, str]:
 
 
 def build_profile_context(profiles: list[RouterProfile]) -> str:
-    return "\n".join(
-        f"- {profile.name} ({profile.display_name}): {profile.description}" for profile in profiles
-    )
+    return "\n\n".join(_profile_context_block(profile) for profile in profiles)
+
+
+def _profile_context_block(profile: RouterProfile) -> str:
+    lines = [
+        f"- name: {profile.name}",
+        f"  display_name: {profile.display_name}",
+        f"  description: {profile.description}",
+        f"  terminology_weak_clues: {_render_mapping(profile.terminology)}",
+        f"  positive_signals: {_render_list(profile.routing.positive_signals)}",
+        f"  negative_signals: {_render_list(profile.routing.negative_signals)}",
+        f"  required_evidence: {_render_list(profile.routing.required_evidence)}",
+    ]
+    return "\n".join(lines)
+
+
+def _render_list(values: list[str]) -> str:
+    if not values:
+        return "none"
+    return "; ".join(values)
+
+
+def _render_mapping(values: dict[str, str]) -> str:
+    if not values:
+        return "none"
+    return "; ".join(f"{key}={value}" for key, value in values.items())

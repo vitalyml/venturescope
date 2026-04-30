@@ -7,6 +7,7 @@ from typing import Any
 
 from loguru import logger
 
+from venturescope.llm.client import ChatCompletionClient
 from venturescope.router.config import (
     CLASSIFIER_MAX_COMPLETION_TOKENS,
     CLASSIFIER_TEMPERATURE,
@@ -31,6 +32,9 @@ def build_classifier_prompt(label_to_profile: dict[str, str], profile_context: s
         "Classify the main revenue model into one of these concrete profiles:\n"
         f"{label_map}\n\n"
         f"{profile_context}\n\n"
+        "Base the choice on revenue mechanics, not product category. Terminology is only a "
+        "weak clue; required evidence and explicit positive or negative signals should drive "
+        "the classification. "
         "If multiple revenue models are present, choose the strongest primary model. "
         "If unclear, choose the closest concrete model rather than a fallback. "
         f"Reply with exactly one label: {labels}."
@@ -146,7 +150,7 @@ def extract_label_probs(
 
 def classify(
     *,
-    client: Any,
+    client: ChatCompletionClient,
     model: str,
     idea: str,
     context: str,
@@ -175,7 +179,7 @@ def classify(
     if not is_reasoning_model(model):
         kwargs["temperature"] = CLASSIFIER_TEMPERATURE
     try:
-        response = client.chat.completions.create(**kwargs)
+        response = client.chat_completion(**kwargs)
     except Exception as exc:
         logger.exception("router classifier failed")
         raise RuntimeError(f"Router classifier failed: {exc}") from exc

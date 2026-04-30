@@ -1,6 +1,8 @@
 import json
 from types import SimpleNamespace
 
+from venturescope.llm import FakeLLMClient
+from venturescope.llm.tools import ToolCall, ToolTurnResult
 from venturescope.router import (
     AnswerKind,
     AnswerOption,
@@ -17,41 +19,34 @@ from venturescope.router.classifier import (
     uniform_distribution,
 )
 from venturescope.router.config import GENERIC_PROFILE_NAME, LABEL_PROB_SMOOTHING
-from venturescope.router.profiles import assign_profile_labels, load_router_profiles
+from venturescope.router.profiles import (
+    RouterProfile,
+    assign_profile_labels,
+    build_profile_context,
+    load_router_profiles,
+)
 
 
-class FakeClient:
-    def __init__(self, responses):
-        self.chat = SimpleNamespace(
-            completions=SimpleNamespace(create=self._create),
-        )
-        self._responses = list(responses)
-
-    def _create(self, **_kwargs):
-        if not self._responses:
-            raise AssertionError("FakeClient received an unexpected call")
-        return self._responses.pop(0)
-
-
-def _tool_call(name: str, args: dict, call_id: str):
-    return SimpleNamespace(
-        id=call_id,
-        type="function",
-        function=SimpleNamespace(name=name, arguments=json.dumps(args)),
+def _tool_turn(name: str, args: dict, call_id: str, text: str = "") -> ToolTurnResult:
+    tc = ToolCall(id=call_id, name=name, arguments=json.dumps(args))
+    return ToolTurnResult(
+        text=text,
+        tool_calls=[tc],
+        assistant_message={
+            "role": "assistant",
+            "content": text or None,
+            "tool_calls": [
+                {
+                    "id": call_id,
+                    "type": "function",
+                    "function": {"name": name, "arguments": json.dumps(args)},
+                }
+            ],
+        },
     )
 
 
-def _agent_response(*tool_calls):
-    return SimpleNamespace(
-        choices=[
-            SimpleNamespace(
-                message=SimpleNamespace(content=None, tool_calls=list(tool_calls)),
-            )
-        ]
-    )
-
-
-def _classifier_response(label: str):
+def _classifier_response(label: str) -> object:
     return SimpleNamespace(
         choices=[
             SimpleNamespace(
@@ -76,6 +71,40 @@ def test_router_profiles_dynamic_labels_exclude_generic() -> None:
     assert GENERIC_PROFILE_NAME not in labels.values()
     assert list(labels) == [chr(ord("A") + index) for index in range(len(profiles))]
     assert set(labels.values()) == {profile.name for profile in profiles}
+
+
+def test_router_profile_context_uses_routing_signals_without_financial_fields() -> None:
+    profiles = load_router_profiles()
+
+    context = build_profile_context(profiles)
+
+    assert "name: subscription_recurring" in context
+    assert "display_name: Subscription / Recurring Model" in context
+    assert "positive_signals: monthly subscription" in context
+    assert "negative_signals: one-time custom project or contract" in context
+    assert "required_evidence: customers pay periodically" in context
+    assert "terminology_weak_clues:" in context
+    assert "critical_parameters" not in context
+    assert "sanity_ranges" not in context
+    assert "suggested_question_order" not in context
+    assert "defaults_hints" not in context
+
+
+def test_router_profile_defaults_empty_routing() -> None:
+    profile = RouterProfile.model_validate(
+        {
+            "name": "minimal",
+            "display_name": "Minimal",
+            "description": "Minimal profile.",
+        }
+    )
+
+    assert profile.terminology == {}
+    assert profile.routing.positive_signals == []
+    assert profile.routing.negative_signals == []
+    assert profile.routing.required_evidence == []
+    assert profile.routing.insufficient_evidence_examples == []
+    assert profile.routing.default_clarifying_question == ""
 
 
 def test_router_distribution_sums_to_100() -> None:
@@ -135,20 +164,46 @@ def test_pending_question_can_render_without_openai_key(monkeypatch) -> None:
     assert step.question.text == "What kind of product is it?"
 
 
+def test_router_constructs_default_client_from_llm_layer(monkeypatch) -> None:
+    session = start_router_dialog("An app for people")
+    client = FakeLLMClient(
+        tool_turn_responses=[
+            _tool_turn(
+                "ask_user",
+                {
+                    "question": "What kind of product is it?",
+                    "options": ["Work tool", "Health app"],
+                    "reason": "A product question is needed first.",
+                },
+                "call_1",
+            )
+        ]
+    )
+    monkeypatch.setattr(
+        "venturescope.router.dialog.get_settings",
+        lambda: SimpleNamespace(openai_api_key="test-key"),
+    )
+    monkeypatch.setattr("venturescope.router.dialog.build_llm", lambda _settings: client)
+
+    step = continue_router_dialog(session)
+
+    assert step.status == RouterStepStatus.QUESTION
+    assert step.question is not None
+    assert step.question.text == "What kind of product is it?"
+
+
 def test_step_mode_returns_question_from_agent() -> None:
     session = start_router_dialog("An app for people")
-    client = FakeClient(
-        [
-            _agent_response(
-                _tool_call(
-                    "ask_user",
-                    {
-                        "question": "What kind of product is it?",
-                        "options": ["Work tool", "Health app", "Community app"],
-                        "reason": "A product question is needed first.",
-                    },
-                    "call_1",
-                ),
+    client = FakeLLMClient(
+        tool_turn_responses=[
+            _tool_turn(
+                "ask_user",
+                {
+                    "question": "What kind of product is it?",
+                    "options": ["Work tool", "Health app", "Community app"],
+                    "reason": "A product question is needed first.",
+                },
+                "call_1",
             )
         ]
     )
@@ -175,42 +230,34 @@ def test_step_mode_accepts_option_answer_and_completes() -> None:
         allow_free_text=True,
     )
     session.pending_tool_call_id = "ask_call"
-    client = FakeClient(
-        [
-            _agent_response(
-                _tool_call(
-                    "submit_final_answer",
-                    {
-                        "profiles": [profile],
-                        "confidence": 77,
-                        "reasoning": "The selected answer points to this profile.",
-                    },
-                    "call_1",
-                ),
+    session.question_count = 1
+    client = FakeLLMClient(
+        tool_turn_responses=[
+            _tool_turn(
+                "submit_final_answer",
+                {
+                    "profiles": [profile],
+                    "confidence": 77,
+                    "reasoning": "The selected answer points to this profile.",
+                },
+                "call_1",
             ),
-            _agent_response(
-                _tool_call(
-                    "classify",
-                    {
-                        "idea": session.initial_idea,
-                        "context": "Work tool",
-                    },
-                    "call_2",
-                ),
+            _tool_turn(
+                "classify",
+                {"idea": session.initial_idea, "context": "Work tool"},
+                "call_2",
             ),
-            _classifier_response(label),
-            _agent_response(
-                _tool_call(
-                    "submit_final_answer",
-                    {
-                        "profiles": [profile],
-                        "confidence": 77,
-                        "reasoning": "The selected answer points to this profile.",
-                    },
-                    "call_3",
-                ),
+            _tool_turn(
+                "submit_final_answer",
+                {
+                    "profiles": [profile],
+                    "confidence": 77,
+                    "reasoning": "The selected answer points to this profile.",
+                },
+                "call_3",
             ),
-        ]
+        ],
+        chat_responses=[_classifier_response(label)],
     )
 
     step = continue_router_dialog(
@@ -238,42 +285,34 @@ def test_step_mode_accepts_free_text_answer_and_completes() -> None:
         allow_free_text=True,
     )
     session.pending_tool_call_id = "ask_call"
-    client = FakeClient(
-        [
-            _agent_response(
-                _tool_call(
-                    "submit_final_answer",
-                    {
-                        "profiles": [profile],
-                        "confidence": 70,
-                        "reasoning": "The free-text answer points to this profile.",
-                    },
-                    "call_1",
-                ),
+    session.question_count = 1
+    client = FakeLLMClient(
+        tool_turn_responses=[
+            _tool_turn(
+                "submit_final_answer",
+                {
+                    "profiles": [profile],
+                    "confidence": 70,
+                    "reasoning": "The free-text answer points to this profile.",
+                },
+                "call_1",
             ),
-            _agent_response(
-                _tool_call(
-                    "classify",
-                    {
-                        "idea": session.initial_idea,
-                        "context": "It helps freelancers plan invoices.",
-                    },
-                    "call_2",
-                ),
+            _tool_turn(
+                "classify",
+                {"idea": session.initial_idea, "context": "It helps freelancers plan invoices."},
+                "call_2",
             ),
-            _classifier_response(label),
-            _agent_response(
-                _tool_call(
-                    "submit_final_answer",
-                    {
-                        "profiles": [profile],
-                        "confidence": 70,
-                        "reasoning": "The free-text answer points to this profile.",
-                    },
-                    "call_3",
-                ),
+            _tool_turn(
+                "submit_final_answer",
+                {
+                    "profiles": [profile],
+                    "confidence": 70,
+                    "reasoning": "The free-text answer points to this profile.",
+                },
+                "call_3",
             ),
-        ]
+        ],
+        chat_responses=[_classifier_response(label)],
     )
 
     step = continue_router_dialog(session, "It helps freelancers plan invoices.", client=client)
@@ -287,17 +326,12 @@ def test_step_mode_accepts_free_text_answer_and_completes() -> None:
 
 def test_classifier_failure_returns_error_step() -> None:
     session = start_router_dialog("A marketplace for local services")
-    client = FakeClient(
-        [
-            _agent_response(
-                _tool_call(
-                    "classify",
-                    {
-                        "idea": "A marketplace for local services",
-                        "context": "",
-                    },
-                    "call_1",
-                ),
+    client = FakeLLMClient(
+        tool_turn_responses=[
+            _tool_turn(
+                "classify",
+                {"idea": "A marketplace for local services", "context": ""},
+                "call_1",
             )
         ]
     )

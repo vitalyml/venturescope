@@ -31,5 +31,39 @@
     "growth_pattern": "EXPONENTIAL",
     "effective_tax_rate": 0.20,
     "customer_dynamics_applicable": true
+  },
+  "routing": {
+    "positive_signals": [
+      "commission from transactions",
+      "take rate",
+      "transaction fee",
+      "two or more sides",
+      "buyers and sellers",
+      "service providers and customers",
+      "platform transaction",
+      "GMV",
+      "aggregator",
+      "gig platform",
+      "payment platform"
+    ],
+    "negative_signals": [
+      "company owns and sells its own inventory",
+      "customers pay a recurring subscription without marketplace transactions",
+      "fixed-fee custom project or contract",
+      "physical goods produced by the business and sold wholesale or by unit",
+      "one-off retail purchase from the business itself"
+    ],
+    "required_evidence": [
+      "there are two or more independent sides",
+      "transactions happen between those sides",
+      "the business earns commission, take rate, or transaction fee"
+    ],
+    "insufficient_evidence_examples": [
+      "platform for users",
+      "app connecting people",
+      "service marketplace idea without explaining who pays",
+      "payment or booking product without explaining the revenue mechanism"
+    ],
+    "default_clarifying_question": "Does the business earn a commission or take rate from transactions between two or more independent sides?"
   }
 }

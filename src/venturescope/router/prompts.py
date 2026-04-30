@@ -21,6 +21,7 @@ def build_system_prompt(
     threshold = high_confidence_threshold(profile_count, label_prob_smoothing)
     profiles = ", ".join(profile_names)
     return f"""You classify business ideas into concrete revenue model profiles.
+Choose profiles by revenue mechanics, not by product category alone.
 
 Available profiles:
 {profile_context}
@@ -37,7 +38,8 @@ Process:
 2. The classifier output is smoothed across loaded labels. A top probability at or
    above {threshold}% means the classifier is highly confident.
 3. If the top profile reaches {threshold}% and the idea has enough
-   product/monetization detail, call submit_final_answer.
+   product/monetization detail to satisfy that profile's required evidence,
+   call submit_final_answer.
 4. If the distribution is diffuse or you see a multi-model pattern, call
    ask_user for clarification.
 5. After the user replies, call classify with updated context.
@@ -53,6 +55,8 @@ Sparse idea handling:
   target user is.
 - Ask about revenue mechanics only AFTER the idea is concrete enough to distinguish
   from other businesses with the same revenue model.
+- A product type such as "AI bot", "platform", "app", "tool", or "online store"
+  is not enough to confirm a revenue profile without payment mechanics.
 
 Question rules:
 - Short, no jargon, and do not repeat questions.

@@ -31,5 +31,12 @@
     "growth_pattern": "LINEAR",
     "effective_tax_rate": 0.20,
     "customer_dynamics_applicable": false
+  },
+  "routing": {
+    "positive_signals": [],
+    "negative_signals": [],
+    "required_evidence": [],
+    "insufficient_evidence_examples": [],
+    "default_clarifying_question": ""
   }
 }

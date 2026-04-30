@@ -34,5 +34,39 @@
     "growth_pattern": "S_CURVE",
     "effective_tax_rate": 0.15,
     "customer_dynamics_applicable": false
+  },
+  "routing": {
+    "positive_signals": [
+      "one-off purchase",
+      "average order value",
+      "transaction",
+      "transactions per month",
+      "retail",
+      "cafe",
+      "restaurant",
+      "gas station",
+      "auto service",
+      "one-off service",
+      "non-subscription e-commerce",
+      "cost of goods per transaction"
+    ],
+    "negative_signals": [
+      "monthly or annual recurring subscription",
+      "commission from transactions between marketplace sides",
+      "large custom contract or milestone-based project",
+      "batch production sold wholesale as product units",
+      "enterprise contract sales"
+    ],
+    "required_evidence": [
+      "customers buy directly from the business",
+      "each purchase is an independent transaction",
+      "the business earns revenue from one-off orders or service transactions"
+    ],
+    "insufficient_evidence_examples": [
+      "online store without saying whether goods are owned or marketplace-based",
+      "service app without explaining whether payment is per order, subscription, or contract",
+      "consumer product idea without transaction mechanics"
+    ],
+    "default_clarifying_question": "Do customers make independent one-off purchases directly from the business?"
   }
 }

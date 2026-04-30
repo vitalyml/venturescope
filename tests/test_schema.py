@@ -23,6 +23,7 @@ REQUIRED_ARCHETYPE_PROFILE_KEYS = {
     "sanity_ranges",
     "suggested_question_order",
     "defaults_hints",
+    "routing",
 }
 
 
@@ -63,6 +64,24 @@ def test_profiles_have_required_keys() -> None:
         profile = load_profile(profile_name)
 
         assert REQUIRED_ARCHETYPE_PROFILE_KEYS <= profile.keys()
+
+
+def test_archetype_profiles_have_routing_blocks() -> None:
+    required_routing_keys = {
+        "positive_signals",
+        "negative_signals",
+        "required_evidence",
+        "insufficient_evidence_examples",
+        "default_clarifying_question",
+    }
+    for profile_name in ARCHETYPE_PROFILE_NAMES:
+        profile = load_profile(profile_name)
+
+        assert required_routing_keys <= profile["routing"].keys()
+        assert profile["routing"]["positive_signals"]
+        assert profile["routing"]["negative_signals"]
+        assert profile["routing"]["required_evidence"]
+        assert profile["routing"]["default_clarifying_question"]
 
 
 def test_load_generic_profile() -> None:

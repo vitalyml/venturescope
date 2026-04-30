@@ -611,8 +611,11 @@ def format_evaluation_summary(summary: EvalSummary) -> str:
         "=" * 72,
         "Accuracy by group",
     ]
-    for group, stats in summary.accuracy_by_group.items():
-        lines.append(f"  {group:<10} {stats.accuracy:.3f} ({stats.correct}/{stats.n})")
+    for group, accuracy_stats in summary.accuracy_by_group.items():
+        lines.append(
+            f"  {group:<10} {accuracy_stats.accuracy:.3f} "
+            f"({accuracy_stats.correct}/{accuracy_stats.n})"
+        )
 
     lines.append("")
     lines.append("Calibration")
@@ -624,15 +627,19 @@ def format_evaluation_summary(summary: EvalSummary) -> str:
             f"{summary.mean_abs_calibration_error:.3f} "
             f"(n={summary.calibration_rows}/{summary.labeled_rows} labeled)"
         )
-    for bin_name, stats in summary.confidence_bins.items():
+    for bin_name, bin_stats in summary.confidence_bins.items():
         lines.append(
-            f"  Confidence {bin_name:<4} accuracy: {stats.accuracy:.3f} ({stats.correct}/{stats.n})"
+            f"  Confidence {bin_name:<4} accuracy: "
+            f"{bin_stats.accuracy:.3f} ({bin_stats.correct}/{bin_stats.n})"
         )
 
     lines.append("")
     lines.append("Questions per idea")
-    for group, stats in summary.questions_by_group.items():
-        lines.append(f"  {group:<10} mean={stats.mean:.2f} max={stats.max} n={stats.n}")
+    for group, question_stats in summary.questions_by_group.items():
+        lines.append(
+            f"  {group:<10} mean={question_stats.mean:.2f} "
+            f"max={question_stats.max} n={question_stats.n}"
+        )
 
     lines.append("")
     lines.append("Sparse first-question quality")
@@ -644,9 +651,10 @@ def format_evaluation_summary(summary: EvalSummary) -> str:
 
     lines.append("")
     lines.append("Phrasing consistency")
-    for set_name, stats in summary.phrasing_consistency.items():
+    for set_name, phrasing_stats in summary.phrasing_consistency.items():
         lines.append(
-            f"  {set_name:<16} {stats.consistency:.3f} modal={stats.modal_profile} n={stats.n}"
+            f"  {set_name:<16} {phrasing_stats.consistency:.3f} "
+            f"modal={phrasing_stats.modal_profile} n={phrasing_stats.n}"
         )
     lines.append(f"  mean             {summary.mean_phrasing_consistency:.3f}, target=1.0")
 

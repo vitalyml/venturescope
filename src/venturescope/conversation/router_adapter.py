@@ -1,0 +1,250 @@
+"""Adapter from the conversation graph to the schema router dialog."""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from types import SimpleNamespace
+from typing import Any, Protocol
+
+from venturescope.llm.tools import ToolCall, ToolParam, ToolTurnResult
+from venturescope.router import continue_router_dialog, start_router_dialog
+from venturescope.router.models import RouterSession, RouterStepStatus
+
+
+@dataclass(frozen=True, slots=True)
+class RoutingResult:
+    profile_name: str
+    confidence: float | None
+    rationale: str
+    raw: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class RouterTurn:
+    routing_result: RoutingResult | None = None
+    question_text: str | None = None
+    question_options: tuple[str, ...] = ()
+    session_payload: dict[str, Any] | None = None
+
+
+class ConversationRouter(Protocol):
+    def advance(
+        self,
+        user_text: str,
+        session_payload: dict[str, Any] | None,
+    ) -> RouterTurn:
+        """Advance the router-owned profile-selection dialog."""
+        ...
+
+
+class SchemaDialogRouter:
+    """Conversation-facing wrapper around ``venturescope.router``."""
+
+    def __init__(self, *, client: Any | None = None) -> None:
+        self._client = client
+
+    def advance(
+        self,
+        user_text: str,
+        session_payload: dict[str, Any] | None,
+    ) -> RouterTurn:
+        if session_payload is None:
+            session = start_router_dialog(user_text)
+            step = continue_router_dialog(session, client=self._client)
+        else:
+            session = RouterSession.model_validate(session_payload)
+            step = continue_router_dialog(session, user_text, client=self._client)
+
+        if step.status == RouterStepStatus.ERROR:
+            raise RuntimeError(step.error or "Router failed to select a profile.")
+
+        if step.question is not None:
+            return RouterTurn(
+                question_text=step.question.text,
+                question_options=tuple(option.label for option in step.question.options),
+                session_payload=step.session.model_dump(mode="python"),
+            )
+
+        result = step.result
+        if result is None or not result.selected_profiles:
+            error = result.error if result is not None else None
+            raise RuntimeError(error or "Router returned no selected profile.")
+
+        selected = result.selected_profiles[0]
+        return RouterTurn(
+            routing_result=RoutingResult(
+                profile_name=selected.profile_name,
+                confidence=selected.probability / 100.0,
+                rationale=result.reasoning,
+                raw=result.model_dump(mode="python"),
+            ),
+            session_payload=None,
+        )
+
+
+class _RouterSettings(Protocol):
+    fake_router_client: bool
+
+
+def build_router(settings: _RouterSettings) -> ConversationRouter:
+    client = _FakeRouterOpenAIClient() if settings.fake_router_client else None
+    return SchemaDialogRouter(client=client)
+
+
+class _FakeRouterOpenAIClient:
+    """Fake LLM client for browser smoke tests.
+
+    Implements the LLMClient protocol (complete_with_tools + chat_completion)
+    so it can be used directly by the router without an adapter.
+    """
+
+    def __init__(self, profile_name: str = "subscription_recurring") -> None:
+        self.profile_name = profile_name
+        self._call_index = 0
+
+    def chat_completion(self, **kwargs: Any) -> Any:
+        """Used by the classifier for logprob-based label extraction."""
+        return self._create(**kwargs)
+
+    def complete_with_tools(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[ToolParam],
+        *,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ) -> ToolTurnResult:
+        response = self._create(messages=messages)
+        message = response.choices[0].message
+        text = (message.content or "").strip() if isinstance(message.content, str) else ""
+        tool_calls = [
+            ToolCall(
+                id=tc.id,
+                name=tc.function.name,
+                arguments=tc.function.arguments or "{}",
+            )
+            for tc in (message.tool_calls or [])
+        ]
+        assistant_msg: dict[str, Any] = {"role": "assistant", "content": message.content}
+        if message.tool_calls:
+            assistant_msg["tool_calls"] = [
+                {
+                    "id": tc.id,
+                    "type": tc.type,
+                    "function": {"name": tc.function.name, "arguments": tc.function.arguments},
+                }
+                for tc in message.tool_calls
+            ]
+        return ToolTurnResult(text=text, tool_calls=tool_calls, assistant_message=assistant_msg)
+
+    def _create(self, **kwargs: Any) -> Any:
+        if kwargs.get("logprobs"):
+            return _classifier_response(_label_for_profile(kwargs, self.profile_name))
+
+        messages = kwargs.get("messages", [])
+        if _has_classifier_tool_result(messages):
+            return _agent_response(
+                _tool_call(
+                    "submit_final_answer",
+                    {
+                        "profiles": [self.profile_name],
+                        "confidence": 85,
+                        "reasoning": f"The idea fits {self.profile_name}.",
+                    },
+                    self._next_call_id(),
+                )
+            )
+
+        return _agent_response(
+            _tool_call(
+                "classify",
+                {
+                    "idea": _latest_user_content(messages),
+                    "context": "",
+                },
+                self._next_call_id(),
+            )
+        )
+
+    def _next_call_id(self) -> str:
+        self._call_index += 1
+        return f"fake_router_call_{self._call_index}"
+
+
+def _tool_call(name: str, args: dict[str, Any], call_id: str) -> Any:
+    return SimpleNamespace(
+        id=call_id,
+        type="function",
+        function=SimpleNamespace(name=name, arguments=json.dumps(args)),
+    )
+
+
+def _agent_response(*tool_calls: Any) -> Any:
+    return SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(content=None, tool_calls=list(tool_calls)),
+            )
+        ]
+    )
+
+
+def _classifier_response(label: str) -> Any:
+    return SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                logprobs=SimpleNamespace(
+                    content=[
+                        SimpleNamespace(
+                            token=label,
+                            logprob=0.0,
+                            top_logprobs=[SimpleNamespace(token=label, logprob=0.0)],
+                        )
+                    ]
+                )
+            )
+        ]
+    )
+
+
+def _label_for_profile(kwargs: dict[str, Any], profile_name: str) -> str:
+    messages = kwargs.get("messages", [])
+    system_text = "\n".join(
+        str(message.get("content", ""))
+        for message in messages
+        if isinstance(message, dict) and message.get("role") == "system"
+    )
+    match = re.search(rf"^([A-Z])\s*=\s*{re.escape(profile_name)}$", system_text, re.MULTILINE)
+    return match.group(1) if match else "A"
+
+
+def _has_classifier_tool_result(messages: Any) -> bool:
+    if not isinstance(messages, list):
+        return False
+    return any(
+        isinstance(message, dict)
+        and message.get("role") == "tool"
+        and "distribution" in str(message.get("content", ""))
+        for message in messages
+    )
+
+
+def _latest_user_content(messages: Any) -> str:
+    if not isinstance(messages, list):
+        return ""
+    for message in reversed(messages):
+        if isinstance(message, dict) and message.get("role") == "user":
+            content = message.get("content", "")
+            return content if isinstance(content, str) else ""
+    return ""
+
+
+__all__ = [
+    "ConversationRouter",
+    "RouterTurn",
+    "RoutingResult",
+    "SchemaDialogRouter",
+    "build_router",
+]
