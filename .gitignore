@@ -231,4 +231,5 @@ tmp/
 *.log
 .sisyphus/
 .opencode/
+.playwright-mcp/
 range/
