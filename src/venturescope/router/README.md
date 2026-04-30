@@ -26,14 +26,16 @@
    labels `A`, `B`, `C` и создает `RouterSession`.
 2. `continue_router_dialog()` вызывает agent model.
 3. Agent вызывает один из рабочих инструментов:
-   `classify`, `ask_user` или `submit_final_answer`.
+   `classify`, `ask_user`, `submit_final_answer` или
+   `submit_unresolved_answer`.
 4. Если вызван `classify`, `dialog.py` запускает `classifier.py`. Результат
    сохраняется в `session.last_distribution`.
 5. Если вызван `ask_user`, роутер возвращает `RouterStep` со статусом
    `question`. Вопрос содержит короткое поле `reason`, зачем он нужен.
 6. Когда пользователь отвечает, этот ответ записывается в историю как tool
    response, и `continue_router_dialog()` продолжает цикл.
-7. Когда agent вызывает `submit_final_answer`, роутер возвращает `RouterResult`.
+7. Когда agent вызывает `submit_final_answer` или `submit_unresolved_answer`,
+   роутер возвращает `RouterResult`.
 
 Упрощенно:
 
@@ -134,6 +136,37 @@ print(format_evaluation_summary(summary))
 - `agent_confidence` - общая уверенность агента в финальном ответе.
 - `dialogue` - история вопросов и ответов.
 - `reasoning` - короткое объяснение финального выбора.
+- `resolution` - `resolved` для concrete profile или unresolved причина.
+- `missing_fields` - недостающие поля для unresolved результата.
+
+Обычный resolved result возвращается через `submit_final_answer` и содержит
+один или два concrete profile:
+
+```python
+RouterResult(
+    selected_profiles=[ProfileMatch(profile_name="subscription_recurring", probability=86)],
+    all_profile_probabilities={"subscription_recurring": 86, "project_contract": 14},
+    agent_confidence=82,
+    reasoning="Customers pay a recurring subscription.",
+    resolution="resolved",
+    missing_fields=[],
+)
+```
+
+Unresolved result возвращается через `submit_unresolved_answer`, если concrete
+profile выбирать нельзя: монетизация не определена, информации недостаточно,
+механика вне текущей таксономии или пользователь решил остановиться.
+
+```python
+RouterResult(
+    selected_profiles=[],
+    all_profile_probabilities={"subscription_recurring": 35, "project_contract": 33},
+    agent_confidence=None,
+    reasoning="The user has not defined how the product will make money yet.",
+    resolution="monetization_not_defined",
+    missing_fields=["monetization"],
+)
+```
 
 ## Объяснения действий
 
@@ -142,6 +175,8 @@ print(format_evaluation_summary(summary))
 
 - `ask_user.reason` - почему сейчас нужен этот вопрос.
 - `submit_final_answer.reasoning` - почему выбран финальный набор профилей.
+- `submit_unresolved_answer.reasoning` - почему диалог завершен без concrete
+  profile.
 
 ## Как выбираются профили
 

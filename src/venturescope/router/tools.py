@@ -51,12 +51,23 @@ def build_tools(profile_names: list[str]) -> list[ToolParam]:
                         "maxItems": MAX_ANSWER_OPTIONS,
                         "description": "Answer options",
                     },
+                    "question_kind": {
+                        "type": "string",
+                        "enum": [
+                            "product_context",
+                            "customer_context",
+                            "monetization",
+                            "mixed_model",
+                            "finish_or_continue",
+                        ],
+                        "description": "Type of clarification being asked",
+                    },
                     "reason": {
                         "type": "string",
                         "description": "Short reason why this question is needed now",
                     },
                 },
-                "required": ["question", "options", "reason"],
+                "required": ["question", "options", "question_kind", "reason"],
                 "additionalProperties": False,
             },
         ),
@@ -80,6 +91,44 @@ def build_tools(profile_names: list[str]) -> list[ToolParam]:
                     "reasoning": {"type": "string"},
                 },
                 "required": ["profiles", "confidence", "reasoning"],
+                "additionalProperties": False,
+            },
+        ),
+        ToolParam(
+            name="submit_unresolved_answer",
+            description=(
+                "Finish without selecting a concrete revenue profile when the revenue "
+                "scheme is not defined, insufficient, outside taxonomy, or the user "
+                "chose to stop."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "resolution": {
+                        "type": "string",
+                        "enum": [
+                            "insufficient_information",
+                            "monetization_not_defined",
+                            "out_of_taxonomy",
+                            "user_chose_to_stop",
+                        ],
+                    },
+                    "missing_fields": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "enum": [
+                                "product",
+                                "customer",
+                                "monetization",
+                                "pricing",
+                                "ownership",
+                            ],
+                        },
+                    },
+                    "reasoning": {"type": "string"},
+                },
+                "required": ["resolution", "missing_fields", "reasoning"],
                 "additionalProperties": False,
             },
         ),

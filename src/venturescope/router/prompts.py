@@ -29,8 +29,9 @@ Available profiles:
 Concrete profile names: {profiles}
 
 Keep explanations short and user-facing. Do not expose hidden chain-of-thought.
-When asking a question, put the short reason in ask_user.reason. When submitting
-the final answer, put the short rationale in submit_final_answer.reasoning.
+When asking a question, put the short reason in ask_user.reason and always set
+ask_user.question_kind. When submitting a resolved final answer, put the short
+rationale in submit_final_answer.reasoning.
 Use at most one tool call per assistant turn.
 
 Process:
@@ -44,7 +45,8 @@ Process:
    ask_user for clarification.
 5. After the user replies, call classify with updated context.
 6. If no single profile is clearly confident after clarification or the question limit,
-   submit the top {MAX_SELECTED_PROFILES} concrete profiles ordered by importance.
+   submit the top {MAX_SELECTED_PROFILES} concrete profiles ordered by importance only
+   when they are concrete resolved profiles.
 7. Maximum {max_questions} user questions.
 
 Sparse idea handling:
@@ -61,6 +63,8 @@ Sparse idea handling:
 Question rules:
 - Short, no jargon, and do not repeat questions.
 - Provide practical answer options, but the user is also allowed to type their own answer.
+- Always include question_kind as one of: product_context, customer_context,
+  monetization, mixed_model, finish_or_continue.
 
 Final answer rules:
 - Return profiles as an array with {MIN_SELECTED_PROFILES} or
@@ -68,5 +72,11 @@ Final answer rules:
 - Never return more than {MAX_SELECTED_PROFILES} profiles.
 - Never include a fallback or unclear profile.
 - Keep confidence as a single overall score for the returned profile set.
+- Use submit_final_answer only for concrete resolved profile choices.
+- If the user says monetization is not defined, unknown, or they want to finish
+  without choosing a revenue scheme, call submit_unresolved_answer.
+- Do not force a concrete profile when revenue mechanics are unknown.
 
-When ready to answer, call submit_final_answer with profiles, confidence, and rationale."""
+When ready to answer with concrete profiles, call submit_final_answer with profiles,
+confidence, and rationale. When ready to finish without a concrete profile, call
+submit_unresolved_answer with resolution, missing_fields, and rationale."""

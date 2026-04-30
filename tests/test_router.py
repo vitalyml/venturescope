@@ -6,7 +6,9 @@ from venturescope.llm.tools import ToolCall, ToolTurnResult
 from venturescope.router import (
     AnswerKind,
     AnswerOption,
+    QuestionKind,
     RouterQuestion,
+    RouterResolution,
     RouterResult,
     RouterStepStatus,
     UserAnswer,
@@ -25,6 +27,7 @@ from venturescope.router.profiles import (
     build_profile_context,
     load_router_profiles,
 )
+from venturescope.router.tools import build_tools
 
 
 def _tool_turn(name: str, args: dict, call_id: str, text: str = "") -> ToolTurnResult:
@@ -130,6 +133,21 @@ def test_router_session_and_result_serialize_to_json() -> None:
     assert restored_session.initial_idea == "B2B SaaS for marketing analytics"
 
 
+def test_router_tools_include_unresolved_and_typed_questions() -> None:
+    tools = {tool.name: tool for tool in build_tools(["subscription_recurring"])}
+
+    assert "submit_unresolved_answer" in tools
+    ask_user_schema = tools["ask_user"].parameters
+    assert "question_kind" in ask_user_schema["required"]
+    assert ask_user_schema["properties"]["question_kind"]["enum"] == [
+        "product_context",
+        "customer_context",
+        "monetization",
+        "mixed_model",
+        "finish_or_continue",
+    ]
+
+
 def test_missing_openai_key_returns_error_step(monkeypatch) -> None:
     monkeypatch.setattr(
         "venturescope.router.dialog.get_settings",
@@ -173,6 +191,7 @@ def test_router_constructs_default_client_from_llm_layer(monkeypatch) -> None:
                 {
                     "question": "What kind of product is it?",
                     "options": ["Work tool", "Health app"],
+                    "question_kind": "product_context",
                     "reason": "A product question is needed first.",
                 },
                 "call_1",
@@ -201,6 +220,7 @@ def test_step_mode_returns_question_from_agent() -> None:
                 {
                     "question": "What kind of product is it?",
                     "options": ["Work tool", "Health app", "Community app"],
+                    "question_kind": "product_context",
                     "reason": "A product question is needed first.",
                 },
                 "call_1",
@@ -214,7 +234,95 @@ def test_step_mode_returns_question_from_agent() -> None:
     assert step.question is not None
     assert step.question.allow_free_text is True
     assert step.question.reason == "A product question is needed first."
+    assert step.question.question_kind == QuestionKind.PRODUCT_CONTEXT
+    assert step.session.dialogue[-1].question_kind == QuestionKind.PRODUCT_CONTEXT
     assert [option.id for option in step.question.options] == ["opt_1", "opt_2", "opt_3"]
+
+
+def test_ask_user_uses_default_options_when_options_are_empty() -> None:
+    session = start_router_dialog("A product without monetization yet")
+    client = FakeLLMClient(
+        tool_turn_responses=[
+            _tool_turn(
+                "ask_user",
+                {
+                    "question": "How will this make money?",
+                    "options": [],
+                    "question_kind": "monetization",
+                    "reason": "Revenue mechanics determine the profile.",
+                },
+                "call_1",
+            )
+        ]
+    )
+
+    step = continue_router_dialog(session, client=client)
+
+    assert step.status == RouterStepStatus.QUESTION
+    assert step.question is not None
+    assert step.question.question_kind == QuestionKind.MONETIZATION
+    assert [option.label for option in step.question.options] == [
+        "Пользователи платят регулярную подписку",
+        "Клиент платит разово за настройку или разработку",
+        "Оплата идет за объем использования",
+        "Доход идет через рекламу или спонсорство",
+        "Пока монетизации нет",
+        "Схема еще не определена",
+    ]
+
+
+def test_ask_user_uses_default_options_when_options_are_omitted() -> None:
+    session = start_router_dialog("A product without monetization yet")
+    client = FakeLLMClient(
+        tool_turn_responses=[
+            _tool_turn(
+                "ask_user",
+                {
+                    "question": "Do you want to clarify or finish?",
+                    "question_kind": "finish_or_continue",
+                    "reason": "The user can stop without a concrete revenue profile.",
+                },
+                "call_1",
+            )
+        ]
+    )
+
+    step = continue_router_dialog(session, client=client)
+
+    assert step.status == RouterStepStatus.QUESTION
+    assert step.question is not None
+    assert step.question.question_kind == QuestionKind.FINISH_OR_CONTINUE
+    assert [option.label for option in step.question.options] == [
+        "Уточнить еще раз",
+        "Завершить как схема пока не определена",
+    ]
+
+
+def test_submit_unresolved_answer_completes_without_profile() -> None:
+    session = start_router_dialog("A product without monetization yet")
+    session.last_distribution = {"subscription_recurring": 45, "project_contract": 35}
+    client = FakeLLMClient(
+        tool_turn_responses=[
+            _tool_turn(
+                "submit_unresolved_answer",
+                {
+                    "resolution": "monetization_not_defined",
+                    "missing_fields": ["monetization"],
+                    "reasoning": "The user has not defined monetization yet.",
+                },
+                "call_1",
+            )
+        ]
+    )
+
+    step = continue_router_dialog(session, client=client)
+
+    assert step.status == RouterStepStatus.COMPLETE
+    assert step.result is not None
+    assert step.result.resolution == RouterResolution.MONETIZATION_NOT_DEFINED
+    assert step.result.selected_profiles == []
+    assert step.result.agent_confidence is None
+    assert step.result.missing_fields == ["monetization"]
 
 
 def test_step_mode_accepts_option_answer_and_completes() -> None:
@@ -271,6 +379,8 @@ def test_step_mode_accepts_option_answer_and_completes() -> None:
     assert step.result.selected_profiles[0].profile_name == profile
     assert step.result.selected_profiles[0].probability == 80
     assert step.result.agent_confidence == 77
+    assert step.result.resolution == RouterResolution.RESOLVED
+    assert step.result.missing_fields == []
     assert step.session.dialogue[-1].selected_option_id == "opt_1"
     assert step.session.needs_classification is False
 

@@ -30,7 +30,9 @@ from venturescope.router.models import (
     AnswerOption,
     DialogueTurn,
     ProfileMatch,
+    QuestionKind,
     RouterQuestion,
+    RouterResolution,
     RouterResult,
     RouterSession,
     RouterStep,
@@ -233,6 +235,9 @@ def _handle_tool_call(
     if name == "ask_user":
         return _handle_ask_user(session, tool_call.id, args)
 
+    if name == "submit_unresolved_answer":
+        return _handle_submit_unresolved(session, args)
+
     if name == "submit_final_answer":
         if session.needs_classification:
             _append_tool_result(
@@ -290,19 +295,25 @@ def _handle_ask_user(
         session.messages.append(
             {
                 "role": "system",
-                "content": "Question limit reached. Submit the best final answer now.",
+                "content": (
+                    "Question limit reached. Submit a concrete final answer if resolved, "
+                    "or submit_unresolved_answer if the revenue scheme is still unclear."
+                ),
             }
         )
         return None
 
+    question_kind = QuestionKind(args.get("question_kind") or QuestionKind.PRODUCT_CONTEXT.value)
+    option_labels = args.get("options") or _default_options_for_question_kind(question_kind)
     question = RouterQuestion(
         text=args["question"],
         options=[
             AnswerOption(id=f"opt_{index + 1}", label=label)
-            for index, label in enumerate(args.get("options", []))
+            for index, label in enumerate(option_labels)
         ],
         allow_free_text=True,
         reason=args.get("reason"),
+        question_kind=question_kind,
     )
     session.pending_question = question
     session.pending_tool_call_id = tool_call_id
@@ -314,10 +325,33 @@ def _handle_ask_user(
             content=question.text,
             options=question.options,
             reason=question.reason,
+            question_kind=question.question_kind,
         )
     )
     logger.info("router asked question: {}", question.model_dump())
     return RouterStep(status=RouterStepStatus.QUESTION, session=session, question=question)
+
+
+def _default_options_for_question_kind(question_kind: QuestionKind) -> list[str]:
+    if question_kind == QuestionKind.MONETIZATION:
+        return [
+            "Пользователи платят регулярную подписку",
+            "Клиент платит разово за настройку или разработку",
+            "Оплата идет за объем использования",
+            "Доход идет через рекламу или спонсорство",
+            "Пока монетизации нет",
+            "Схема еще не определена",
+        ]
+    if question_kind == QuestionKind.FINISH_OR_CONTINUE:
+        return [
+            "Уточнить еще раз",
+            "Завершить как схема пока не определена",
+        ]
+    if question_kind == QuestionKind.CUSTOMER_CONTEXT:
+        return ["Consumers", "Businesses", "Both"]
+    if question_kind == QuestionKind.MIXED_MODEL:
+        return ["One main model", "Multiple revenue streams", "Not sure yet"]
+    return ["Product details", "Customer details", "Revenue details", "Not sure yet"]
 
 
 def _handle_submit_final(session: RouterSession, args: dict[str, Any]) -> RouterStep:
@@ -347,8 +381,25 @@ def _handle_submit_final(session: RouterSession, args: dict[str, Any]) -> Router
             agent_confidence=args["confidence"],
             dialogue=session.dialogue,
             reasoning=args["reasoning"],
+            resolution=RouterResolution.RESOLVED,
+            missing_fields=[],
         )
     logger.info("router final profiles: {}", [p.model_dump() for p in result.selected_profiles])
+    return RouterStep(status=RouterStepStatus.COMPLETE, session=session, result=result)
+
+
+def _handle_submit_unresolved(session: RouterSession, args: dict[str, Any]) -> RouterStep:
+    result = RouterResult(
+        selected_profiles=[],
+        all_profile_probabilities=session.last_distribution or {},
+        agent_confidence=None,
+        dialogue=session.dialogue,
+        reasoning=args["reasoning"],
+        resolution=RouterResolution(args["resolution"]),
+        missing_fields=args.get("missing_fields", []),
+        error=None,
+    )
+    logger.info("router unresolved resolution: {}", result.resolution.value)
     return RouterStep(status=RouterStepStatus.COMPLETE, session=session, result=result)
 
 

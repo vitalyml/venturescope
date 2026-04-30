@@ -31,6 +31,22 @@ class RouterStepStatus(str, Enum):
     ERROR = "error"
 
 
+class RouterResolution(str, Enum):
+    RESOLVED = "resolved"
+    INSUFFICIENT_INFORMATION = "insufficient_information"
+    MONETIZATION_NOT_DEFINED = "monetization_not_defined"
+    OUT_OF_TAXONOMY = "out_of_taxonomy"
+    USER_CHOSE_TO_STOP = "user_chose_to_stop"
+
+
+class QuestionKind(str, Enum):
+    PRODUCT_CONTEXT = "product_context"
+    CUSTOMER_CONTEXT = "customer_context"
+    MONETIZATION = "monetization"
+    MIXED_MODEL = "mixed_model"
+    FINISH_OR_CONTINUE = "finish_or_continue"
+
+
 class AnswerOption(BaseModel):
     id: str
     label: str
@@ -41,6 +57,7 @@ class RouterQuestion(BaseModel):
     options: list[AnswerOption] = Field(default_factory=list)
     allow_free_text: bool = True
     reason: str | None = None
+    question_kind: QuestionKind | None = None
 
 
 class UserAnswer(BaseModel):
@@ -68,6 +85,7 @@ class DialogueTurn(BaseModel):
     options: list[AnswerOption] | None = None
     selected_option_id: str | None = None
     reason: str | None = None
+    question_kind: QuestionKind | None = None
 
 
 class RouterResult(BaseModel):
@@ -78,6 +96,8 @@ class RouterResult(BaseModel):
     agent_confidence: int | None = Field(default=None, ge=PERCENT_MIN, le=PERCENT_TOTAL)
     dialogue: list[DialogueTurn] = Field(default_factory=list)
     reasoning: str
+    resolution: RouterResolution = RouterResolution.RESOLVED
+    missing_fields: list[str] = Field(default_factory=list)
     error: str | None = None
 
 
