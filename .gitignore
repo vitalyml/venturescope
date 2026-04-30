@@ -229,3 +229,6 @@ data/
 logs/
 tmp/
 *.log
+.sisyphus/
+.opencode/
+range/
