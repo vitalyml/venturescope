@@ -16,9 +16,10 @@
   label профиля и через `logprobs` дает распределение вероятностей по всем
   профилям.
 
-Это разделение важно. Agent отвечает за процесс и вопросы, а Classifier - за
-более стабильную оценку профилей. Финальный ответ строится не только из текста
-агента, но и из последнего распределения classifier.
+Это разделение важно. Agent отвечает за процесс, вопросы и короткий reasoning,
+а Classifier - за более стабильную оценку профилей. Финальные
+`selected_profiles` и `agent_confidence` не берутся из аргументов agent:
+controller строит их детерминированно из последнего распределения classifier.
 
 ## Как проходит один диалог
 
@@ -133,14 +134,16 @@ print(format_evaluation_summary(summary))
 
 - `selected_profiles` - выбранные concrete profiles, максимум два.
 - `all_profile_probabilities` - последняя вероятность по всем профилям.
-- `agent_confidence` - общая уверенность агента в финальном ответе.
+- `agent_confidence` - confidence, вычисленный controller из последнего
+  classifier distribution.
 - `dialogue` - история вопросов и ответов.
 - `reasoning` - короткое объяснение финального выбора.
 - `resolution` - `resolved` для concrete profile или unresolved причина.
 - `missing_fields` - недостающие поля для unresolved результата.
 
 Обычный resolved result возвращается через `submit_final_answer` и содержит
-один или два concrete profile:
+один или два concrete profile. Agent передает только `reasoning`; source of
+truth для `selected_profiles` и `agent_confidence` - `session.last_distribution`.
 
 ```python
 RouterResult(
@@ -174,7 +177,8 @@ RouterResult(
 рабочих действиях:
 
 - `ask_user.reason` - почему сейчас нужен этот вопрос.
-- `submit_final_answer.reasoning` - почему выбран финальный набор профилей.
+- `submit_final_answer.reasoning` - короткое объяснение agent; сами финальные
+  профили выбирает controller.
 - `submit_unresolved_answer.reasoning` - почему диалог завершен без concrete
   profile.
 
@@ -200,7 +204,8 @@ RouterResult(
 себе не должен использоваться для вывода revenue model: bot, SaaS, AI tool или
 app не означают subscription без явного payment mechanics.
 
-Если classifier уверен достаточно сильно, agent обычно завершает диалог. Если
+Если classifier уверен достаточно сильно, agent обычно завершает диалог, но
+финальный выбор профилей делает controller из `session.last_distribution`. Если
 распределение размыто или идея слишком общая, agent задает уточняющий вопрос.
 
 ## Файлы модуля

@@ -3,11 +3,7 @@
 from __future__ import annotations
 
 from venturescope.router.classifier import high_confidence_threshold
-from venturescope.router.config import (
-    MAX_SELECTED_PROFILES,
-    MIN_SELECTED_PROFILES,
-    SPARSE_IDEA_WORD_THRESHOLD,
-)
+from venturescope.router.config import SPARSE_IDEA_WORD_THRESHOLD
 
 
 def build_system_prompt(
@@ -45,8 +41,8 @@ Process:
    ask_user for clarification.
 5. After the user replies, call classify with updated context.
 6. If no single profile is clearly confident after clarification or the question limit,
-   submit the top {MAX_SELECTED_PROFILES} concrete profiles ordered by importance only
-   when they are concrete resolved profiles.
+   call submit_final_answer only when revenue evidence is explicit and the latest
+   classifier distribution is suitable for a concrete resolved result.
 7. Maximum {max_questions} user questions.
 
 Sparse idea handling:
@@ -70,14 +66,16 @@ Question rules:
   question_kind="monetization".
 
 Final answer rules:
-- Return profiles as an array with {MIN_SELECTED_PROFILES} or
-  {MAX_SELECTED_PROFILES} concrete profiles.
-- Never return more than {MAX_SELECTED_PROFILES} profiles.
-- Never include a fallback or unclear profile.
-- Keep confidence as a single overall score for the returned profile set.
+- submit_final_answer accepts only reasoning.
+- Do not choose final profile names or confidence yourself.
+- Final profiles and confidence are computed by the router controller from the
+  latest classifier distribution.
+- Never include a fallback or unclear profile in reasoning.
 - A concrete revenue profile can be submitted only when revenue mechanics are
   explicitly known.
 - Use submit_final_answer only for concrete resolved profile choices.
+- Call submit_final_answer only after classify returned a concrete distribution
+  and revenue evidence exists.
 - If the user says monetization is not defined, unknown, or not decided, call
   submit_unresolved_answer with resolution="monetization_not_defined".
 - If the user says there is no monetization, no revenue, or it is an internal
@@ -86,6 +84,6 @@ Final answer rules:
 - Do not infer subscription_recurring just because the product is a bot, SaaS,
   AI tool, or app.
 
-When ready to answer with concrete profiles, call submit_final_answer with profiles,
-confidence, and rationale. When ready to finish without a concrete profile, call
-submit_unresolved_answer with resolution, missing_fields, and rationale."""
+When ready to answer with concrete profiles, call submit_final_answer with reasoning
+only. When ready to finish without a concrete profile, call submit_unresolved_answer
+with resolution, missing_fields, and rationale."""

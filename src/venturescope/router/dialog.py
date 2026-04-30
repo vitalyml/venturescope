@@ -21,7 +21,6 @@ from venturescope.router.config import (
     DEFAULT_AGENT_MODEL,
     DEFAULT_CLASSIFIER_MODEL,
     DEFAULT_MAX_QUESTIONS,
-    GENERIC_PROFILE_NAME,
     LABEL_PROB_SMOOTHING,
     MAX_SELECTED_PROFILES,
 )
@@ -283,7 +282,7 @@ def _handle_tool_call(
                 }
             )
             return None
-        return _handle_submit_final(session, args)
+        return _handle_submit_final(session, client, args)
 
     logger.error("router unknown tool: {}", name)
     _append_tool_result(session, tool_call.id, f"Error: unknown tool '{name}'")
@@ -532,21 +531,72 @@ def _default_options_for_question_kind(question_kind: QuestionKind) -> list[str]
     return ["Product details", "Customer details", "Revenue details", "Not sure yet"]
 
 
-def _handle_submit_final(session: RouterSession, args: dict[str, Any]) -> RouterStep:
-    profile_names = set(session.label_to_profile.values())
-    profiles = [
-        profile
-        for profile in args.get("profiles", [])
-        if profile in profile_names and profile != GENERIC_PROFILE_NAME
-    ][:MAX_SELECTED_PROFILES]
+def _final_profiles_from_distribution(
+    distribution: dict[str, int],
+    *,
+    threshold: int,
+    max_profiles: int = MAX_SELECTED_PROFILES,
+    min_margin: int = 15,
+    soft_single_threshold: int = 65,
+) -> list[str]:
+    ranked = sorted(distribution.items(), key=lambda item: -item[1])
+    if not ranked:
+        return []
+
+    top_name, top_score = ranked[0]
+    second_score = ranked[1][1] if len(ranked) > 1 else 0
+    margin = top_score - second_score
+    if top_score >= threshold or (top_score >= soft_single_threshold and margin >= min_margin):
+        return [top_name]
+    return [name for name, _ in ranked[:max_profiles]]
+
+
+def _confidence_from_distribution(
+    distribution: dict[str, int],
+    profiles: list[str],
+) -> int | None:
+    if not profiles:
+        return None
+    if len(profiles) == 1:
+        return distribution.get(profiles[0])
+    return min(sum(distribution.get(profile, 0) for profile in profiles), 100)
+
+
+def _handle_submit_final(
+    session: RouterSession,
+    client: LLMClient,
+    args: dict[str, Any],
+) -> RouterStep:
+    distribution = session.last_distribution or {}
+    threshold = high_confidence_threshold(
+        len(session.label_to_profile),
+        session.label_prob_smoothing,
+    )
+    profiles = _final_profiles_from_distribution(distribution, threshold=threshold)
+    confidence = _confidence_from_distribution(distribution, profiles)
+    legacy_profiles = args.get("profiles")
+    if legacy_profiles is not None and list(legacy_profiles) != profiles:
+        logger.warning(
+            "router ignored legacy submit_final_answer profiles: provided={} computed={}",
+            legacy_profiles,
+            profiles,
+        )
 
     if not profiles:
-        result = _fallback_final(
-            session,
-            "Agent submitted no concrete profiles; derived fallback from last distribution.",
+        evidence = extract_revenue_evidence(session, client)
+        missing_fields = ["monetization"] if not evidence.monetization_known else []
+        result = RouterResult(
+            selected_profiles=[],
+            all_profile_probabilities=distribution,
+            agent_confidence=None,
+            dialogue=session.dialogue,
+            reasoning=(
+                "Cannot submit a resolved profile because no classifier distribution is available."
+            ),
+            resolution=RouterResolution.INSUFFICIENT_INFORMATION,
+            missing_fields=missing_fields,
         )
     else:
-        distribution = session.last_distribution or {}
         result = RouterResult(
             selected_profiles=[
                 ProfileMatch(
@@ -556,7 +606,7 @@ def _handle_submit_final(session: RouterSession, args: dict[str, Any]) -> Router
                 for profile in profiles
             ],
             all_profile_probabilities=distribution,
-            agent_confidence=args["confidence"],
+            agent_confidence=confidence,
             dialogue=session.dialogue,
             reasoning=args["reasoning"],
             resolution=RouterResolution.RESOLVED,

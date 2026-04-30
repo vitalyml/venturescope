@@ -183,6 +183,11 @@ def test_router_tools_include_unresolved_and_typed_questions() -> None:
         "mixed_model",
         "finish_or_continue",
     ]
+    submit_schema = tools["submit_final_answer"].parameters
+    assert submit_schema["required"] == ["reasoning"]
+    assert "reasoning" in submit_schema["properties"]
+    assert "profiles" not in submit_schema["properties"]
+    assert "confidence" not in submit_schema["properties"]
 
 
 def test_extract_revenue_evidence_detects_missing_monetization() -> None:
@@ -463,6 +468,102 @@ def test_submit_final_answer_is_blocked_when_monetization_is_missing() -> None:
     )
 
 
+def test_submit_final_answer_ignores_legacy_profiles() -> None:
+    session = start_router_dialog("SaaS with monthly subscription")
+    session.last_distribution = {
+        "subscription_recurring": 80,
+        "project_contract": 5,
+        "marketplace_platform": 5,
+        "transactional_retail": 5,
+        "unit_production": 5,
+    }
+    session.needs_classification = False
+    session.question_count = 1
+    client = FakeLLMClient(
+        tool_turn_responses=[
+            _tool_turn(
+                "submit_final_answer",
+                {
+                    "profiles": ["project_contract"],
+                    "confidence": 99,
+                    "reasoning": "Resolved from classifier distribution.",
+                },
+                "call_1",
+            )
+        ],
+        structured_responses=[_evidence(monetization_known=True)],
+    )
+
+    step = continue_router_dialog(session, client=client)
+
+    assert step.status == RouterStepStatus.COMPLETE
+    assert step.result is not None
+    assert [profile.profile_name for profile in step.result.selected_profiles] == [
+        "subscription_recurring"
+    ]
+    assert step.result.agent_confidence == 80
+
+
+def test_submit_final_answer_uses_top_two_for_diffuse_distribution() -> None:
+    session = start_router_dialog("Business with explicit paid revenue")
+    session.last_distribution = {
+        "subscription_recurring": 45,
+        "project_contract": 40,
+        "marketplace_platform": 5,
+        "transactional_retail": 5,
+        "unit_production": 5,
+    }
+    session.needs_classification = False
+    session.question_count = 1
+    client = FakeLLMClient(
+        tool_turn_responses=[
+            _tool_turn(
+                "submit_final_answer",
+                {"reasoning": "Resolved from a diffuse classifier distribution."},
+                "call_1",
+            )
+        ],
+        structured_responses=[_evidence(monetization_known=True)],
+    )
+
+    step = continue_router_dialog(session, client=client)
+
+    assert step.status == RouterStepStatus.COMPLETE
+    assert step.result is not None
+    assert [profile.profile_name for profile in step.result.selected_profiles] == [
+        "subscription_recurring",
+        "project_contract",
+    ]
+    assert step.result.agent_confidence == 85
+
+
+def test_submit_final_answer_without_distribution_returns_unresolved() -> None:
+    session = start_router_dialog("Business with explicit paid revenue")
+    session.needs_classification = False
+    session.question_count = 1
+    client = FakeLLMClient(
+        tool_turn_responses=[
+            _tool_turn(
+                "submit_final_answer",
+                {"reasoning": "Agent tried to finish without distribution."},
+                "call_1",
+            )
+        ],
+        structured_responses=[
+            _evidence(monetization_known=True),
+            _evidence(monetization_known=True),
+        ],
+    )
+
+    step = continue_router_dialog(session, client=client)
+
+    assert step.status == RouterStepStatus.COMPLETE
+    assert step.result is not None
+    assert step.result.selected_profiles == []
+    assert step.result.agent_confidence is None
+    assert step.result.resolution == RouterResolution.INSUFFICIENT_INFORMATION
+
+
 def test_product_only_followup_asks_monetization_instead_of_resolved_profile() -> None:
     session = start_router_dialog("бот - ai суммаризатор")
     session.pending_question = RouterQuestion(
@@ -660,7 +761,7 @@ def test_step_mode_accepts_option_answer_and_completes() -> None:
     assert step.result is not None
     assert step.result.selected_profiles[0].profile_name == profile
     assert step.result.selected_profiles[0].probability == 80
-    assert step.result.agent_confidence == 77
+    assert step.result.agent_confidence == 80
     assert step.result.resolution == RouterResolution.RESOLVED
     assert step.result.missing_fields == []
     assert step.session.dialogue[-1].selected_option_id == "opt_1"
@@ -726,7 +827,7 @@ def test_step_mode_accepts_free_text_answer_and_completes() -> None:
 
     assert step.status == RouterStepStatus.COMPLETE
     assert step.result is not None
-    assert step.result.agent_confidence == 70
+    assert step.result.agent_confidence == 80
     assert step.result.selected_profiles[0].probability == 80
     assert (
         step.session.dialogue[-1].content

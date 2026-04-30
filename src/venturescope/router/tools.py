@@ -5,15 +5,12 @@ from __future__ import annotations
 from venturescope.llm.tools import ToolParam
 from venturescope.router.config import (
     MAX_ANSWER_OPTIONS,
-    MAX_SELECTED_PROFILES,
     MIN_ANSWER_OPTIONS,
-    MIN_SELECTED_PROFILES,
-    PERCENT_MIN,
-    PERCENT_TOTAL,
 )
 
 
 def build_tools(profile_names: list[str]) -> list[ToolParam]:
+    _ = profile_names
     return [
         ToolParam(
             name="classify",
@@ -73,24 +70,17 @@ def build_tools(profile_names: list[str]) -> list[ToolParam]:
         ),
         ToolParam(
             name="submit_final_answer",
-            description="Submit the final classification result. Call this when ready.",
+            description=(
+                "Submit a resolved concrete revenue profile result. The final "
+                "profiles and confidence are computed from the latest classifier "
+                "distribution by the router controller."
+            ),
             parameters={
                 "type": "object",
                 "properties": {
-                    "profiles": {
-                        "type": "array",
-                        "items": {"type": "string", "enum": profile_names},
-                        "minItems": MIN_SELECTED_PROFILES,
-                        "maxItems": MAX_SELECTED_PROFILES,
-                    },
-                    "confidence": {
-                        "type": "integer",
-                        "minimum": PERCENT_MIN,
-                        "maximum": PERCENT_TOTAL,
-                    },
                     "reasoning": {"type": "string"},
                 },
-                "required": ["profiles", "confidence", "reasoning"],
+                "required": ["reasoning"],
                 "additionalProperties": False,
             },
         ),
