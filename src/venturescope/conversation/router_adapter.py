@@ -6,11 +6,15 @@ import json
 import re
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeVar
+
+from pydantic import BaseModel
 
 from venturescope.llm.tools import ToolCall, ToolParam, ToolTurnResult
 from venturescope.router import continue_router_dialog, start_router_dialog
 from venturescope.router.models import RouterSession, RouterStepStatus
+
+T = TypeVar("T", bound=BaseModel)
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +111,27 @@ class _FakeRouterOpenAIClient:
     def chat_completion(self, **kwargs: Any) -> Any:
         """Used by the classifier for logprob-based label extraction."""
         return self._create(**kwargs)
+
+    def structured(
+        self,
+        system: str,
+        user: str,
+        schema: type[T],
+        *,
+        temperature: float = 0.0,
+    ) -> T:
+        """Return positive evidence for fake routed smoke-test ideas."""
+        _ = system, user, temperature
+        return schema.model_validate(
+            {
+                "product_known": True,
+                "monetization_known": True,
+                "user_says_monetization_unknown": False,
+                "user_says_no_monetization": False,
+                "user_wants_to_stop": False,
+                "missing_fields": [],
+            }
+        )
 
     def complete_with_tools(
         self,

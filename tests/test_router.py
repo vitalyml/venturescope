@@ -21,6 +21,7 @@ from venturescope.router.classifier import (
     uniform_distribution,
 )
 from venturescope.router.config import GENERIC_PROFILE_NAME, LABEL_PROB_SMOOTHING
+from venturescope.router.evidence import extract_revenue_evidence
 from venturescope.router.profiles import (
     RouterProfile,
     assign_profile_labels,
@@ -65,6 +66,42 @@ def _classifier_response(label: str) -> object:
             )
         ]
     )
+
+
+def _evidence(
+    *,
+    product_known: bool = True,
+    monetization_known: bool = True,
+    user_says_monetization_unknown: bool = False,
+    user_says_no_monetization: bool = False,
+    user_wants_to_stop: bool = False,
+    missing_fields: list[str] | None = None,
+) -> dict:
+    return {
+        "product_known": product_known,
+        "monetization_known": monetization_known,
+        "user_says_monetization_unknown": user_says_monetization_unknown,
+        "user_says_no_monetization": user_says_no_monetization,
+        "user_wants_to_stop": user_wants_to_stop,
+        "missing_fields": missing_fields
+        if missing_fields is not None
+        else ([] if monetization_known or user_says_no_monetization else ["monetization"]),
+    }
+
+
+def _tool_message_content(session, tool_call_id: str) -> str:
+    for message in session.messages:
+        if message.get("role") == "tool" and message.get("tool_call_id") == tool_call_id:
+            return str(message.get("content", ""))
+    raise AssertionError(f"tool message not found: {tool_call_id}")
+
+
+def _system_messages(session) -> list[str]:
+    return [
+        str(message.get("content", ""))
+        for message in session.messages
+        if message.get("role") == "system"
+    ]
 
 
 def test_router_profiles_dynamic_labels_exclude_generic() -> None:
@@ -146,6 +183,28 @@ def test_router_tools_include_unresolved_and_typed_questions() -> None:
         "mixed_model",
         "finish_or_continue",
     ]
+
+
+def test_extract_revenue_evidence_detects_missing_monetization() -> None:
+    session = start_router_dialog("бот собирает посты из каналов, суммаризирует и постит в канал")
+    client = FakeLLMClient(
+        structured_responses=[_evidence(monetization_known=False, missing_fields=["monetization"])]
+    )
+
+    evidence = extract_revenue_evidence(session, client)
+
+    assert evidence.product_known is True
+    assert evidence.monetization_known is False
+    assert "monetization" in evidence.missing_fields
+
+
+def test_extract_revenue_evidence_detects_subscription() -> None:
+    session = start_router_dialog("пользователи платят ежемесячную подписку")
+    client = FakeLLMClient(structured_responses=[_evidence(monetization_known=True)])
+
+    evidence = extract_revenue_evidence(session, client)
+
+    assert evidence.monetization_known is True
 
 
 def test_missing_openai_key_returns_error_step(monkeypatch) -> None:
@@ -325,6 +384,221 @@ def test_submit_unresolved_answer_completes_without_profile() -> None:
     assert step.result.missing_fields == ["monetization"]
 
 
+def test_classify_is_blocked_when_monetization_is_missing() -> None:
+    session = start_router_dialog("бот - ai суммаризатор")
+    client = FakeLLMClient(
+        tool_turn_responses=[
+            _tool_turn(
+                "classify",
+                {"idea": "бот - ai суммаризатор", "context": ""},
+                "call_1",
+            ),
+            _tool_turn(
+                "ask_user",
+                {
+                    "question": "How will this make money?",
+                    "options": [],
+                    "question_kind": "monetization",
+                    "reason": "Revenue mechanics are missing.",
+                },
+                "call_2",
+            ),
+        ],
+        structured_responses=[_evidence(monetization_known=False)],
+    )
+
+    step = continue_router_dialog(session, client=client)
+
+    assert step.status == RouterStepStatus.QUESTION
+    assert step.question is not None
+    assert step.question.question_kind == QuestionKind.MONETIZATION
+    tool_result = json.loads(_tool_message_content(step.session, "call_1"))
+    assert tool_result["status"] == "blocked"
+    assert tool_result["reason"] == "monetization_missing"
+    assert tool_result["next_action"] == "ask_user"
+    assert any(
+        "question_kind='monetization'" in message for message in _system_messages(step.session)
+    )
+
+
+def test_submit_final_answer_is_blocked_when_monetization_is_missing() -> None:
+    session = start_router_dialog("бот - ai суммаризатор")
+    profile = next(iter(session.label_to_profile.values()))
+    client = FakeLLMClient(
+        tool_turn_responses=[
+            _tool_turn(
+                "submit_final_answer",
+                {
+                    "profiles": [profile],
+                    "confidence": 85,
+                    "reasoning": "The product looks like a SaaS bot.",
+                },
+                "call_1",
+            ),
+            _tool_turn(
+                "ask_user",
+                {
+                    "question": "How will this make money?",
+                    "options": [],
+                    "question_kind": "monetization",
+                    "reason": "A resolved answer needs revenue mechanics.",
+                },
+                "call_2",
+            ),
+        ],
+        structured_responses=[_evidence(monetization_known=False)],
+    )
+
+    step = continue_router_dialog(session, client=client)
+
+    assert step.result is None
+    assert step.status == RouterStepStatus.QUESTION
+    assert step.question is not None
+    assert step.question.question_kind == QuestionKind.MONETIZATION
+    assert "Protocol error: revenue mechanics are missing" in _tool_message_content(
+        step.session, "call_1"
+    )
+    assert any(
+        "question_kind='monetization'" in message for message in _system_messages(step.session)
+    )
+
+
+def test_product_only_followup_asks_monetization_instead_of_resolved_profile() -> None:
+    session = start_router_dialog("бот - ai суммаризатор")
+    session.pending_question = RouterQuestion(
+        text="What does the product do?",
+        options=[AnswerOption(id="opt_1", label="Summarizes posts from channels")],
+        allow_free_text=True,
+        question_kind=QuestionKind.PRODUCT_CONTEXT,
+    )
+    session.pending_tool_call_id = "ask_call"
+    session.question_count = 1
+    client = FakeLLMClient(
+        tool_turn_responses=[
+            _tool_turn(
+                "classify",
+                {
+                    "idea": session.initial_idea,
+                    "context": "It summarizes posts from channels and posts to a channel.",
+                },
+                "call_1",
+            ),
+            _tool_turn(
+                "ask_user",
+                {
+                    "question": "How will this make money?",
+                    "options": [],
+                    "question_kind": "monetization",
+                    "reason": "Revenue mechanics are required before classification.",
+                },
+                "call_2",
+            ),
+        ],
+        structured_responses=[_evidence(monetization_known=False)],
+    )
+
+    step = continue_router_dialog(
+        session,
+        "It summarizes posts from channels and posts to a channel.",
+        client=client,
+    )
+
+    assert step.result is None
+    assert step.status == RouterStepStatus.QUESTION
+    assert step.question is not None
+    assert step.question.question_kind == QuestionKind.MONETIZATION
+    assert all(
+        "subscription_recurring" not in str(message.get("content", ""))
+        for message in step.session.messages
+        if message.get("role") == "tool"
+    )
+
+
+def test_classify_is_blocked_when_monetization_is_not_defined() -> None:
+    session = start_router_dialog("бот суммаризирует каналы, схема еще не определена")
+    client = FakeLLMClient(
+        tool_turn_responses=[
+            _tool_turn(
+                "classify",
+                {"idea": session.initial_idea, "context": ""},
+                "call_1",
+            ),
+            _tool_turn(
+                "submit_unresolved_answer",
+                {
+                    "resolution": "monetization_not_defined",
+                    "missing_fields": ["monetization"],
+                    "reasoning": "The user has not defined monetization.",
+                },
+                "call_2",
+            ),
+        ],
+        structured_responses=[
+            _evidence(
+                monetization_known=False,
+                user_says_monetization_unknown=True,
+                missing_fields=["monetization"],
+            )
+        ],
+    )
+
+    step = continue_router_dialog(session, client=client)
+
+    assert step.status == RouterStepStatus.COMPLETE
+    assert step.result is not None
+    assert step.result.resolution == RouterResolution.MONETIZATION_NOT_DEFINED
+    assert step.result.selected_profiles == []
+    tool_result = json.loads(_tool_message_content(step.session, "call_1"))
+    assert tool_result["reason"] == "monetization_not_defined"
+    assert tool_result["resolution"] == "monetization_not_defined"
+    assert any(
+        "resolution='monetization_not_defined'" in message
+        for message in _system_messages(step.session)
+    )
+
+
+def test_classify_is_blocked_when_user_says_no_monetization() -> None:
+    session = start_router_dialog("бот суммаризирует каналы, пока монетизации нет")
+    client = FakeLLMClient(
+        tool_turn_responses=[
+            _tool_turn(
+                "classify",
+                {"idea": session.initial_idea, "context": ""},
+                "call_1",
+            ),
+            _tool_turn(
+                "submit_unresolved_answer",
+                {
+                    "resolution": "out_of_taxonomy",
+                    "missing_fields": [],
+                    "reasoning": "The user says there is no monetization.",
+                },
+                "call_2",
+            ),
+        ],
+        structured_responses=[
+            _evidence(
+                monetization_known=False,
+                user_says_no_monetization=True,
+                missing_fields=[],
+            )
+        ],
+    )
+
+    step = continue_router_dialog(session, client=client)
+
+    assert step.status == RouterStepStatus.COMPLETE
+    assert step.result is not None
+    assert step.result.resolution == RouterResolution.OUT_OF_TAXONOMY
+    assert step.result.selected_profiles == []
+    tool_result = json.loads(_tool_message_content(step.session, "call_1"))
+    assert tool_result["reason"] == "no_monetization"
+    assert tool_result["resolution"] == "out_of_taxonomy"
+    assert any(
+        "resolution='out_of_taxonomy'" in message for message in _system_messages(step.session)
+    )
+
+
 def test_step_mode_accepts_option_answer_and_completes() -> None:
     session = start_router_dialog("An app for people")
     profile = next(iter(session.label_to_profile.values()))
@@ -332,7 +606,7 @@ def test_step_mode_accepts_option_answer_and_completes() -> None:
     session.pending_question = RouterQuestion(
         text="What kind of product is it?",
         options=[
-            AnswerOption(id="opt_1", label="Work tool"),
+            AnswerOption(id="opt_1", label="Work tool paid by monthly subscription"),
             AnswerOption(id="opt_2", label="Health app"),
         ],
         allow_free_text=True,
@@ -352,7 +626,10 @@ def test_step_mode_accepts_option_answer_and_completes() -> None:
             ),
             _tool_turn(
                 "classify",
-                {"idea": session.initial_idea, "context": "Work tool"},
+                {
+                    "idea": session.initial_idea,
+                    "context": "Work tool paid by monthly subscription",
+                },
                 "call_2",
             ),
             _tool_turn(
@@ -366,6 +643,11 @@ def test_step_mode_accepts_option_answer_and_completes() -> None:
             ),
         ],
         chat_responses=[_classifier_response(label)],
+        structured_responses=[
+            _evidence(monetization_known=True),
+            _evidence(monetization_known=True),
+            _evidence(monetization_known=True),
+        ],
     )
 
     step = continue_router_dialog(
@@ -409,7 +691,13 @@ def test_step_mode_accepts_free_text_answer_and_completes() -> None:
             ),
             _tool_turn(
                 "classify",
-                {"idea": session.initial_idea, "context": "It helps freelancers plan invoices."},
+                {
+                    "idea": session.initial_idea,
+                    "context": (
+                        "It helps freelancers plan invoices and customers pay a "
+                        "monthly subscription."
+                    ),
+                },
                 "call_2",
             ),
             _tool_turn(
@@ -423,27 +711,40 @@ def test_step_mode_accepts_free_text_answer_and_completes() -> None:
             ),
         ],
         chat_responses=[_classifier_response(label)],
+        structured_responses=[
+            _evidence(monetization_known=True),
+            _evidence(monetization_known=True),
+            _evidence(monetization_known=True),
+        ],
     )
 
-    step = continue_router_dialog(session, "It helps freelancers plan invoices.", client=client)
+    step = continue_router_dialog(
+        session,
+        "It helps freelancers plan invoices and customers pay a monthly subscription.",
+        client=client,
+    )
 
     assert step.status == RouterStepStatus.COMPLETE
     assert step.result is not None
     assert step.result.agent_confidence == 70
     assert step.result.selected_profiles[0].probability == 80
-    assert step.session.dialogue[-1].content == "It helps freelancers plan invoices."
+    assert (
+        step.session.dialogue[-1].content
+        == "It helps freelancers plan invoices and customers pay a monthly subscription."
+    )
 
 
 def test_classifier_failure_returns_error_step() -> None:
-    session = start_router_dialog("A marketplace for local services")
+    session = start_router_dialog("A marketplace for local services charging commission")
     client = FakeLLMClient(
         tool_turn_responses=[
             _tool_turn(
                 "classify",
-                {"idea": "A marketplace for local services", "context": ""},
+                {"idea": "A marketplace for local services charging commission", "context": ""},
                 "call_1",
             )
-        ]
+        ],
+        structured_responses=[_evidence(monetization_known=True)],
     )
 
     step = continue_router_dialog(session, client=client)

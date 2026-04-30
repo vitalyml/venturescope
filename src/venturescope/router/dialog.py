@@ -25,6 +25,7 @@ from venturescope.router.config import (
     LABEL_PROB_SMOOTHING,
     MAX_SELECTED_PROFILES,
 )
+from venturescope.router.evidence import extract_revenue_evidence
 from venturescope.router.models import (
     AnswerKind,
     AnswerOption,
@@ -218,6 +219,8 @@ def _handle_tool_call(
     name = tool_call.name
 
     if name == "classify":
+        if _block_classify_without_revenue_evidence(session, client, tool_call.id):
+            return None
         result = classify(
             client=client,
             model=session.classifier_model,
@@ -233,12 +236,14 @@ def _handle_tool_call(
         return None
 
     if name == "ask_user":
-        return _handle_ask_user(session, tool_call.id, args)
+        return _handle_ask_user(session, client, tool_call.id, args)
 
     if name == "submit_unresolved_answer":
         return _handle_submit_unresolved(session, args)
 
     if name == "submit_final_answer":
+        if _block_submit_final_without_revenue_evidence(session, client, tool_call.id):
+            return None
         if session.needs_classification:
             _append_tool_result(
                 session,
@@ -287,11 +292,22 @@ def _handle_tool_call(
 
 def _handle_ask_user(
     session: RouterSession,
+    client: LLMClient,
     tool_call_id: str,
     args: dict[str, Any],
 ) -> RouterStep | None:
     if session.question_count >= session.max_questions:
         logger.warning("router question limit reached")
+        evidence = extract_revenue_evidence(session, client)
+        if not evidence.monetization_known:
+            return _handle_submit_unresolved(
+                session,
+                {
+                    "resolution": RouterResolution.INSUFFICIENT_INFORMATION.value,
+                    "missing_fields": ["monetization"],
+                    "reasoning": "Revenue mechanics are still missing after the question limit.",
+                },
+            )
         session.messages.append(
             {
                 "role": "system",
@@ -330,6 +346,168 @@ def _handle_ask_user(
     )
     logger.info("router asked question: {}", question.model_dump())
     return RouterStep(status=RouterStepStatus.QUESTION, session=session, question=question)
+
+
+def _block_classify_without_revenue_evidence(
+    session: RouterSession,
+    client: LLMClient,
+    tool_call_id: str,
+) -> bool:
+    evidence = extract_revenue_evidence(session, client)
+    if evidence.user_says_no_monetization:
+        _append_tool_result(
+            session,
+            tool_call_id,
+            json.dumps(
+                {
+                    "status": "blocked",
+                    "reason": "no_monetization",
+                    "next_action": "submit_unresolved_answer",
+                    "resolution": RouterResolution.OUT_OF_TAXONOMY.value,
+                    "missing_fields": [],
+                },
+                ensure_ascii=False,
+            ),
+        )
+        session.messages.append(
+            {
+                "role": "system",
+                "content": (
+                    "The user says there is no monetization or this is an "
+                    "internal/no-revenue tool. Do not classify. Call "
+                    "submit_unresolved_answer with resolution='out_of_taxonomy'."
+                ),
+            }
+        )
+        return True
+
+    if evidence.user_says_monetization_unknown:
+        _append_tool_result(
+            session,
+            tool_call_id,
+            json.dumps(
+                {
+                    "status": "blocked",
+                    "reason": "monetization_not_defined",
+                    "next_action": "submit_unresolved_answer",
+                    "resolution": RouterResolution.MONETIZATION_NOT_DEFINED.value,
+                    "missing_fields": ["monetization"],
+                },
+                ensure_ascii=False,
+            ),
+        )
+        session.messages.append(
+            {
+                "role": "system",
+                "content": (
+                    "The user says monetization is not defined. Do not classify. "
+                    "Call submit_unresolved_answer with "
+                    "resolution='monetization_not_defined' and "
+                    "missing_fields=['monetization']."
+                ),
+            }
+        )
+        return True
+
+    if not evidence.monetization_known:
+        _append_tool_result(
+            session,
+            tool_call_id,
+            json.dumps(
+                {
+                    "status": "blocked",
+                    "reason": "monetization_missing",
+                    "next_action": "ask_user",
+                    "question_kind": QuestionKind.MONETIZATION.value,
+                    "missing_fields": ["monetization"],
+                },
+                ensure_ascii=False,
+            ),
+        )
+        session.messages.append(
+            {
+                "role": "system",
+                "content": (
+                    "Revenue mechanics are missing. Ask exactly one monetization "
+                    "question using ask_user with question_kind='monetization'. "
+                    "Do not call classify or submit_final_answer yet."
+                ),
+            }
+        )
+        return True
+
+    return False
+
+
+def _block_submit_final_without_revenue_evidence(
+    session: RouterSession,
+    client: LLMClient,
+    tool_call_id: str,
+) -> bool:
+    evidence = extract_revenue_evidence(session, client)
+    if evidence.user_says_no_monetization:
+        _append_tool_result(
+            session,
+            tool_call_id,
+            "Protocol error: the user says there is no monetization. Use "
+            "submit_unresolved_answer with resolution='out_of_taxonomy'.",
+        )
+        session.messages.append(
+            {
+                "role": "system",
+                "content": (
+                    "The user says there is no monetization or this is an "
+                    "internal/no-revenue tool. Do not submit a resolved concrete "
+                    "profile. Call submit_unresolved_answer with "
+                    "resolution='out_of_taxonomy'."
+                ),
+            }
+        )
+        return True
+
+    if evidence.user_says_monetization_unknown:
+        _append_tool_result(
+            session,
+            tool_call_id,
+            "Protocol error: monetization is not defined. Use "
+            "submit_unresolved_answer with resolution='monetization_not_defined'.",
+        )
+        session.messages.append(
+            {
+                "role": "system",
+                "content": (
+                    "The user says monetization is not defined. Do not submit a "
+                    "resolved concrete profile. Call submit_unresolved_answer with "
+                    "resolution='monetization_not_defined' and "
+                    "missing_fields=['monetization']."
+                ),
+            }
+        )
+        return True
+
+    if not evidence.monetization_known:
+        _append_tool_result(
+            session,
+            tool_call_id,
+            (
+                "Protocol error: revenue mechanics are missing. Ask a monetization "
+                "question before submitting a resolved answer."
+            ),
+        )
+        session.messages.append(
+            {
+                "role": "system",
+                "content": (
+                    "You cannot submit a resolved concrete profile without explicit "
+                    "monetization evidence. Ask_user with "
+                    "question_kind='monetization', or use submit_unresolved_answer "
+                    "if the user says monetization is unknown/not defined."
+                ),
+            }
+        )
+        return True
+
+    return False
 
 
 def _default_options_for_question_kind(question_kind: QuestionKind) -> list[str]:

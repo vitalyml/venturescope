@@ -59,12 +59,15 @@ Sparse idea handling:
   from other businesses with the same revenue model.
 - A product type such as "AI bot", "platform", "app", "tool", or "online store"
   is not enough to confirm a revenue profile without payment mechanics.
+- Product description alone is not enough for resolved classification.
 
 Question rules:
 - Short, no jargon, and do not repeat questions.
 - Provide practical answer options, but the user is also allowed to type their own answer.
 - Always include question_kind as one of: product_context, customer_context,
   monetization, mixed_model, finish_or_continue.
+- If product is known but monetization is missing, ask_user with
+  question_kind="monetization".
 
 Final answer rules:
 - Return profiles as an array with {MIN_SELECTED_PROFILES} or
@@ -72,10 +75,16 @@ Final answer rules:
 - Never return more than {MAX_SELECTED_PROFILES} profiles.
 - Never include a fallback or unclear profile.
 - Keep confidence as a single overall score for the returned profile set.
+- A concrete revenue profile can be submitted only when revenue mechanics are
+  explicitly known.
 - Use submit_final_answer only for concrete resolved profile choices.
-- If the user says monetization is not defined, unknown, or they want to finish
-  without choosing a revenue scheme, call submit_unresolved_answer.
+- If the user says monetization is not defined, unknown, or not decided, call
+  submit_unresolved_answer with resolution="monetization_not_defined".
+- If the user says there is no monetization, no revenue, or it is an internal
+  tool, call submit_unresolved_answer with resolution="out_of_taxonomy".
 - Do not force a concrete profile when revenue mechanics are unknown.
+- Do not infer subscription_recurring just because the product is a bot, SaaS,
+  AI tool, or app.
 
 When ready to answer with concrete profiles, call submit_final_answer with profiles,
 confidence, and rationale. When ready to finish without a concrete profile, call

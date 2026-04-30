@@ -192,6 +192,14 @@ RouterResult(
 по допустимым labels, сглаживает вероятности и переводит их в проценты, сумма
 которых равна 100.
 
+Перед вызовом classifier работает prompt-based evidence gate. Router разрешает
+скорить concrete profiles только после явного evidence о том, как бизнес
+зарабатывает деньги. Если монетизация отсутствует, неизвестна или пользователь
+говорит, что дохода нет, router должен задать monetization question или
+завершиться unresolved через `submit_unresolved_answer`. Тип продукта сам по
+себе не должен использоваться для вывода revenue model: bot, SaaS, AI tool или
+app не означают subscription без явного payment mechanics.
+
 Если classifier уверен достаточно сильно, agent обычно завершает диалог. Если
 распределение размыто или идея слишком общая, agent задает уточняющий вопрос.
 
