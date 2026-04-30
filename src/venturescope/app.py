@@ -1,12 +1,226 @@
-"""Minimal Streamlit entrypoint."""
+"""VentureScope Streamlit app."""
+
+from uuid import UUID, uuid4
 
 import streamlit as st
+from sqlalchemy import text
+
+from venturescope.config import get_settings
+from venturescope.conversation.checkpointer import build_checkpointer, build_checkpointer_pool
+from venturescope.conversation.graph import build_graph
+from venturescope.conversation.manager import (
+    SEED_GREETING,
+    ConversationManager,
+    ManagerError,
+    TurnInProgressError,
+)
+from venturescope.db.engine import SessionLocal, get_engine
+from venturescope.extraction.extractor import BusinessSchemaExtractor
+from venturescope.llm.factory import build_llm
+from venturescope.router.factory import build_router
+
+
+@st.cache_resource
+def get_checkpointer_pool():
+    """Cache the checkpointer pool across reruns."""
+    settings = get_settings()
+    return build_checkpointer_pool(settings)
+
+
+@st.cache_resource
+def get_manager(_pool):
+    """Cache the conversation manager across reruns."""
+    settings = get_settings()
+    llm = build_llm(settings)
+    router = build_router(settings)
+    extractor = BusinessSchemaExtractor(llm)
+
+    checkpointer = build_checkpointer(_pool)
+
+    graph = build_graph(
+        llm=llm,
+        router=router,
+        extractor=extractor,
+        checkpointer=checkpointer,
+    )
+
+    return ConversationManager(
+        session_factory=SessionLocal,
+        graph=graph,
+        checkpointer_pool=_pool,
+        llm=llm,
+        router=router,
+        extractor=extractor,
+    )
+
+
+def check_db() -> bool:
+    """Check if the database is available."""
+    try:
+        engine = get_engine()
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        return True
+    except Exception:
+        return False
+
+
+def get_conversation_dates() -> dict[str, str]:
+    """Fetch creation dates for all conversations."""
+    date_map: dict[str, str] = {}
+    try:
+        engine = get_engine()
+        with engine.connect() as conn:
+            result = conn.execute(text("SELECT id, created_at FROM conversations"))
+            for row in result:
+                id_str = str(row.id)
+                # row.created_at is a datetime
+                date_str = row.created_at.strftime("%Y-%m-%d %H:%M")
+                date_map[id_str] = date_str
+    except Exception:
+        pass
+    return date_map
+
+
+def _conversation_exists(conv_id: UUID) -> bool:
+    """Return True if a conversation row with this id exists in the database."""
+    try:
+        engine = get_engine()
+        with engine.connect() as conn:
+            row = conn.execute(
+                text("SELECT 1 FROM conversations WHERE id = :id"), {"id": str(conv_id)}
+            ).first()
+            return row is not None
+    except Exception:
+        return False
+
+
+def _read_conv_from_query() -> UUID | None:
+    """Read ?conv=<uuid> from the URL and return it as a UUID, if valid and existing."""
+    raw = st.query_params.get("conv")
+    if not raw:
+        return None
+    try:
+        candidate = UUID(raw)
+    except (ValueError, TypeError):
+        return None
+    if not _conversation_exists(candidate):
+        return None
+    return candidate
 
 
 def main() -> None:
     st.set_page_config(page_title="VentureScope")
+
+    if not check_db():
+        st.error("Database is unavailable. Run 'make db-up' and reload the page.")
+        st.stop()
+
+    pool = get_checkpointer_pool()
+    manager = get_manager(pool)
+
+    # Sidebar
+    with st.sidebar:
+        if st.button("+ New chat", key="new_chat_btn"):
+            st.session_state.pop("conversation_id", None)
+            st.session_state.pop("turn_in_flight", None)
+            st.session_state.pop("pending_prompt", None)
+            st.query_params.clear()
+            st.rerun()
+
+        st.subheader("Prior Conversations")
+        try:
+            convs = manager.list_conversations()
+            date_map = get_conversation_dates()
+            for c in convs:
+                title = c.title if c.title else "Untitled"
+                date_str = date_map.get(str(c.id), "Unknown")
+                label = f"{title} ({date_str})"
+                if st.button(label, key=f"conv_btn_{c.id}"):
+                    st.session_state["conversation_id"] = c.id
+                    st.session_state.pop("turn_in_flight", None)
+                    st.session_state.pop("pending_prompt", None)
+                    st.query_params["conv"] = str(c.id)
+                    st.rerun()
+        except Exception:
+            st.error("Failed to load history")
+
+    # Main Area
     st.title("VentureScope")
-    st.write("Minimal project template.")
+
+    # Reload-safe conversation resolution: prefer URL param (survives full reload)
+    # over session_state, then fall back to creating a new conversation.
+    if "conversation_id" not in st.session_state:
+        from_url = _read_conv_from_query()
+        if from_url is not None:
+            st.session_state["conversation_id"] = from_url
+        else:
+            try:
+                new_id = manager.start_conversation()
+                st.session_state["conversation_id"] = new_id
+                st.query_params["conv"] = str(new_id)
+            except Exception:
+                st.error("Failed to start conversation")
+                st.stop()
+
+    conv_id = st.session_state["conversation_id"]
+    if st.query_params.get("conv") != str(conv_id):
+        st.query_params["conv"] = str(conv_id)
+
+    try:
+        history = manager.load_history(conv_id)
+
+        if not history.messages:
+            with st.chat_message("assistant"):
+                st.write(SEED_GREETING)
+
+        for msg in history.messages:
+            with st.chat_message(msg.role):
+                st.write(msg.content)
+
+        st.markdown(
+            f'<div data-testid="history-loaded" data-conversation-id="{conv_id}"></div>',
+            unsafe_allow_html=True,
+        )
+    except Exception as e:
+        st.error(f"Error loading conversation: {e}")
+        st.stop()
+
+    turn_in_flight = st.session_state.get("turn_in_flight", False)
+    pending_prompt = st.session_state.get("pending_prompt")
+
+    # Two-phase turn: phase 1 captures the prompt and reruns so that the disabled
+    # input renders to the DOM; phase 2 dispatches to the manager and reruns again
+    # to render the assistant reply with the input re-enabled. This is required so
+    # external observers (e.g. Playwright) can see the disabled state.
+    if turn_in_flight and pending_prompt is not None:
+        st.chat_input("Your message", disabled=True, key="chat_input")
+        id_key = f"last_client_msg_id_{conv_id}"
+        if id_key not in st.session_state:
+            st.session_state[id_key] = uuid4().hex
+        client_msg_id = st.session_state[id_key]
+
+        try:
+            manager.handle_user_message(
+                conversation_id=conv_id,
+                text=pending_prompt,
+                client_message_id=client_msg_id,
+            )
+        except TurnInProgressError:
+            st.warning("The previous response is still being prepared...")
+        except ManagerError as e:
+            st.error(f"Error: {e}. Please try again.")
+        finally:
+            st.session_state.pop(id_key, None)
+            st.session_state["turn_in_flight"] = False
+            st.session_state.pop("pending_prompt", None)
+            st.rerun()
+    else:
+        prompt = st.chat_input("Your message", disabled=False, key="chat_input")
+        if prompt:
+            st.session_state["turn_in_flight"] = True
+            st.session_state["pending_prompt"] = prompt
+            st.rerun()
 
 
 if __name__ == "__main__":
