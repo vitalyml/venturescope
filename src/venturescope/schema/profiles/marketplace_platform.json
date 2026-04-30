@@ -1,31 +1,31 @@
 {
   "name": "marketplace_platform",
   "display_name": "Marketplace / Platform Model",
-  "description": "The business earns a commission or take rate from transactions between two or more sides. GMV, take rate, and liquidity on both sides are critical. Covers marketplaces, aggregators, payment platforms, and gig platforms.",
+  "description": "Multi-sided platform facilitating transactions. The business earns a commission or take rate from transactions between two or more sides. GMV, take rate, acquisition cost (CAC) and liquidity on both sides are critical. Covers marketplaces, aggregators, payment platforms, and gig platforms.",
   "terminology": {
     "price_per_unit": "commission per transaction (take rate x average GMV)",
     "unit_name": "platform transaction",
     "units_per_month_initial": "transactions per month",
-    "variable_cost_per_unit": "variable cost per transaction (processing, support)"
+    "variable_cost_per_unit": "variable cost per transaction (processing, support)",
+    "gmv_per_unit": "average order value (GMV per unit)"
   },
   "critical_parameters": [
-    "revenue_streams[0].price_per_unit",
-    "revenue_streams[0].units_per_month_initial",
-    "customer_dynamics.acquisition_cost_per_customer",
-    "customer_dynamics.monthly_churn_rate",
+    "revenue_streams[0].price_per_unit", // Take Rate (Highest Impact)
+    "revenue_streams[0].units_per_month_initial", // Scalability
+    "customer_dynamics.acquisition_cost_per_customer", // Liquidity cost
+    "customer_dynamics.monthly_churn_rate", // Retention
     "core.opex_salaries_monthly"
   ],
   "sanity_ranges": {
-    "gross_margin_implied": [0.50, 0.85],
+    "gross_margin_implied": [0.50, 0.90],
     "monthly_churn_rate": [0.02, 0.15],
     "take_rate_implied": [0.05, 0.30]
   },
   "suggested_question_order": [
-    "price_per_unit",
-    "units_per_month_initial",
-    "acquisition_cost_per_customer",
-    "monthly_churn_rate",
-    "opex_salaries_monthly"
+    "revenue_streams[0].price_per_unit",
+    "revenue_streams[0].units_per_month_initial",
+    "customer_dynamics.acquisition_cost_per_customer",
+    "customer_dynamics.monthly_churn_rate"
   ],
   "defaults_hints": {
     "growth_pattern": "EXPONENTIAL",

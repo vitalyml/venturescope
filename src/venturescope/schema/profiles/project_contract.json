@@ -1,32 +1,31 @@
 {
   "name": "project_contract",
   "display_name": "Project / Contract Model",
-  "description": "Large contracts, long sales cycles, and payment after delivery or milestones. Covers agencies, consulting, enterprise sales, custom development, and construction.",
+  "description": "Large contracts, long sales cycles, and payment after delivery or milestones (milestone-based payments). Covers agencies, consulting, enterprise sales, custom development, and construction. Critical factors: Cash Gap management, contract value, and team utilization efficiency.",
   "terminology": {
     "price_per_unit": "average contract value",
-    "unit_name": "contract",
-    "units_per_month_initial": "contracts per month",
-    "variable_cost_per_unit": "direct cost per contract",
-    "acquisition_cost_per_customer": "customer acquisition cost"
+    "unit_name": "project",
+    "units_per_month_initial": "new projects per month",
+    "variable_cost_per_unit": "direct project cost",
+    "cash_gap_days": "payment delay (days)"
   },
   "critical_parameters": [
-    "revenue_streams[0].price_per_unit",
-    "revenue_streams[0].units_per_month_initial",
-    "revenue_streams[0].variable_cost_per_unit",
-    "customer_dynamics.acquisition_cost_per_customer",
-    "core.opex_salaries_monthly",
-    "core.team_size"
+    "core.cash_gap_days", // Survival Metric (Priority 1)
+    "revenue_streams[0].price_per_unit", // ACV
+    "revenue_streams[0].units_per_month_initial", // Pipeline
+    "core.team_size", // Capacity
+    "core.opex_salaries_monthly"
   ],
   "sanity_ranges": {
-    "gross_margin_implied": [0.30, 0.60],
-    "labor_to_revenue_ratio": [0.40, 0.70]
+    "gross_margin_implied": [0.25, 0.60],
+    "labor_to_revenue_ratio": [0.40, 0.75]
   },
   "suggested_question_order": [
-    "price_per_unit",
-    "units_per_month_initial",
-    "team_size",
-    "opex_salaries_monthly",
-    "acquisition_cost_per_customer"
+    "revenue_streams[0].price_per_unit",
+    "core.cash_gap_days",
+    "core.team_size",
+    "revenue_streams[0].units_per_month_initial",
+    "customer_dynamics.acquisition_cost_per_customer"
   ],
   "defaults_hints": {
     "growth_pattern": "LINEAR",

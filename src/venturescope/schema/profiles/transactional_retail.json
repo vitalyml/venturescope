@@ -1,34 +1,31 @@
 {
   "name": "transactional_retail",
   "display_name": "Transactional Retail Model",
-  "description": "One-off purchases of a physical or service product. Customers may return, but each transaction is independent. Covers retail, cafes, restaurants, gas stations, auto service, one-off services, and non-subscription e-commerce.",
+  "description": "One-off purchases of a physical or service product. Customers may return, but each transaction is independent. Business success depends on Gross Margin, Inventory Turnover, and managing high fixed OPEX like rent. Covers retail, cafes, restaurants, gas stations, auto service, one-off services, and non-subscription e-commerce.",
   "terminology": {
     "price_per_unit": "average order value",
     "unit_name": "transaction",
     "units_per_month_initial": "transactions per month",
     "variable_cost_per_unit": "cost of goods per transaction",
-    "opex_rent_utilities_monthly": "rent and utilities"
+    "inventory_turnover_ratio": "stock turnover rate"
   },
   "critical_parameters": [
-    "revenue_streams[0].price_per_unit",
-    "revenue_streams[0].units_per_month_initial",
-    "revenue_streams[0].variable_cost_per_unit",
-    "core.opex_rent_utilities_monthly",
-    "core.opex_salaries_monthly",
-    "core.capex_initial"
+    "revenue_streams[0].gross_margin_target", // Profitability foundation
+    "revenue_streams[0].price_per_unit", // AOV
+    "core.opex_rent_utilities_monthly", // Location cost
+    "core.capex_initial", // Launch investment
+    "core.inventory_turnover_ratio"
   ],
   "sanity_ranges": {
-    "gross_margin_implied": [0.30, 0.75],
-    "rent_to_revenue_ratio": [0.05, 0.15],
-    "labor_to_revenue_ratio": [0.15, 0.35]
+    "gross_margin_implied": [0.25, 0.75],
+    "rent_to_revenue_ratio": [0.05, 0.18],
+    "labor_to_revenue_ratio": [0.15, 0.30]
   },
   "suggested_question_order": [
-    "price_per_unit",
-    "units_per_month_initial",
-    "variable_cost_per_unit",
-    "capex_initial",
-    "opex_rent_utilities_monthly",
-    "opex_salaries_monthly"
+    "revenue_streams[0].price_per_unit",
+    "revenue_streams[0].gross_margin_target",
+    "core.opex_rent_utilities_monthly",
+    "core.capex_initial"
   ],
   "defaults_hints": {
     "growth_pattern": "S_CURVE",

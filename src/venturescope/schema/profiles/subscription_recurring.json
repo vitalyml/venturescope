@@ -1,7 +1,7 @@
 {
   "name": "subscription_recurring",
   "display_name": "Subscription / Recurring Model",
-  "description": "Customers pay periodically, monthly or annually. Retention, churn, and LTV are critical. Covers SaaS, subscription services, memberships, and regular-fee businesses.",
+  "description": "Predictable revenue model based on periodic payments (monthly or annually). Focus on Monthly Recurring Revenue (MRR), Customer Lifetime Value (LTV), and Churn minimization. Covers SaaS, subscription services, memberships, and regular-fee businesses.",
   "terminology": {
     "price_per_unit": "recurring payment",
     "unit_name": "subscriber",
@@ -11,23 +11,22 @@
     "monthly_churn_rate": "monthly churn"
   },
   "critical_parameters": [
-    "revenue_streams[0].price_per_unit",
-    "revenue_streams[0].units_per_month_initial",
-    "customer_dynamics.acquisition_cost_per_customer",
-    "customer_dynamics.monthly_churn_rate",
+    "customer_dynamics.monthly_churn_rate", // Retention (LTV Driver)
+    "revenue_streams[0].price_per_unit", // MRR base
+    "customer_dynamics.acquisition_cost_per_customer", // Efficiency
+    "revenue_streams[0].units_per_month_initial", // Starting point
     "core.opex_salaries_monthly"
   ],
   "sanity_ranges": {
     "gross_margin_implied": [0.65, 0.90],
-    "monthly_churn_rate": [0.01, 0.10],
+    "monthly_churn_rate": [0.01, 0.08],
     "ltv_to_cac_ratio": [3.0, 10.0]
   },
   "suggested_question_order": [
-    "customer_segment",
-    "price_per_unit",
-    "monthly_churn_rate",
-    "acquisition_cost_per_customer",
-    "units_per_month_initial"
+    "revenue_streams[0].price_per_unit",
+    "customer_dynamics.monthly_churn_rate",
+    "customer_dynamics.acquisition_cost_per_customer",
+    "revenue_streams[0].units_per_month_initial"
   ],
   "defaults_hints": {
     "growth_pattern": "EXPONENTIAL",
