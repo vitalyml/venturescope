@@ -80,7 +80,7 @@ class LangChainOpenAIClient:
         chat = self._get_chat_model()
         messages = [SystemMessage(content=system), HumanMessage(content=user)]
         try:
-            structured = chat.with_structured_output(schema)
+            structured = chat.with_structured_output(schema, method="function_calling")
             result: Any = structured.invoke(messages, temperature=temperature)
         except TimeoutError as exc:
             raise LLMTimeoutError(str(exc)) from exc
