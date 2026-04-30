@@ -1,11 +1,13 @@
 import json
 from types import SimpleNamespace
 
+from venturescope.conversation.router_adapter import SchemaDialogRouter, _turn_from_result
 from venturescope.llm import FakeLLMClient
 from venturescope.llm.tools import ToolCall, ToolTurnResult
 from venturescope.router import (
     AnswerKind,
     AnswerOption,
+    ProfileMatch,
     QuestionKind,
     RouterQuestion,
     RouterResolution,
@@ -15,6 +17,7 @@ from venturescope.router import (
     continue_router_dialog,
     start_router_dialog,
 )
+from venturescope.router.app import _missing_fields_label, _resolution_label
 from venturescope.router.classifier import (
     high_confidence_threshold,
     probs_to_percent_distribution,
@@ -168,6 +171,86 @@ def test_router_session_and_result_serialize_to_json() -> None:
 
     RouterResult.model_validate_json(result.model_dump_json())
     assert restored_session.initial_idea == "B2B SaaS for marketing analytics"
+
+
+def test_router_app_resolution_labels() -> None:
+    assert _resolution_label(RouterResolution.MONETIZATION_NOT_DEFINED) == (
+        "Monetization not defined"
+    )
+    assert _resolution_label(RouterResolution.OUT_OF_TAXONOMY) == (
+        "Outside current revenue taxonomy"
+    )
+    assert _missing_fields_label(["monetization", "pricing"]) == ["monetization", "pricing"]
+
+
+def test_router_turn_from_unresolved_result_is_not_generic_or_error() -> None:
+    result = RouterResult(
+        selected_profiles=[],
+        all_profile_probabilities={"subscription_recurring": 55, "project_contract": 45},
+        reasoning="Product is described, but monetization is not defined.",
+        resolution=RouterResolution.MONETIZATION_NOT_DEFINED,
+        missing_fields=["monetization"],
+    )
+
+    turn = _turn_from_result(result)
+
+    assert turn.routing_result is None
+    assert turn.resolution == RouterResolution.MONETIZATION_NOT_DEFINED
+    assert turn.missing_fields == ("monetization",)
+    assert turn.unresolved_reason == result.reasoning
+    assert turn.raw is not None
+    assert turn.raw["selected_profiles"] == []
+    assert "generic" not in json.dumps(turn.raw)
+
+
+def test_router_turn_from_resolved_result_preserves_selected_profile() -> None:
+    result = RouterResult(
+        selected_profiles=[
+            ProfileMatch(profile_name="subscription_recurring", probability=82),
+        ],
+        all_profile_probabilities={"subscription_recurring": 82, "project_contract": 18},
+        agent_confidence=82,
+        reasoning="Customers pay a recurring subscription.",
+        resolution=RouterResolution.RESOLVED,
+        missing_fields=[],
+    )
+
+    turn = _turn_from_result(result)
+
+    assert turn.routing_result is not None
+    assert turn.routing_result.profile_name == "subscription_recurring"
+    assert turn.routing_result.confidence == 0.82
+    assert turn.routing_result.rationale == result.reasoning
+    assert turn.resolution == RouterResolution.RESOLVED
+
+
+def test_schema_dialog_router_returns_unresolved_turn_without_generic_fallback() -> None:
+    router = SchemaDialogRouter(
+        client=FakeLLMClient(
+            tool_turn_responses=[
+                _tool_turn(
+                    "submit_unresolved_answer",
+                    {
+                        "resolution": "monetization_not_defined",
+                        "missing_fields": ["monetization"],
+                        "reasoning": "Product is described, but monetization is not defined.",
+                    },
+                    "call_1",
+                )
+            ]
+        )
+    )
+
+    turn = router.advance("A productivity tool, monetization is not defined yet.", None)
+
+    assert turn.routing_result is None
+    assert turn.question_text is None
+    assert turn.session_payload is None
+    assert turn.resolution == RouterResolution.MONETIZATION_NOT_DEFINED
+    assert turn.missing_fields == ("monetization",)
+    assert turn.raw is not None
+    assert turn.raw["selected_profiles"] == []
+    assert "generic" not in json.dumps(turn.raw)
 
 
 def test_router_tools_include_unresolved_and_typed_questions() -> None:

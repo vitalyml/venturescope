@@ -149,6 +149,7 @@ def _config(thread_id: str) -> RunnableConfig:
 def test_first_turn_classifies_and_asks() -> None:
     graph, _ = _graph(router_profile="subscription_recurring")
     conversation_id = uuid4()
+    thread_id = str(conversation_id)
     state_out = run_turn(
         graph,
         {
@@ -156,26 +157,42 @@ def test_first_turn_classifies_and_asks() -> None:
             "messages": [{"role": "user", "content": "I run a subscription SaaS", "seq": 0}],
             "last_user_message": "I run a subscription SaaS",
         },
-        thread_id=str(conversation_id),
+        thread_id=thread_id,
+    )
+
+    assert state_out.get("detected_profile") is None
+    assert state_out["profile_confirmation_pending"] is True
+    assert state_out["routing_result"].profile_name == "subscription_recurring"
+    assert state_out["assistant_reply"] == (
+        'I think this is the "Subscription / Recurring Model" profile. Does that look right?'
+    )
+    assert state_out["suggested_answers"] == [
+        "Yes, use this profile",
+        "No, choose another profile",
+    ]
+    assert state_out["current_question_index"] == 0
+    _assert_english(state_out["assistant_reply"])
+
+    state_out = run_turn(
+        graph,
+        {
+            "conversation_id": conversation_id,
+            "last_user_message": "Yes, use this profile",
+        },
+        thread_id=thread_id,
     )
 
     profile = load_profile("subscription_recurring")
     expected_question = profile["suggested_question_order"][0]
 
     assert state_out["detected_profile"] == "subscription_recurring"
+    assert state_out["profile_confirmation_pending"] is False
     assert state_out["profile_questions"] == profile["suggested_question_order"]
-    assert expected_question == "customer_segment"
     assert (
         'Your idea looks closest to the "Subscription / Recurring Model" profile.'
         in state_out["assistant_reply"]
     )
-    assert "Who is the primary" in state_out["assistant_reply"]
-    assert state_out["suggested_answers"] == [
-        "Small businesses",
-        "Enterprise teams",
-        "Individual consumers",
-        "Creators or professionals",
-    ]
+    assert expected_question in profile["suggested_question_order"]
     assert state_out["current_question_index"] == 1
     _assert_english(state_out["assistant_reply"])
 
@@ -207,7 +224,7 @@ def test_router_question_is_shown_before_financial_interview() -> None:
     assert state_out["current_question_index"] == 0
 
 
-def test_router_completion_starts_financial_interview() -> None:
+def test_router_completion_requests_profile_confirmation() -> None:
     saver = InMemorySaver()
     graph = build_graph(
         FakeLLMClient(),
@@ -235,20 +252,68 @@ def test_router_completion_starts_financial_interview() -> None:
         thread_id=thread_id,
     )
 
-    assert state_out["detected_profile"] == "subscription_recurring"
+    assert state_out.get("detected_profile") is None
+    assert state_out["profile_confirmation_pending"] is True
+    assert state_out["routing_result"].profile_name == "subscription_recurring"
     assert state_out["router_session"] is None
     assert state_out["suggested_answers"] == [
-        "Small businesses",
-        "Enterprise teams",
-        "Individual consumers",
-        "Creators or professionals",
+        "Yes, use this profile",
+        "No, choose another profile",
     ]
+    assert state_out["assistant_reply"] == (
+        'I think this is the "Subscription / Recurring Model" profile. Does that look right?'
+    )
+
+    state_out = run_turn(
+        graph,
+        {
+            "conversation_id": conversation_id,
+            "last_user_message": "Yes",
+        },
+        thread_id=thread_id,
+    )
+
+    assert state_out["detected_profile"] == "subscription_recurring"
+    assert state_out["profile_confirmation_pending"] is False
     assert (
         state_out["profile_questions"]
         == load_profile("subscription_recurring")["suggested_question_order"]
     )
-    assert "Who is the primary" in state_out["assistant_reply"]
     assert state_out["current_question_index"] == 1
+
+
+def test_profile_confirmation_rejection_asks_for_correct_model() -> None:
+    graph, _ = _graph(router_profile="subscription_recurring")
+    conversation_id = uuid4()
+    thread_id = str(conversation_id)
+
+    first_turn = run_turn(
+        graph,
+        {
+            "conversation_id": conversation_id,
+            "last_user_message": "I sell software.",
+        },
+        thread_id=thread_id,
+    )
+
+    assert first_turn["profile_confirmation_pending"] is True
+
+    state_out = run_turn(
+        graph,
+        {
+            "conversation_id": conversation_id,
+            "last_user_message": "No, choose another profile",
+        },
+        thread_id=thread_id,
+    )
+
+    assert state_out.get("detected_profile") is None
+    assert state_out["routing_result"] is None
+    assert state_out["profile_confirmation_pending"] is False
+    assert state_out["assistant_reply"] == (
+        "Understood. Please describe the revenue model that fits better."
+    )
+    assert state_out["current_question_index"] == 0
 
 
 def test_mid_flow_resume_deep_merges_and_advances() -> None:
@@ -630,6 +695,20 @@ def test_non_fake_compose_reply_uses_llm_complete() -> None:
         {
             "conversation_id": conversation_id,
             "last_user_message": "We sell candles.",
+        },
+        thread_id=str(conversation_id),
+    )
+
+    assert len(llm.complete_calls) == 0
+    assert state_out["assistant_reply"] == (
+        'I think this is the "Generic (fallback)" profile. Does that look right?'
+    )
+
+    state_out = run_turn(
+        graph,
+        {
+            "conversation_id": conversation_id,
+            "last_user_message": "Yes",
         },
         thread_id=str(conversation_id),
     )

@@ -40,6 +40,7 @@ from venturescope.extraction.models import ExtractionRequest, ExtractionResult
 from venturescope.llm.errors import LLMError
 from venturescope.llm.fake_client import FakeLLMClient
 from venturescope.schema.business import BusinessSchema
+from venturescope.schema.profiles import load_profile
 
 _CYRILLIC_RE = re.compile(r"[\u0400-\u04FF]")
 
@@ -167,6 +168,12 @@ def _snapshot_count(conversation_id: uuid.UUID) -> int:
         )
 
 
+def _turn_text(idx: int) -> str:
+    if idx == 1:
+        return "Yes, use this profile"
+    return f"turn {idx} content"
+
+
 def test_full_happy_flow(scrubber: list[uuid.UUID]) -> None:
     filled_schema = _empty_schema()
     filled_schema["revenue_streams"][0]["price_per_unit"]["value"] = 49
@@ -181,10 +188,10 @@ def test_full_happy_flow(scrubber: list[uuid.UUID]) -> None:
         conversation_id = manager.start_conversation()
         scrubber.append(conversation_id)
 
-        for idx in range(6):
+        for idx in range(7):
             reply = manager.handle_user_message(
                 conversation_id,
-                f"turn {idx} content",
+                _turn_text(idx),
                 client_message_id=f"cmid-{idx}",
             )
             assert reply.turn_status == "complete"
@@ -255,7 +262,8 @@ def test_resume_after_reload(scrubber: list[uuid.UUID]) -> None:
         conversation_id = manager.start_conversation()
         scrubber.append(conversation_id)
         manager.handle_user_message(conversation_id, "A subscription SaaS", "r-cmid-0")
-        manager.handle_user_message(conversation_id, "Small design agencies", "r-cmid-1")
+        manager.handle_user_message(conversation_id, "Yes, use this profile", "r-cmid-1")
+        manager.handle_user_message(conversation_id, "Small design agencies", "r-cmid-2")
     finally:
         pool.close()
 
@@ -265,9 +273,9 @@ def test_resume_after_reload(scrubber: list[uuid.UUID]) -> None:
     try:
         history = manager2.load_history(conversation_id)
         assert history.detected_profile == "subscription_recurring"
-        assert len([m for m in history.messages if m.role == "user"]) == 2
+        assert len([m for m in history.messages if m.role == "user"]) == 3
 
-        reply = manager2.handle_user_message(conversation_id, "$49/month", "r-cmid-2")
+        reply = manager2.handle_user_message(conversation_id, "$49/month", "r-cmid-3")
         assert reply.turn_status == "complete"
         _assert_no_cyrillic(reply.content)
     finally:
@@ -283,8 +291,9 @@ def test_resume_after_process_restart(scrubber: list[uuid.UUID]) -> None:
         conversation_id = manager.start_conversation()
         scrubber.append(conversation_id)
         manager.handle_user_message(conversation_id, "A subscription SaaS", "rs-cmid-0")
-        manager.handle_user_message(conversation_id, "Design agencies", "rs-cmid-1")
-        manager.handle_user_message(conversation_id, "$49/month", "rs-cmid-2")
+        manager.handle_user_message(conversation_id, "Yes, use this profile", "rs-cmid-1")
+        manager.handle_user_message(conversation_id, "Design agencies", "rs-cmid-2")
+        manager.handle_user_message(conversation_id, "$49/month", "rs-cmid-3")
         snapshot = manager._graph.get_state(  # noqa: SLF001
             config={"configurable": {"thread_id": str(conversation_id)}}
         )
@@ -304,7 +313,7 @@ def test_resume_after_process_restart(scrubber: list[uuid.UUID]) -> None:
         assert post_state["current_question_index"] == pre_restart_state["current_question_index"]
         assert post_state["prior_schema"] == pre_restart_state["prior_schema"]
 
-        reply = manager2.handle_user_message(conversation_id, "Churn is 5%", "rs-cmid-3")
+        reply = manager2.handle_user_message(conversation_id, "Churn is 5%", "rs-cmid-4")
         assert reply.turn_status == "complete"
     finally:
         pool2.close()
@@ -317,7 +326,7 @@ def test_extraction_error_soft_retry(scrubber: list[uuid.UUID]) -> None:
         conversation_id = manager.start_conversation()
         scrubber.append(conversation_id)
         manager.handle_user_message(conversation_id, "I run a SaaS", "soft-0")
-        manager.handle_user_message(conversation_id, "Design agencies", "soft-1")
+        manager.handle_user_message(conversation_id, "Yes, use this profile", "soft-1")
         reply = manager.handle_user_message(conversation_id, "maybe twenty dollars?", "soft-2")
 
         assert reply.turn_status == "complete"
@@ -392,6 +401,20 @@ def test_unexpected_exception_marks_failed(scrubber: list[uuid.UUID]) -> None:
             )
             session.commit()
 
+        graph.update_state(
+            {"configurable": {"thread_id": str(conversation_id)}},
+            {
+                "conversation_id": conversation_id,
+                "detected_profile": "subscription_recurring",
+                "profile_questions": load_profile("subscription_recurring")[
+                    "suggested_question_order"
+                ],
+                "current_question_index": 1,
+                "prior_schema": _empty_schema(),
+                "status": "active",
+            },
+        )
+
         with pytest.raises(ManagerError):
             manager.handle_user_message(conversation_id, "tell me more", "boom-1")
 
@@ -430,7 +453,7 @@ def test_new_chat_does_not_delete_old_thread(scrubber: list[uuid.UUID]) -> None:
         conv_a = manager.start_conversation()
         scrubber.append(conv_a)
         manager.handle_user_message(conv_a, "A subscription SaaS", "old-0")
-        manager.handle_user_message(conv_a, "Design agencies", "old-1")
+        manager.handle_user_message(conv_a, "Yes, use this profile", "old-1")
 
         snapshot_a_before = manager._graph.get_state(  # noqa: SLF001
             config={"configurable": {"thread_id": str(conv_a)}}
@@ -463,7 +486,11 @@ def test_no_cyrillic_in_any_assistant_reply(scrubber: list[uuid.UUID]) -> None:
         conversation_id = manager.start_conversation()
         scrubber.append(conversation_id)
         for idx in range(8):
-            reply = manager.handle_user_message(conversation_id, f"turn {idx}", f"cy-cmid-{idx}")
+            reply = manager.handle_user_message(
+                conversation_id,
+                _turn_text(idx),
+                f"cy-cmid-{idx}",
+            )
             _assert_no_cyrillic(reply.content)
             if reply.finalized:
                 break
@@ -489,9 +516,9 @@ def test_snapshot_links_to_triggering_user_message(scrubber: list[uuid.UUID]) ->
         scrubber.append(conversation_id)
 
         snapshot_user_cmid: str | None = None
-        for idx in range(6):
+        for idx in range(8):
             cmid = f"snap-{idx}"
-            reply = manager.handle_user_message(conversation_id, f"turn {idx}", cmid)
+            reply = manager.handle_user_message(conversation_id, _turn_text(idx), cmid)
             if reply.snapshot_id is not None and snapshot_user_cmid is None:
                 snapshot_user_cmid = cmid
                 snapshot_id = reply.snapshot_id

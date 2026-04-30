@@ -9,6 +9,7 @@ import streamlit as st
 
 from venturescope.router import (
     AnswerKind,
+    RouterResolution,
     RouterResult,
     RouterSession,
     RouterStep,
@@ -100,6 +101,21 @@ def _render_result(result: RouterResult) -> None:
     if result.error:
         st.error(result.error)
 
+    if result.resolution != RouterResolution.RESOLVED:
+        st.subheader("Revenue model not resolved")
+        st.write(f"Resolution: {_resolution_label(result.resolution)}")
+        if result.missing_fields:
+            fields = ", ".join(_missing_fields_label(result.missing_fields))
+            st.write(f"Missing fields: {fields}")
+        st.write(result.reasoning)
+        if result.all_profile_probabilities:
+            with st.expander("Classifier scores"):
+                st.caption("These scores are not a final classification.")
+                for profile_name, probability in result.all_profile_probabilities.items():
+                    st.metric(profile_name, f"{probability}%")
+        _render_dialogue(result)
+        return
+
     st.subheader("Selected profiles")
     if result.selected_profiles:
         for profile in result.selected_profiles:
@@ -111,11 +127,39 @@ def _render_result(result: RouterResult) -> None:
         st.write("No profile selected.")
     st.write(result.reasoning)
 
+    _render_dialogue(result)
+
+
+def _render_dialogue(result: RouterResult) -> None:
+    """Render the dialogue transcript attached to a router result."""
     with st.expander("Dialogue"):
         for turn in result.dialogue:
             st.markdown(f"- **{turn.role}**: {turn.content}")
             if turn.reason:
                 st.caption(turn.reason)
+
+
+def _resolution_label(resolution: RouterResolution) -> str:
+    """Return a user-facing label for a router resolution."""
+    return {
+        RouterResolution.RESOLVED: "Resolved",
+        RouterResolution.INSUFFICIENT_INFORMATION: "Insufficient information",
+        RouterResolution.MONETIZATION_NOT_DEFINED: "Monetization not defined",
+        RouterResolution.OUT_OF_TAXONOMY: "Outside current revenue taxonomy",
+        RouterResolution.USER_CHOSE_TO_STOP: "Stopped by user",
+    }[resolution]
+
+
+def _missing_fields_label(fields: list[str]) -> list[str]:
+    """Return user-facing labels for unresolved missing fields."""
+    labels = {
+        "product": "product",
+        "customer": "customer",
+        "monetization": "monetization",
+        "pricing": "pricing",
+        "ownership": "ownership",
+    }
+    return [labels.get(field, field) for field in fields]
 
 
 def run() -> None:

@@ -12,7 +12,12 @@ from pydantic import BaseModel
 
 from venturescope.llm.tools import ToolCall, ToolParam, ToolTurnResult
 from venturescope.router import continue_router_dialog, start_router_dialog
-from venturescope.router.models import RouterSession, RouterStepStatus
+from venturescope.router.models import (
+    RouterResolution,
+    RouterResult,
+    RouterSession,
+    RouterStepStatus,
+)
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -31,6 +36,10 @@ class RouterTurn:
     question_text: str | None = None
     question_options: tuple[str, ...] = ()
     session_payload: dict[str, Any] | None = None
+    resolution: RouterResolution | None = None
+    missing_fields: tuple[str, ...] = ()
+    unresolved_reason: str | None = None
+    raw: dict[str, Any] | None = None
 
 
 class ConversationRouter(Protocol):
@@ -72,20 +81,40 @@ class SchemaDialogRouter:
             )
 
         result = step.result
-        if result is None or not result.selected_profiles:
-            error = result.error if result is not None else None
-            raise RuntimeError(error or "Router returned no selected profile.")
+        if result is None:
+            raise RuntimeError("Router returned no selected profile.")
+        return _turn_from_result(result)
 
-        selected = result.selected_profiles[0]
+
+def _turn_from_result(result: RouterResult) -> RouterTurn:
+    """Convert a completed router result into the conversation-facing contract."""
+    raw = result.model_dump(mode="python")
+    if result.resolution != RouterResolution.RESOLVED:
         return RouterTurn(
-            routing_result=RoutingResult(
-                profile_name=selected.profile_name,
-                confidence=selected.probability / 100.0,
-                rationale=result.reasoning,
-                raw=result.model_dump(mode="python"),
-            ),
+            routing_result=None,
             session_payload=None,
+            resolution=result.resolution,
+            missing_fields=tuple(result.missing_fields),
+            unresolved_reason=result.reasoning,
+            raw=raw,
         )
+
+    if not result.selected_profiles:
+        raise RuntimeError(result.error or "Router returned no selected profile.")
+
+    selected = result.selected_profiles[0]
+    return RouterTurn(
+        routing_result=RoutingResult(
+            profile_name=selected.profile_name,
+            confidence=selected.probability / 100.0,
+            rationale=result.reasoning,
+            raw=raw,
+        ),
+        session_payload=None,
+        resolution=result.resolution,
+        missing_fields=tuple(result.missing_fields),
+        raw=raw,
+    )
 
 
 class _RouterSettings(Protocol):

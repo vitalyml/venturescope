@@ -50,6 +50,7 @@ class ConversationState(BaseModel):
     last_user_message: str | None = None
     status: Literal["active", "finalized", "failed"] = "active"
     routing_result: RoutingResult | None = None
+    profile_confirmation_pending: bool = False
     router_session: dict[str, Any] | None = None
     assistant_reply: str | None = None
     suggested_answers: list[str] = Field(default_factory=list)
@@ -59,6 +60,8 @@ class ConversationState(BaseModel):
 
 
 def question_to_schema_path(field_name: str) -> str | None:
+    if field_name in PATH_TO_FIELD:
+        return field_name
     return FIELD_TO_PATH.get(field_name)
 
 

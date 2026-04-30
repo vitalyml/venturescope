@@ -171,6 +171,31 @@ RouterResult(
 )
 ```
 
+## UI and integration handling
+
+`RouterStepStatus.COMPLETE` означает, что router завершил работу, но не всегда
+означает concrete profile. Потребители должны проверять `result.resolution`.
+
+- Если `result.resolution == "resolved"`, используйте `selected_profiles` как
+  раньше.
+- Если `result.resolution != "resolved"`, показывайте отдельное unresolved
+  состояние, `missing_fields` и `reasoning`.
+- Нельзя интерпретировать пустой `selected_profiles` как ошибку без проверки
+  `resolution`.
+- Для unresolved результата `selected_profiles` остается пустым; не
+  подставляйте `generic` и не запускайте forced classification.
+
+Пример unresolved payload для внешнего UI:
+
+```json
+{
+  "resolution": "monetization_not_defined",
+  "selected_profiles": [],
+  "missing_fields": ["monetization"],
+  "reasoning": "Product is described, but monetization is not defined."
+}
+```
+
 ## Объяснения действий
 
 Отдельного protocol tool для объяснений нет. Короткие объяснения лежат прямо в

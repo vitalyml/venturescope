@@ -28,6 +28,10 @@ from .state import (
 )
 
 SOFT_NOTICE_PREFIX = "I couldn't fully parse that — let's try again. "
+PROFILE_CONFIRMATION_OPTIONS = [
+    "Yes, use this profile",
+    "No, choose another profile",
+]
 
 
 class ExtractorProtocol(Protocol):
@@ -60,6 +64,7 @@ def is_profile_complete(profile: Mapping[str, Any], schema: Mapping[str, Any] | 
 
 def suggested_answers_for_question(profile: Mapping[str, Any], field_name: str) -> list[str]:
     profile_name = profile.get("name")
+    field_name = field_name_for_path(field_name) or field_name
 
     by_profile: dict[str, dict[str, list[str]]] = {
         "subscription_recurring": {
@@ -193,6 +198,15 @@ def build_graph(
         if not state.last_user_message:
             return updates
 
+        if state.profile_confirmation_pending:
+            confirmation_updates = _handle_profile_confirmation(
+                state=state,
+                user_text=state.last_user_message,
+            )
+            if confirmation_updates is not None:
+                updates.update(confirmation_updates)
+                return updates
+
         turn = router.advance(state.last_user_message, state.router_session)
         if turn.question_text is not None:
             updates.update(
@@ -206,15 +220,28 @@ def build_graph(
 
         routing_result = turn.routing_result
         if routing_result is None:
+            if turn.resolution is not None:
+                updates.update(
+                    {
+                        "assistant_reply": _build_unresolved_router_reply(
+                            resolution=str(getattr(turn.resolution, "value", turn.resolution)),
+                            missing_fields=list(turn.missing_fields),
+                            reasoning=turn.unresolved_reason,
+                        ),
+                        "router_session": None,
+                        "status": "finalized",
+                    }
+                )
             return updates
 
         profile = load_profile(routing_result.profile_name)
         updates.update(
             {
+                "assistant_reply": _build_profile_confirmation_question(profile),
+                "suggested_answers": PROFILE_CONFIRMATION_OPTIONS,
                 "routing_result": routing_result,
                 "router_session": None,
-                "detected_profile": routing_result.profile_name,
-                "profile_questions": list(profile.get("suggested_question_order", [])),
+                "profile_confirmation_pending": True,
             }
         )
         return updates
@@ -237,13 +264,14 @@ def build_graph(
         focus_path = question_to_schema_path(previous_field)
         if focus_path is None:
             return updates
+        focus_field = field_name_for_path(focus_path) or previous_field
 
         try:
             result = extractor.extract(
                 ExtractionRequest(
                     idea_text=state.last_user_message or "",
                     profile_name=state.detected_profile,
-                    focus_field=previous_field,
+                    focus_field=focus_field,
                     prior_schema=prior_schema,
                 )
             )
@@ -358,6 +386,81 @@ def _active_schema(state: ConversationState) -> dict[str, Any]:
     return state.prior_schema
 
 
+def _handle_profile_confirmation(
+    *,
+    state: ConversationState,
+    user_text: str,
+) -> dict[str, Any] | None:
+    answer = _profile_confirmation_answer(user_text)
+    if answer == "yes":
+        routing_result = state.routing_result
+        if routing_result is None:
+            return {
+                "assistant_reply": (
+                    "I lost the proposed profile context. Please describe the revenue model again."
+                ),
+                "profile_confirmation_pending": False,
+                "router_session": None,
+            }
+
+        profile = load_profile(routing_result.profile_name)
+        return {
+            "detected_profile": routing_result.profile_name,
+            "profile_questions": list(profile.get("suggested_question_order", [])),
+            "profile_confirmation_pending": False,
+            "router_session": None,
+        }
+
+    if answer == "no":
+        return {
+            "assistant_reply": ("Understood. Please describe the revenue model that fits better."),
+            "suggested_answers": [],
+            "routing_result": None,
+            "profile_confirmation_pending": False,
+            "router_session": None,
+        }
+
+    routing_result = state.routing_result
+    if routing_result is None:
+        return None
+    profile = load_profile(routing_result.profile_name)
+    return {
+        "assistant_reply": _build_profile_confirmation_question(profile),
+        "suggested_answers": PROFILE_CONFIRMATION_OPTIONS,
+        "profile_confirmation_pending": True,
+    }
+
+
+def _profile_confirmation_answer(text: str) -> str | None:
+    normalized = " ".join(text.lower().replace(",", " ").replace(".", " ").split())
+    if not normalized:
+        return None
+
+    yes_prefixes = (
+        "yes",
+        "yeah",
+        "yep",
+        "correct",
+        "right",
+        "agree",
+        "ok",
+        "okay",
+        "use this",
+    )
+    no_prefixes = (
+        "no",
+        "not",
+        "wrong",
+        "different",
+        "choose another",
+    )
+    if normalized.startswith(yes_prefixes):
+        return "yes"
+    if normalized.startswith(no_prefixes):
+        return "no"
+    return None
+
+
 def _previous_question_field(state: ConversationState) -> str | None:
     previous_index = state.current_question_index - 1
     if previous_index < 0 or previous_index >= len(state.profile_questions):
@@ -381,7 +484,9 @@ def _question_text_for_index(
     if question_index < 0 or question_index >= len(profile_questions):
         return "Please share any remaining details that matter for this business."
 
-    field_name = profile_questions[question_index]
+    field_name = (
+        field_name_for_path(profile_questions[question_index]) or profile_questions[question_index]
+    )
     return prompt_builder.build_question_text(dict(profile), field_name)
 
 
@@ -396,7 +501,11 @@ def _suggested_answers_for_state(
     if question_index < 0 or question_index >= len(state.profile_questions):
         return []
 
-    return suggested_answers_for_question(profile, state.profile_questions[question_index])
+    field_name = (
+        field_name_for_path(state.profile_questions[question_index])
+        or (state.profile_questions[question_index])
+    )
+    return suggested_answers_for_question(profile, field_name)
 
 
 def _question_was_asked(state: ConversationState) -> bool:
@@ -506,6 +615,26 @@ def _build_finalized_reply(profile: Mapping[str, Any], schema: Mapping[str, Any]
         bullets.append("- No structured parameters were collected.")
 
     return f"Profile: {display_name}. Key parameters collected:\n" + "\n".join(bullets)
+
+
+def _build_profile_confirmation_question(profile: Mapping[str, Any]) -> str:
+    display_name = _display_name(profile)
+    return f'I think this is the "{display_name}" profile. Does that look right?'
+
+
+def _build_unresolved_router_reply(
+    *,
+    resolution: str,
+    missing_fields: list[str],
+    reasoning: str | None,
+) -> str:
+    label = resolution.replace("_", " ")
+    reply = f"Revenue model not resolved: {label}."
+    if missing_fields:
+        reply += f" Missing fields: {', '.join(missing_fields)}."
+    if reasoning:
+        reply += f" {reasoning}"
+    return reply
 
 
 def _label_for_path(profile: Mapping[str, Any], path: str) -> str:
