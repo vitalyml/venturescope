@@ -11,10 +11,10 @@
     "monthly_churn_rate": "monthly churn"
   },
   "critical_parameters": [
-    "customer_dynamics.monthly_churn_rate", // Retention (LTV Driver)
-    "revenue_streams[0].price_per_unit", // MRR base
-    "customer_dynamics.acquisition_cost_per_customer", // Efficiency
-    "revenue_streams[0].units_per_month_initial", // Starting point
+    "customer_dynamics.monthly_churn_rate",
+    "revenue_streams[0].price_per_unit",
+    "customer_dynamics.acquisition_cost_per_customer",
+    "revenue_streams[0].units_per_month_initial",
     "core.opex_salaries_monthly"
   ],
   "sanity_ranges": {

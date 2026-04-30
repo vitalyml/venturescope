@@ -10,10 +10,10 @@
     "cash_gap_days": "payment delay (days)"
   },
   "critical_parameters": [
-    "core.cash_gap_days", // Survival Metric (Priority 1)
-    "revenue_streams[0].price_per_unit", // ACV
-    "revenue_streams[0].units_per_month_initial", // Pipeline
-    "core.team_size", // Capacity
+    "core.cash_gap_days",
+    "revenue_streams[0].price_per_unit",
+    "revenue_streams[0].units_per_month_initial",
+    "core.team_size",
     "core.opex_salaries_monthly"
   ],
   "sanity_ranges": {

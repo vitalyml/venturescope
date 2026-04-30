@@ -10,10 +10,10 @@
     "inventory_turnover_ratio": "stock turnover rate"
   },
   "critical_parameters": [
-    "revenue_streams[0].gross_margin_target", // Profitability foundation
-    "revenue_streams[0].price_per_unit", // AOV
-    "core.opex_rent_utilities_monthly", // Location cost
-    "core.capex_initial", // Launch investment
+    "revenue_streams[0].gross_margin_target",
+    "revenue_streams[0].price_per_unit",
+    "core.opex_rent_utilities_monthly",
+    "core.capex_initial",
     "core.inventory_turnover_ratio"
   ],
   "sanity_ranges": {

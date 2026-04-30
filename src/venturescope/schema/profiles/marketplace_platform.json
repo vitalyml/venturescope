@@ -10,10 +10,10 @@
     "gmv_per_unit": "average order value (GMV per unit)"
   },
   "critical_parameters": [
-    "revenue_streams[0].price_per_unit", // Take Rate (Highest Impact)
-    "revenue_streams[0].units_per_month_initial", // Scalability
-    "customer_dynamics.acquisition_cost_per_customer", // Liquidity cost
-    "customer_dynamics.monthly_churn_rate", // Retention
+    "revenue_streams[0].price_per_unit",
+    "revenue_streams[0].units_per_month_initial",
+    "customer_dynamics.acquisition_cost_per_customer",
+    "customer_dynamics.monthly_churn_rate",
     "core.opex_salaries_monthly"
   ],
   "sanity_ranges": {
