@@ -71,6 +71,7 @@ VentureScope is a Poetry-managed Python 3.12 Streamlit app for explainable start
 - Do not reconstruct LangGraph runtime state from SQL rows on submit.
 - Do not persist graph-owned fields such as `current_question_index` in `public.conversations`.
 - Do not let Alembic manage or autogenerate `langgraph.*` objects.
+- Do not add AI attribution footers or co-author trailers in commit messages unless the user explicitly requests them.
 - Do not log raw user content, prompts, or checkpoint payloads; log IDs/status/error classes only.
 - Do not bypass `client_message_id` idempotency or turn-in-progress checks.
 - Do not add Russian/Cyrillic UI, prompts, or assistant replies; tests enforce English-only output.
