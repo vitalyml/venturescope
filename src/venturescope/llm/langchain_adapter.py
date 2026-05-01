@@ -79,7 +79,7 @@ class LLMClientChatModel(BaseChatModel):
 
         return RunnableLambda(_call)
 
-    def bind_tools(
+    def bind_tools(  # type: ignore[override]
         self,
         tools: list[ToolParam | dict[str, Any]],
         **kwargs: Any,

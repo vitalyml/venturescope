@@ -51,6 +51,7 @@ select = ["E", "F", "I", "UP", "B"]
 python_version = "3.12"
 warn_unused_configs = true
 ignore_missing_imports = true
+exclude = ["src/examples/"]
 
 [build-system]
 requires = ["poetry-core>=1.9.0"]
