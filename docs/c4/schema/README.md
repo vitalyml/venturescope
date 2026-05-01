@@ -1,19 +1,21 @@
 # VentureScope C4 diagrams — schema branch
 
-This directory contains a C4 model for the architecture represented by the remote branch `origin/schema`, documented from git-ref snapshots only and created without switching away from the current branch.
+This directory contains a rebuilt C4 model for the latest fetched `origin/schema` branch.
 
-That branch represents an earlier VentureScope architecture centered on a router-testing workflow and the foundational business schema model, before the later conversation-manager and PostgreSQL-backed runtime were introduced.
+The branch is no longer just a standalone router playground. At the current tip it combines the main Streamlit app, `ConversationManager`, LangGraph state, PostgreSQL persistence, `BusinessSchema` extraction, and a newer agentic router with profile confirmation and unresolved outcomes.
 
 ## Diagram set
 
-- [System context](./system-context.md): external actors and services in the schema branch architecture.
-- [Container view](./container.md): the major runtime building blocks in the schema branch.
-- [Component view](./components.md): the main internal modules inside the router-oriented application container.
-- [Dynamic view](./dynamic-turn.md): the runtime flow for one router dialog turn.
+- [System context](./system-context.md): external actors and systems around the latest `schema` branch runtime.
+- [Container view](./container.md): the deployable/runtime building blocks for the latest `schema` branch.
+- [Component view](./components.md): the concrete modules, classes, and contracts that drive routing, extraction, and persistence.
+- [Dynamic view](./dynamic-turn.md): the representative flow from routing through confirmation into schema progression.
 
 ## Modeling notes
 
-- These diagrams describe `origin/schema`, not the current checked-in branch.
-- The architecture is grounded in `git show origin/schema:<path>` snapshots and a read-only branch-mapping pass.
-- This branch has no database-backed conversation persistence layer; state is modeled as in-memory router session state plus Streamlit session state.
-- The system is centered on router evaluation and schema modeling rather than on a full conversation manager.
+- These diagrams describe the latest fetched `origin/schema`, not the checked-in docs from that branch. The branch currently deletes `docs/c4/schema/`, so this directory is a reconstructed local doc set grounded in source code.
+- The model is based on the fetched `origin/schema` tip that includes `src/venturescope/app.py`, `src/venturescope/conversation/router_adapter.py`, `src/venturescope/router/evidence.py`, agent-side profile scoring, `ask_open`, and unresolved router outcomes.
+- The primary runtime entrypoint is `src/venturescope/app.py`, not `src/venturescope/router/app.py`. The router app and `src/venturescope/router/evaluator.py` remain real support entrypoints for manual checks and calibration.
+- `src/venturescope/conversation/router_adapter.py` bridges the product conversation flow to the router package via `SchemaDialogRouter`, `RouterTurn`, and `RoutingResult`.
+- The router package now exposes concrete protocol objects such as `RouterResolution`, `QuestionKind`, `RouterSession`, `RouterQuestion`, `RouterResult`, and `RevenueEvidence`.
+- Schema profile JSON files still live under `src/venturescope/schema/profiles/`, but router-specific guidance now also exists in code through `RouterProfileRouting` and in `docs/schema-profile-notes.md` (which is explicitly not loaded by the application).

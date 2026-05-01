@@ -2,37 +2,43 @@
 
 ```mermaid
 C4Container
-title VentureScope container diagram for origin/schema
+title VentureScope container diagram for latest origin/schema
 
-Person(founder, "Founder / analyst", "Uses the router UI to classify a business idea and answer follow-up questions.")
-System_Ext(openai, "OpenAI API", "External LLM service used for agent dialog and classification.")
-System_Ext(profile_data, "Profile JSON files", "Static business archetype definitions under src/venturescope/schema/profiles/.")
+Person(founder, "Founder / analyst", "Chats with VentureScope, confirms routing, and answers follow-up questions.")
+System_Ext(openai, "OpenAI API", "External model provider for tool turns, structured extraction, and assistant text generation.")
 
 System_Boundary(venturescope_boundary, "VentureScope") {
-    Container(router_app, "Router application", "Python 3.12, Streamlit", "Runs the router dialog, profile classification loop, and schema-oriented business modeling workflow.")
+    Container(app, "Streamlit application", "Python 3.12, Streamlit, LangGraph, SQLAlchemy, Pydantic", "Runs the chat UI, ConversationManager, graph nodes, router adapter, router package, extraction pipeline, and reply composition.")
+    ContainerDb(postgres, "PostgreSQL database", "PostgreSQL 16", "Stores conversations, messages, and schema snapshots in public tables, plus LangGraph runtime state in the langgraph schema.")
 }
 
-Rel(founder, router_app, "Uses", "Browser")
-Rel(router_app, openai, "Uses for agent turns and profile classification", "HTTPS")
-Rel(router_app, profile_data, "Loads archetype definitions and terminology", "JSON file access")
+Rel(founder, app, "Uses", "Browser")
+Rel(app, openai, "Uses for router turns, extraction, and assistant replies", "HTTPS")
+Rel(app, postgres, "Reads and writes public data and checkpointer state", "SQLAlchemy / psycopg / PostgresSaver")
 
-UpdateRelStyle(founder, router_app, $offsetY="-20")
-UpdateRelStyle(router_app, openai, $offsetY="-30")
-UpdateRelStyle(router_app, profile_data, $offsetY="10")
+UpdateRelStyle(founder, app, $offsetY="-20")
+UpdateRelStyle(app, openai, $offsetY="-30")
+UpdateRelStyle(app, postgres, $offsetY="18")
 ```
 
 ## Container responsibilities
 
-### Router application
+### Streamlit application
 
-- `src/venturescope/router/app.py` provides a Streamlit UI for manual router testing.
-- `src/venturescope/router/dialog.py` orchestrates the multi-turn router session.
-- `src/venturescope/router/agent.py` and `src/venturescope/router/classifier.py` coordinate LLM-backed decision making.
-- `src/venturescope/schema/` defines the business data model that gives the router its domain structure.
+- `src/venturescope/app.py` is the primary UI runtime, including prompt queuing, history rendering, suggested-answer buttons, and cached construction of the manager, graph, router, extractor, and checkpointer.
+- `src/venturescope/conversation/manager.py` persists user turns, invokes `run_turn()`, and finalizes assistant replies plus optional schema snapshots.
+- `src/venturescope/conversation/graph.py` owns the turn workflow nodes: `route_if_needed`, `extract_if_applicable`, `decide_stop`, `compose_reply`, and `advance`.
+- `src/venturescope/conversation/router_adapter.py` translates the router package into the conversation graph contract and adds confirmation handling before a profile becomes `detected_profile`.
+- `src/venturescope/router/` supplies the newer routing protocol: evidence gating, open-ended and option-based questions, unresolved resolutions, and distribution-based finalization.
+- `src/venturescope/extraction/extractor.py` merges structured LLM output into a validated `BusinessSchema`.
 
-## State and persistence model
+### PostgreSQL database
 
-- Router session state lives in-memory as `RouterSession` and related models from `src/venturescope/router/models.py`.
-- UI-level continuity relies on Streamlit session state in `src/venturescope/router/app.py`.
-- Profile definitions are persisted as static JSON files under `src/venturescope/schema/profiles/`.
-- There is no database container in this branch architecture.
+- `src/venturescope/db/models.py` and `src/venturescope/db/repositories.py` manage durable product data in `public`.
+- `src/venturescope/conversation/checkpointer.py` configures a separate LangGraph persistence domain in `settings.langgraph_schema`.
+
+## State and support workflows
+
+- Product conversation state is split by ownership: `ConversationState` and router session payloads live in the checkpointer, while conversations/messages/snapshots live in SQL.
+- Schema profile assets live in `src/venturescope/schema/profiles/*.json`; router shaping metadata is loaded via `RouterProfile` and `RouterProfileRouting` in `src/venturescope/router/profiles.py`.
+- `src/venturescope/router/app.py` and `src/venturescope/router/evaluator.py` are real branch entrypoints, but they are support workflows rather than the main product container.
