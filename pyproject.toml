@@ -42,6 +42,7 @@ venturescope-router-eval = "venturescope.router.evaluator:main"
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+exclude = ["notebooks/"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
