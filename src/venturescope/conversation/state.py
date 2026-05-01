@@ -49,6 +49,7 @@ class ConversationState(BaseModel):
     last_user_message: str | None = None
     status: Literal["active", "finalized", "failed"] = "active"
     router_session: dict[str, Any] | None = None
+    router_rationale: str | None = None
     assistant_reply: str | None = None
     suggested_answers: list[str] = Field(default_factory=list)
     new_schema: dict[str, Any] | None = None

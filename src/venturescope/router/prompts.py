@@ -32,8 +32,10 @@ Use at most one tool call per assistant turn.
 
 Process:
 1. First call classify(idea) for the initial assessment.
-2. The classifier output is smoothed across loaded labels. A top probability at or
-   above {threshold}% means the classifier is highly confident.
+2. In classify.profile_scores, estimate profile probabilities directly from the
+   evidence. Scores should cover all plausible concrete profiles and sum to 100.
+   A top probability at or above {threshold}% means the classification is highly
+   confident.
 3. If the top profile reaches {threshold}% and the idea has enough
    product/monetization detail to satisfy that profile's required evidence,
    call submit_final_answer.
@@ -42,7 +44,7 @@ Process:
 5. After the user replies, call classify with updated context.
 6. If no single profile is clearly confident after clarification or the question limit,
    call submit_final_answer only when revenue evidence is explicit and the latest
-   classifier distribution is suitable for a concrete resolved result.
+   classify distribution is suitable for a concrete resolved result.
 7. Maximum {max_questions} user questions.
 
 Sparse idea handling:
@@ -58,18 +60,23 @@ Sparse idea handling:
 - Product description alone is not enough for resolved classification.
 
 Question rules:
-- Short, no jargon, and do not repeat questions.
-- Provide practical answer options, but the user is also allowed to type their own answer.
+- Short, no jargon, and do not repeat questions. If the user already answered a question
+  on a topic, do not ask again about the same topic — use that answer to update classify.
 - Always include question_kind as one of: product_context, customer_context,
   monetization, mixed_model, finish_or_continue.
+- Choose between ask_user and ask_open:
+  - Use ask_user when the answer is one of a small, enumerable set (B2B vs B2C,
+    subscription vs one-time payment, etc.) — provide 2–5 concrete option labels.
+  - Use ask_open when the user needs to describe something in their own words —
+    for example, what the product does, who the target customer is, or how the
+    specific pricing works. Do not invent options for open-ended descriptions.
 - If product is known but monetization is missing, ask_user with
   question_kind="monetization".
 
 Final answer rules:
 - submit_final_answer accepts only reasoning.
-- Do not choose final profile names or confidence yourself.
 - Final profiles and confidence are computed by the router controller from the
-  latest classifier distribution.
+  latest classify distribution.
 - Never include a fallback or unclear profile in reasoning.
 - A concrete revenue profile can be submitted only when revenue mechanics are
   explicitly known.
@@ -83,6 +90,8 @@ Final answer rules:
 - Do not force a concrete profile when revenue mechanics are unknown.
 - Do not infer subscription_recurring just because the product is a bot, SaaS,
   AI tool, or app.
+- If multiple revenue streams are present, classify by the primary (dominant) one.
+  A secondary or supplemental stream does not block a concrete resolved answer.
 
 When ready to answer with concrete profiles, call submit_final_answer with reasoning
 only. When ready to finish without a concrete profile, call submit_unresolved_answer

@@ -10,6 +10,7 @@ from uuid import UUID
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
+from loguru import logger
 
 from venturescope.extraction.errors import ExtractionError
 from venturescope.extraction.models import ExtractionRequest, ExtractionResult
@@ -109,12 +110,19 @@ def build_graph(
             return updates
 
         profile = load_profile(routing_result.profile_name)
+        logger.info(
+            "router rationale: profile={} confidence={} rationale={}",
+            routing_result.profile_name,
+            routing_result.confidence,
+            routing_result.rationale,
+        )
         updates.update(
             {
                 "detected_profile": routing_result.profile_name,
                 "detected_profile_confidence": routing_result.confidence,
                 "profile_questions": list(profile.get("suggested_question_order", [])),
                 "router_session": None,
+                "router_rationale": routing_result.rationale,
             }
         )
         return updates
@@ -347,6 +355,10 @@ def _build_reply_prompt_parts(
         user_prompt = (
             f"Profile display name: {display_name}\n"
             f"Classification acknowledgement: {acknowledgement}\n"
+        )
+        if state.router_rationale:
+            user_prompt += f"Router reasoning: {state.router_rationale}\n"
+        user_prompt += (
             f"Question to ask verbatim: {first_question}\n\n"
             "Return a natural English assistant message that includes both parts."
         )

@@ -14,8 +14,9 @@ from venturescope.llm.factory import build_llm
 from venturescope.llm.tools import ToolCall
 from venturescope.router.agent import run_agent_turn
 from venturescope.router.classifier import (
-    classify,
     high_confidence_threshold,
+    probs_to_percent_distribution,
+    route_reasoning,
 )
 from venturescope.router.config import (
     DEFAULT_AGENT_MODEL,
@@ -124,6 +125,11 @@ def continue_router_dialog(
             logger.exception("router agent call failed")
             return _error_step(session, str(exc))
 
+        if agent_turn.text:
+            logger.info(
+                "router agent reasoning; iteration={}: {}", session.iteration_count, agent_turn.text
+            )
+
         if not agent_turn.tool_calls:
             result = _fallback_final(
                 session,
@@ -220,22 +226,23 @@ def _handle_tool_call(
     if name == "classify":
         if _block_classify_without_revenue_evidence(session, client, tool_call.id):
             return None
-        result = classify(
-            client=client,
-            model=session.classifier_model,
-            idea=args["idea"],
-            context=args.get("context", ""),
-            label_to_profile=session.label_to_profile,
-            profile_context=session.profile_context,
-            smoothing=session.label_prob_smoothing,
-        )
+        result = _classification_result_from_agent_args(session, args)
         session.last_distribution = result["distribution"]
         session.needs_classification = False
+        logger.info(
+            "router classify: scores={} agent_reasoning={!r} result_reasoning={}",
+            args.get("profile_scores"),
+            args.get("reasoning"),
+            result.get("reasoning"),
+        )
         _append_tool_result(session, tool_call.id, json.dumps(result, ensure_ascii=False))
         return None
 
     if name == "ask_user":
         return _handle_ask_user(session, client, tool_call.id, args)
+
+    if name == "ask_open":
+        return _handle_ask_open(session, tool_call.id, args)
 
     if name == "submit_unresolved_answer":
         return _handle_submit_unresolved(session, args)
@@ -344,6 +351,49 @@ def _handle_ask_user(
         )
     )
     logger.info("router asked question: {}", question.model_dump())
+    return RouterStep(status=RouterStepStatus.QUESTION, session=session, question=question)
+
+
+def _handle_ask_open(
+    session: RouterSession,
+    tool_call_id: str,
+    args: dict[str, Any],
+) -> RouterStep | None:
+    if session.question_count >= session.max_questions:
+        logger.warning("router question limit reached")
+        session.messages.append(
+            {
+                "role": "system",
+                "content": (
+                    "Question limit reached. Submit a concrete final answer if resolved, "
+                    "or submit_unresolved_answer if the revenue scheme is still unclear."
+                ),
+            }
+        )
+        return None
+
+    question_kind = QuestionKind(args.get("question_kind") or QuestionKind.PRODUCT_CONTEXT.value)
+    question = RouterQuestion(
+        text=args["question"],
+        options=[],
+        allow_free_text=True,
+        reason=args.get("reason"),
+        question_kind=question_kind,
+    )
+    session.pending_question = question
+    session.pending_tool_call_id = tool_call_id
+    session.question_count += 1
+
+    session.dialogue.append(
+        DialogueTurn(
+            role="router",
+            content=question.text,
+            options=None,
+            reason=question.reason,
+            question_kind=question.question_kind,
+        )
+    )
+    logger.info("router asked open question: {}", question.model_dump())
     return RouterStep(status=RouterStepStatus.QUESTION, session=session, question=question)
 
 
@@ -529,6 +579,39 @@ def _default_options_for_question_kind(question_kind: QuestionKind) -> list[str]
     if question_kind == QuestionKind.MIXED_MODEL:
         return ["One main model", "Multiple revenue streams", "Not sure yet"]
     return ["Product details", "Customer details", "Revenue details", "Not sure yet"]
+
+
+def _classification_result_from_agent_args(
+    session: RouterSession,
+    args: dict[str, Any],
+) -> dict[str, Any]:
+    profile_names = list(session.label_to_profile.values())
+    score_map: dict[str, float] = {profile_name: 0.0 for profile_name in profile_names}
+
+    for item in args.get("profile_scores") or []:
+        if not isinstance(item, dict):
+            continue
+        profile_name = item.get("profile_name")
+        if profile_name not in score_map:
+            continue
+        try:
+            score = float(item.get("score", 0))
+        except (TypeError, ValueError):
+            score = 0.0
+        score_map[profile_name] = max(score, 0.0)
+
+    distribution = probs_to_percent_distribution(score_map, profile_names)
+    threshold = high_confidence_threshold(
+        len(session.label_to_profile),
+        session.label_prob_smoothing,
+    )
+
+    return {
+        "distribution": distribution,
+        "reasoning": args.get("reasoning") or route_reasoning(distribution, threshold),
+        "evidence": {"agent_scores": score_map},
+        "threshold": threshold,
+    }
 
 
 def _final_profiles_from_distribution(

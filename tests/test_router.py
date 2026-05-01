@@ -53,24 +53,6 @@ def _tool_turn(name: str, args: dict, call_id: str, text: str = "") -> ToolTurnR
     )
 
 
-def _classifier_response(label: str) -> object:
-    return SimpleNamespace(
-        choices=[
-            SimpleNamespace(
-                logprobs=SimpleNamespace(
-                    content=[
-                        SimpleNamespace(
-                            token=label,
-                            logprob=0.0,
-                            top_logprobs=[SimpleNamespace(token=label, logprob=0.0)],
-                        )
-                    ]
-                )
-            )
-        ]
-    )
-
-
 def _evidence(
     *,
     product_known: bool = True,
@@ -90,6 +72,17 @@ def _evidence(
         if missing_fields is not None
         else ([] if monetization_known or user_says_no_monetization else ["monetization"]),
     }
+
+
+def _profile_scores(session, primary_profile: str, primary_score: int = 80) -> list[dict]:
+    other_score = (100 - primary_score) / (len(session.label_to_profile) - 1)
+    return [
+        {
+            "profile_name": profile,
+            "score": primary_score if profile == primary_profile else other_score,
+        }
+        for profile in session.label_to_profile.values()
+    ]
 
 
 def _tool_message_content(session, tool_call_id: str) -> str:
@@ -786,7 +779,6 @@ def test_classify_is_blocked_when_user_says_no_monetization() -> None:
 def test_step_mode_accepts_option_answer_and_completes() -> None:
     session = start_router_dialog("An app for people")
     profile = next(iter(session.label_to_profile.values()))
-    label = next(label for label, name in session.label_to_profile.items() if name == profile)
     session.pending_question = RouterQuestion(
         text="What kind of product is it?",
         options=[
@@ -813,6 +805,8 @@ def test_step_mode_accepts_option_answer_and_completes() -> None:
                 {
                     "idea": session.initial_idea,
                     "context": "Work tool paid by monthly subscription",
+                    "profile_scores": _profile_scores(session, profile),
+                    "reasoning": "The selected answer points to this profile.",
                 },
                 "call_2",
             ),
@@ -826,7 +820,6 @@ def test_step_mode_accepts_option_answer_and_completes() -> None:
                 "call_3",
             ),
         ],
-        chat_responses=[_classifier_response(label)],
         structured_responses=[
             _evidence(monetization_known=True),
             _evidence(monetization_known=True),
@@ -854,7 +847,6 @@ def test_step_mode_accepts_option_answer_and_completes() -> None:
 def test_step_mode_accepts_free_text_answer_and_completes() -> None:
     session = start_router_dialog("An app for people")
     profile = next(iter(session.label_to_profile.values()))
-    label = next(label for label, name in session.label_to_profile.items() if name == profile)
     session.pending_question = RouterQuestion(
         text="What kind of product is it?",
         options=[AnswerOption(id="opt_1", label="Work tool")],
@@ -881,6 +873,8 @@ def test_step_mode_accepts_free_text_answer_and_completes() -> None:
                         "It helps freelancers plan invoices and customers pay a "
                         "monthly subscription."
                     ),
+                    "profile_scores": _profile_scores(session, profile),
+                    "reasoning": "The free-text answer points to this profile.",
                 },
                 "call_2",
             ),
@@ -894,7 +888,6 @@ def test_step_mode_accepts_free_text_answer_and_completes() -> None:
                 "call_3",
             ),
         ],
-        chat_responses=[_classifier_response(label)],
         structured_responses=[
             _evidence(monetization_known=True),
             _evidence(monetization_known=True),
@@ -918,13 +911,19 @@ def test_step_mode_accepts_free_text_answer_and_completes() -> None:
     )
 
 
-def test_classifier_failure_returns_error_step() -> None:
+def test_agent_failure_after_classify_returns_error_step() -> None:
     session = start_router_dialog("A marketplace for local services charging commission")
+    # Provide a classify turn but no follow-up agent response so the LLM client
+    # raises on the next turn, exercising the error-step path.
     client = FakeLLMClient(
         tool_turn_responses=[
             _tool_turn(
                 "classify",
-                {"idea": "A marketplace for local services charging commission", "context": ""},
+                {
+                    "idea": "A marketplace for local services charging commission",
+                    "profile_scores": [],
+                    "reasoning": "test",
+                },
                 "call_1",
             )
         ],
@@ -935,4 +934,3 @@ def test_classifier_failure_returns_error_step() -> None:
 
     assert step.status == RouterStepStatus.ERROR
     assert step.error is not None
-    assert "Router classifier failed" in step.error

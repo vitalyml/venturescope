@@ -197,8 +197,8 @@ def build_router(settings: _RouterSettings) -> ConversationRouter:
 class _FakeRouterOpenAIClient:
     """Fake LLM client for browser smoke tests.
 
-    Implements the LLMClient protocol (complete_with_tools + chat_completion)
-    so it can be used directly by the router without an adapter.
+    Implements the LLMClient protocol so it can be used directly by the router
+    without an adapter.
     """
 
     def __init__(self, profile_name: str = "subscription_recurring") -> None:
@@ -206,7 +206,7 @@ class _FakeRouterOpenAIClient:
         self._call_index = 0
 
     def chat_completion(self, **kwargs: Any) -> Any:
-        """Used by the classifier for logprob-based label extraction."""
+        """Legacy raw-chat hook kept for the LLMClient protocol."""
         return self._create(**kwargs)
 
     def structured(
@@ -279,12 +279,27 @@ class _FakeRouterOpenAIClient:
                 )
             )
 
+        profile_scores = [
+            {
+                "profile_name": profile_name,
+                "score": 80 if profile_name == self.profile_name else 5,
+            }
+            for profile_name in (
+                "marketplace_platform",
+                "project_contract",
+                "subscription_recurring",
+                "transactional_retail",
+                "unit_production",
+            )
+        ]
         return _agent_response(
             _tool_call(
                 "classify",
                 {
                     "idea": _latest_user_content(messages),
                     "context": "",
+                    "profile_scores": profile_scores,
+                    "reasoning": f"The idea fits {self.profile_name}.",
                 },
                 self._next_call_id(),
             )

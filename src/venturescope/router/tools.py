@@ -10,13 +10,12 @@ from venturescope.router.config import (
 
 
 def build_tools(profile_names: list[str]) -> list[ToolParam]:
-    _ = profile_names
     return [
         ToolParam(
             name="classify",
             description=(
                 "Classify a business idea into concrete revenue model profiles. "
-                "Returns probability distribution across loaded profiles and reasoning."
+                "Estimate a probability distribution across loaded profiles and reasoning."
             ),
             parameters={
                 "type": "object",
@@ -26,16 +25,46 @@ def build_tools(profile_names: list[str]) -> list[ToolParam]:
                         "type": "string",
                         "description": "Additional context gathered from user clarifications",
                     },
+                    "profile_scores": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "profile_name": {
+                                    "type": "string",
+                                    "enum": profile_names,
+                                },
+                                "score": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 100,
+                                    "description": "Estimated probability percent for this profile",
+                                },
+                            },
+                            "required": ["profile_name", "score"],
+                            "additionalProperties": False,
+                        },
+                        "description": (
+                            "Scores for all plausible concrete profiles; should sum to 100"
+                        ),
+                    },
+                    "reasoning": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Short reason for the profile score distribution",
+                    },
                 },
-                "required": ["idea"],
+                "required": ["idea", "profile_scores", "reasoning"],
                 "additionalProperties": False,
             },
         ),
         ToolParam(
             name="ask_user",
             description=(
-                "Ask the user a short clarifying question. The UI may show options "
-                "as buttons and may also let the user type a custom answer."
+                "Ask the user a short clarifying question with predefined answer options "
+                "shown as buttons. Use when the answer is one of a small, enumerable set "
+                "(e.g. B2B vs B2C, subscription vs one-time). "
+                "The user may also type a custom answer."
             ),
             parameters={
                 "type": "object",
@@ -65,6 +94,38 @@ def build_tools(profile_names: list[str]) -> list[ToolParam]:
                     },
                 },
                 "required": ["question", "options", "question_kind", "reason"],
+                "additionalProperties": False,
+            },
+        ),
+        ToolParam(
+            name="ask_open",
+            description=(
+                "Ask the user an open-ended question that requires a free-text description. "
+                "Use instead of ask_user when no small set of options covers the answer — "
+                "for example, asking what the product does, who the target customer is, or "
+                "how the pricing works in their specific model."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string", "description": "Open-ended question, no jargon"},
+                    "question_kind": {
+                        "type": "string",
+                        "enum": [
+                            "product_context",
+                            "customer_context",
+                            "monetization",
+                            "mixed_model",
+                            "finish_or_continue",
+                        ],
+                        "description": "Type of clarification being asked",
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "Short reason why a free-text answer is needed",
+                    },
+                },
+                "required": ["question", "question_kind", "reason"],
                 "additionalProperties": False,
             },
         ),
