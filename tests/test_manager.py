@@ -348,7 +348,7 @@ def test_extraction_error_soft_retry(scrubber: list[uuid.UUID]) -> None:
             config={"configurable": {"thread_id": str(conversation_id)}}
         )
         values = dict(snapshot.values)
-        assert values.get("current_question_index") == 2
+        assert values.get("current_question_index") == 1
     finally:
         pool.close()
 

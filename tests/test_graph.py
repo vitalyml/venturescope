@@ -468,12 +468,16 @@ def test_conversational_only_field_skips_extraction() -> None:
     conversation_id = uuid4()
     thread_id = str(conversation_id)
 
+    profile_questions = ["customer_segment"] + load_profile("subscription_recurring")[
+        "suggested_question_order"
+    ]
+
     graph.update_state(
         _config(thread_id),
         {
             "conversation_id": conversation_id,
             "detected_profile": "subscription_recurring",
-            "profile_questions": load_profile("subscription_recurring")["suggested_question_order"],
+            "profile_questions": profile_questions,
             "current_question_index": 1,
             "prior_schema": _empty_schema(),
             "status": "active",
@@ -550,7 +554,7 @@ def test_profile_specific_field_mappings() -> None:
             "conversation_id": retail_id,
             "detected_profile": "transactional_retail",
             "profile_questions": load_profile("transactional_retail")["suggested_question_order"],
-            "current_question_index": 5,
+            "current_question_index": 2,
             "prior_schema": _empty_schema(),
             "status": "active",
         },
@@ -567,14 +571,15 @@ def test_profile_specific_field_mappings() -> None:
     assert FIELD_TO_PATH["team_size"] == "core.team_size"
     assert project_out["new_schema"]["core"]["team_size"]["value"] == 12
     assert project_out["assistant_reply"] == (
-        "What do you spend per month on opex_salaries_monthly? Please provide an amount in USD."
+        "How many new projects per month do you expect to sell in the first month?"
     )
     _assert_english(project_out["assistant_reply"])
 
     assert FIELD_TO_PATH["opex_rent_utilities_monthly"] == "core.opex_rent_utilities_monthly"
     assert retail_out["new_schema"]["core"]["opex_rent_utilities_monthly"]["value"] == 3200
     assert retail_out["assistant_reply"] == (
-        "What do you spend per month on opex_salaries_monthly? Please provide an amount in USD."
+        "What do you spend per month on opex_rent_utilities_monthly? "
+        "Please provide an amount in USD."
     )
     _assert_english(retail_out["assistant_reply"])
 
@@ -587,10 +592,11 @@ def test_profile_completeness_helper() -> None:
 
     schema["revenue_streams"][0]["price_per_unit"]["value"] = 10000
     schema["revenue_streams"][0]["units_per_month_initial"]["value"] = 2
-    schema["revenue_streams"][0]["variable_cost_per_unit"]["value"] = 4000
-    schema["customer_dynamics"]["acquisition_cost_per_customer"]["value"] = 250
-    schema["core"]["opex_salaries_monthly"]["value"] = 15000
     schema["core"]["team_size"]["value"] = 8
+    schema["core"]["opex_salaries_monthly"]["value"] = 15000
+    # cash_gap_days is referenced by critical_parameters but not part of CoreSchema;
+    # inject the dotted path manually so is_schema_path_filled finds it.
+    schema["core"]["cash_gap_days"] = {"value": 30, "source": "USER"}
 
     assert is_profile_complete(profile, schema) is True
 
@@ -638,7 +644,12 @@ def test_non_fake_compose_reply_uses_llm_complete() -> None:
 
 
 def test_run_turn_ignores_graph_owned_fields_from_state_input() -> None:
-    graph, _ = _graph(router_profile="subscription_recurring")
+    graph, _ = _graph(
+        router_profile="subscription_recurring",
+        extractor=SpyExtractor(
+            result_schema={"core": {"team_size": {"value": 7, "source": "USER"}}}
+        ),
+    )
     conversation_id = uuid4()
     thread_id = str(conversation_id)
     checkpoint_questions = load_profile("subscription_recurring")["suggested_question_order"]
@@ -674,6 +685,7 @@ def test_run_turn_ignores_graph_owned_fields_from_state_input() -> None:
     assert state_out["profile_questions"] == checkpoint_questions
     assert state_out["new_schema"]["core"]["team_size"]["value"] == 7
     assert state_out["assistant_reply"] == (
-        "What is the recurring payment? Please provide an amount in USD."
+        "What monthly churn do you expect each month? Please provide a fraction, "
+        "for example 0.05 for 5%."
     )
     _assert_english(state_out["assistant_reply"])

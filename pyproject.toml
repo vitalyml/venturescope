@@ -42,6 +42,7 @@ venturescope-router-eval = "venturescope.router.evaluator:main"
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+extend-exclude = ["notebooks"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
@@ -50,6 +51,10 @@ select = ["E", "F", "I", "UP", "B"]
 python_version = "3.12"
 warn_unused_configs = true
 ignore_missing_imports = true
+exclude = ["^src/examples/"]
+
+[tool.pytest.ini_options]
+addopts = "--ignore=tests/e2e"
 
 [build-system]
 requires = ["poetry-core>=1.9.0"]

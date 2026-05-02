@@ -15,7 +15,7 @@ from pathlib import Path
 from statistics import mean
 from typing import Any, Literal
 
-from openai import OpenAI
+from openai import OpenAI  # type: ignore[attr-defined]
 from pydantic import BaseModel, Field
 
 from venturescope.config import get_settings

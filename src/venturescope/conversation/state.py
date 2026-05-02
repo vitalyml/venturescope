@@ -20,6 +20,9 @@ FIELD_TO_PATH: dict[str, str | None] = {
     "capex_initial": "core.capex_initial",
     "monthly_churn_rate": "customer_dynamics.monthly_churn_rate",
     "acquisition_cost_per_customer": "customer_dynamics.acquisition_cost_per_customer",
+    "gross_margin_target": "revenue_streams[0].gross_margin_target",
+    "cash_gap_days": "core.cash_gap_days",
+    "inventory_turnover_ratio": "core.inventory_turnover_ratio",
     "customer_segment": None,
 }
 

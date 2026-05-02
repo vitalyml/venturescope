@@ -6,6 +6,7 @@ import re
 
 import pytest
 
+from venturescope.conversation.state import field_name_for_path
 from venturescope.extraction.models import ExtractionRequest
 from venturescope.extraction.prompts import PromptBuilder, build_question_text
 from venturescope.schema.profiles import load_profile
@@ -31,6 +32,9 @@ _KNOWN_FIELDS = [
     "founding_capital",
     "team_size",
     "customer_segment",
+    "gross_margin_target",
+    "cash_gap_days",
+    "inventory_turnover_ratio",
 ]
 
 _CYRILLIC_RE = re.compile(r"[\u0400-\u04FF]")
@@ -66,7 +70,8 @@ def test_build_question_text_unknown_field_uses_terminology_when_present() -> No
 def test_questions_are_english() -> None:
     for profile_name in _PROFILE_NAMES:
         profile = load_profile(profile_name)
-        for field_name in profile.get("suggested_question_order", []):
+        for path in profile.get("suggested_question_order", []):
+            field_name = field_name_for_path(path) or path
             rendered = build_question_text(profile, field_name)
             assert rendered
             assert not _CYRILLIC_RE.search(rendered)
@@ -76,7 +81,8 @@ def test_question_coverage_spans_all_profiles() -> None:
     seen_fields: set[str] = set()
     for profile_name in _PROFILE_NAMES:
         profile = load_profile(profile_name)
-        for field_name in profile.get("suggested_question_order", []):
+        for path in profile.get("suggested_question_order", []):
+            field_name = field_name_for_path(path) or path
             seen_fields.add(field_name)
             text = build_question_text(profile, field_name)
             assert text
@@ -84,8 +90,9 @@ def test_question_coverage_spans_all_profiles() -> None:
     expected_union = {
         "acquisition_cost_per_customer",
         "capex_initial",
-        "customer_segment",
+        "cash_gap_days",
         "founding_capital",
+        "gross_margin_target",
         "monthly_churn_rate",
         "opex_rent_utilities_monthly",
         "opex_salaries_monthly",
