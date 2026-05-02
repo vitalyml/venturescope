@@ -1,6 +1,10 @@
 from types import SimpleNamespace
 
-from venturescope.conversation.router_adapter import RoutingResult, build_router
+from venturescope.conversation.router_adapter import (
+    RouterAdapterSession,
+    RoutingResult,
+    build_router,
+)
 
 
 def test_fake_router_client_asks_confirmation_before_result() -> None:
@@ -13,6 +17,19 @@ def test_fake_router_client_asks_confirmation_before_result() -> None:
     assert "subscription" in turn.question_text.lower() or "recurring" in turn.question_text.lower()
     assert "Yes" in turn.question_options[0]
     assert turn.session_payload is not None
+
+
+def test_fake_router_client_asks_confirmation_with_question_text() -> None:
+    router = build_router(SimpleNamespace(fake_router_client=True))
+
+    turn = router.advance("I run a subscription SaaS with monthly billing", None)
+
+    assert turn.routing_result is None
+    assert isinstance(turn.session_payload, RouterAdapterSession)
+    assert turn.session_payload.awaiting_confirmation is True
+    assert turn.session_payload.profile_name == "subscription_recurring"
+    assert turn.question_text is not None
+    assert "subscription" in turn.question_text.lower() or "recurring" in turn.question_text.lower()
 
 
 def test_fake_router_client_confirms_profile_on_yes() -> None:

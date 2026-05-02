@@ -20,6 +20,7 @@ from venturescope.conversation.manager import (
 )
 from venturescope.conversation.router_adapter import (
     ConversationRouter,
+    RouterAdapterSession,
     RouterTurn,
     RoutingResult,
     SchemaDialogRouter,
@@ -47,6 +48,7 @@ __all__ = [
     "ManagerError",
     "MessageView",
     "Msg",
+    "RouterAdapterSession",
     "RouterTurn",
     "RoutingResult",
     "SEED_GREETING",
