@@ -13,6 +13,9 @@ from venturescope.llm import (
     FakeLLMClient,
     LLMClient,
     LLMInvalidOutputError,
+    ToolCall,
+    ToolParam,
+    ToolTurnResult,
     build_llm,
 )
 
@@ -23,8 +26,13 @@ class DummySchema(BaseModel):
 
 
 def test_protocol_signatures_match_plan() -> None:
+    chat_completion_sig = inspect.signature(LLMClient.chat_completion)
     complete_sig = inspect.signature(LLMClient.complete)
     structured_sig = inspect.signature(LLMClient.structured)
+    tools_sig = inspect.signature(LLMClient.complete_with_tools)
+
+    assert list(chat_completion_sig.parameters) == ["self", "kwargs"]
+    assert chat_completion_sig.parameters["kwargs"].kind is inspect.Parameter.VAR_KEYWORD
 
     assert list(complete_sig.parameters) == ["self", "system", "user", "temperature"]
     assert complete_sig.parameters["temperature"].kind is inspect.Parameter.KEYWORD_ONLY
@@ -39,6 +47,18 @@ def test_protocol_signatures_match_plan() -> None:
     ]
     assert structured_sig.parameters["temperature"].kind is inspect.Parameter.KEYWORD_ONLY
     assert structured_sig.parameters["temperature"].default == 0.0
+
+    assert list(tools_sig.parameters) == [
+        "self",
+        "messages",
+        "tools",
+        "temperature",
+        "max_tokens",
+    ]
+    assert tools_sig.parameters["temperature"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert tools_sig.parameters["temperature"].default is None
+    assert tools_sig.parameters["max_tokens"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert tools_sig.parameters["max_tokens"].default is None
 
 
 def test_fake_client_returns_scripted_text_in_queue_order() -> None:
@@ -126,6 +146,46 @@ def test_fake_client_accepts_keyword_temperature() -> None:
     client = FakeLLMClient(text_responses=["ok"])
 
     assert client.complete("s", "u", temperature=0.7) == "ok"
+
+
+def test_fake_client_returns_scripted_chat_completion() -> None:
+    client = FakeLLMClient(chat_responses=[{"id": "chatcmpl_test"}])
+
+    assert client.chat_completion(model="gpt-5", messages=[]) == {"id": "chatcmpl_test"}
+
+
+def test_fake_client_chat_completion_exhausted_raises() -> None:
+    client = FakeLLMClient()
+
+    with pytest.raises(LLMInvalidOutputError):
+        client.chat_completion(model="gpt-5", messages=[])
+
+
+def test_fake_client_returns_scripted_tool_turn() -> None:
+    tool = ToolParam(
+        name="ask_user",
+        description="Ask",
+        parameters={"type": "object", "properties": {}, "required": []},
+    )
+    turn = ToolTurnResult(
+        text="",
+        tool_calls=[ToolCall(id="c1", name="ask_user", arguments='{"question": "hi"}')],
+        assistant_message={"role": "assistant", "content": None},
+    )
+    client = FakeLLMClient(tool_turn_responses=[turn])
+
+    result = client.complete_with_tools([], [tool])
+
+    assert result is turn
+    assert result.tool_calls[0].name == "ask_user"
+    assert result.tool_calls[0].parsed_arguments() == {"question": "hi"}
+
+
+def test_fake_client_tool_turn_exhausted_raises() -> None:
+    client = FakeLLMClient()
+
+    with pytest.raises(LLMInvalidOutputError):
+        client.complete_with_tools([], [])
 
 
 def test_build_llm_returns_fake_when_enabled() -> None:

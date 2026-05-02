@@ -27,6 +27,7 @@ from venturescope.conversation.graph import (
     CompiledConversationGraph,
     run_turn,
 )
+from venturescope.conversation.router_adapter import ConversationRouter
 from venturescope.db.models import Conversation, Message, SchemaSnapshot
 from venturescope.db.repositories import (
     ConversationRepo,
@@ -36,7 +37,6 @@ from venturescope.db.repositories import (
 from venturescope.extraction.extractor import BusinessSchemaExtractor
 from venturescope.llm.client import LLMClient
 from venturescope.llm.errors import LLMTimeoutError
-from venturescope.router.protocol import RouterProtocol
 
 SEED_GREETING = "Describe your business idea in plain words."
 ERROR_BANNER_TEMPLATE = "An error occurred: {detail}. Please try again."
@@ -95,7 +95,7 @@ class ConversationManager:
         graph: CompiledConversationGraph,
         checkpointer_pool: Any,
         llm: LLMClient,
-        router: RouterProtocol,
+        router: ConversationRouter,
         extractor: BusinessSchemaExtractor,
     ) -> None:
         self._session_factory = session_factory
@@ -137,6 +137,29 @@ class ConversationManager:
             if conversation is None:
                 raise ManagerError(f"Conversation {conversation_id} not found.")
             return self._conversation_view(session, conversation, include_messages=True)
+
+    def active_suggested_answers(self, conversation_id: UUID) -> list[str]:
+        """Return suggested answers for the currently pending assistant question."""
+        try:
+            snapshot = self._graph.get_state(
+                config={"configurable": {"thread_id": str(conversation_id)}}
+            )
+        except Exception:
+            logger.warning(
+                "conversation.suggested_answers_unavailable",
+                extra={"conversation_id": str(conversation_id)},
+            )
+            return []
+
+        values = dict(snapshot.values)
+        if values.get("status") == "finalized":
+            return []
+
+        raw_options = values.get("suggested_answers")
+        if isinstance(raw_options, list):
+            return _clean_suggested_answers(raw_options)
+
+        return []
 
     # ------------------------------------------------------------------
     # Write-side API
@@ -307,10 +330,7 @@ class ConversationManager:
         status_value = state_out.get("status", "active")
         extraction_error = state_out.get("extraction_error")
         new_schema = state_out.get("new_schema")
-        routing_result = state_out.get("routing_result")
-        confidence: float | None = None
-        if routing_result is not None:
-            confidence = getattr(routing_result, "confidence", None)
+        confidence: float | None = state_out.get("detected_profile_confidence")
 
         snapshot_id: UUID | None = None
 
@@ -421,6 +441,10 @@ def _title_from_text(text: str, *, max_len: int = 60) -> str:
     if len(collapsed) <= max_len:
         return collapsed or "Untitled"
     return collapsed[: max_len - 1].rstrip() + "\u2026"
+
+
+def _clean_suggested_answers(raw_options: list[Any]) -> list[str]:
+    return [option.strip() for option in raw_options if isinstance(option, str) and option.strip()]
 
 
 __all__ = [

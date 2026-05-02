@@ -16,6 +16,7 @@ from venturescope.conversation.graph import (
     is_profile_complete,
     run_turn,
 )
+from venturescope.conversation.router_adapter import RouterTurn, RoutingResult
 from venturescope.conversation.state import FIELD_TO_PATH
 from venturescope.extraction import (
     BusinessSchemaExtractor,
@@ -25,7 +26,6 @@ from venturescope.extraction import (
 )
 from venturescope.llm.client import LLMClient
 from venturescope.llm.fake_client import FakeLLMClient
-from venturescope.router.fixed import FixedRouter
 from venturescope.schema.business import BusinessSchema
 from venturescope.schema.profiles import load_profile
 
@@ -74,6 +74,50 @@ class SpyCompleteLLM:
         raise AssertionError("structured() should not be called in this test")
 
 
+class FixedConversationRouter:
+    """Returns a routing result immediately, bypassing confirmation dialog."""
+
+    def __init__(self, profile_name: str) -> None:
+        self.profile_name = profile_name
+
+    def advance(
+        self,
+        user_text: str,
+        session_payload: dict[str, Any] | None,
+    ) -> RouterTurn:
+        _ = user_text, session_payload
+        return RouterTurn(
+            routing_result=RoutingResult(
+                profile_name=self.profile_name,
+                confidence=1.0,
+                rationale=f"fixed router selected {self.profile_name}",
+                raw={"name": self.profile_name},
+            )
+        )
+
+
+class QuestionThenCompleteRouter:
+    def advance(
+        self,
+        user_text: str,
+        session_payload: dict[str, Any] | None,
+    ) -> RouterTurn:
+        if session_payload is None:
+            return RouterTurn(
+                question_text="Which revenue model is the primary one?",
+                question_options=("Subscription", "One-time purchases"),
+                session_payload={"pending": True, "idea": user_text},
+            )
+        return RouterTurn(
+            routing_result=RoutingResult(
+                profile_name="subscription_recurring",
+                confidence=0.8,
+                rationale="The clarification points to subscription revenue.",
+                raw={"dialogue": [session_payload, {"answer": user_text}]},
+            )
+        )
+
+
 def _empty_schema() -> dict[str, Any]:
     return BusinessSchema.empty().model_dump()
 
@@ -88,7 +132,7 @@ def _graph(
     fake_llm = llm or FakeLLMClient()
     graph = build_graph(
         fake_llm,
-        FixedRouter(router_profile),
+        FixedConversationRouter(router_profile),
         extractor or BusinessSchemaExtractor(fake_llm),
         saver,
     )
@@ -107,6 +151,10 @@ def _config(thread_id: str) -> RunnableConfig:
 def test_first_turn_classifies_and_asks() -> None:
     graph, _ = _graph(router_profile="subscription_recurring")
     conversation_id = uuid4()
+    thread_id = str(conversation_id)
+
+    profile = load_profile("subscription_recurring")
+
     state_out = run_turn(
         graph,
         {
@@ -114,22 +162,87 @@ def test_first_turn_classifies_and_asks() -> None:
             "messages": [{"role": "user", "content": "I run a subscription SaaS", "seq": 0}],
             "last_user_message": "I run a subscription SaaS",
         },
-        thread_id=str(conversation_id),
+        thread_id=thread_id,
     )
-
-    profile = load_profile("subscription_recurring")
-    expected_question = profile["suggested_question_order"][0]
 
     assert state_out["detected_profile"] == "subscription_recurring"
     assert state_out["profile_questions"] == profile["suggested_question_order"]
-    assert expected_question == "customer_segment"
+    assert state_out["current_question_index"] == 1
     assert (
         'Your idea looks closest to the "Subscription / Recurring Model" profile.'
         in state_out["assistant_reply"]
     )
-    assert "Who is the primary" in state_out["assistant_reply"]
-    assert state_out["current_question_index"] == 1
     _assert_english(state_out["assistant_reply"])
+
+
+def test_router_question_is_shown_before_financial_interview() -> None:
+    saver = InMemorySaver()
+    graph = build_graph(
+        FakeLLMClient(),
+        QuestionThenCompleteRouter(),
+        SpyExtractor(result_schema=_empty_schema()),
+        saver,
+    )
+    conversation_id = uuid4()
+
+    state_out = run_turn(
+        graph,
+        {
+            "conversation_id": conversation_id,
+            "messages": [{"role": "user", "content": "I sell software", "seq": 0}],
+            "last_user_message": "I sell software",
+        },
+        thread_id=str(conversation_id),
+    )
+
+    assert state_out.get("detected_profile") is None
+    assert state_out["assistant_reply"] == "Which revenue model is the primary one?"
+    assert state_out["suggested_answers"] == ["Subscription", "One-time purchases"]
+    assert state_out["router_session"] == {"pending": True, "idea": "I sell software"}
+    assert state_out["current_question_index"] == 0
+
+
+def test_router_multi_turn_dialog_then_profile_detected() -> None:
+    saver = InMemorySaver()
+    graph = build_graph(
+        FakeLLMClient(),
+        QuestionThenCompleteRouter(),
+        SpyExtractor(result_schema=_empty_schema()),
+        saver,
+    )
+    conversation_id = uuid4()
+    thread_id = str(conversation_id)
+
+    state_out = run_turn(
+        graph,
+        {
+            "conversation_id": conversation_id,
+            "messages": [{"role": "user", "content": "I sell software", "seq": 0}],
+            "last_user_message": "I sell software",
+        },
+        thread_id=thread_id,
+    )
+
+    assert state_out.get("detected_profile") is None
+    assert state_out["assistant_reply"] == "Which revenue model is the primary one?"
+    assert state_out["suggested_answers"] == ["Subscription", "One-time purchases"]
+    assert state_out["router_session"] == {"pending": True, "idea": "I sell software"}
+
+    state_out = run_turn(
+        graph,
+        {
+            "conversation_id": conversation_id,
+            "last_user_message": "Subscriptions are the main model.",
+        },
+        thread_id=thread_id,
+    )
+
+    assert state_out["detected_profile"] == "subscription_recurring"
+    assert (
+        state_out["profile_questions"]
+        == load_profile("subscription_recurring")["suggested_question_order"]
+    )
+    assert state_out["current_question_index"] == 1
 
 
 def test_mid_flow_resume_deep_merges_and_advances() -> None:

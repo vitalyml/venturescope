@@ -1,13 +1,11 @@
 """LLM abstraction layer for VentureScope.
 
-This package exposes a small, business-agnostic interface over language-model
-clients. It provides a protocol (:class:`LLMClient`), a real LangChain/OpenAI
-implementation (:class:`LangChainOpenAIClient`), a deterministic fake for tests
-(:class:`FakeLLMClient`), a factory selecting between them, and a typed error
-hierarchy.
+Exposes a provider-agnostic protocol (:class:`LLMClient`), an OpenAI
+implementation (:class:`OpenAIClient`), a deterministic fake for tests
+(:class:`FakeLLMClient`), a factory, and a typed error hierarchy.
 """
 
-from venturescope.llm.client import LLMClient
+from venturescope.llm.client import ChatCompletionClient, LLMClient
 from venturescope.llm.errors import (
     LLMError,
     LLMInvalidOutputError,
@@ -15,14 +13,22 @@ from venturescope.llm.errors import (
 )
 from venturescope.llm.factory import build_llm
 from venturescope.llm.fake_client import FakeLLMClient
-from venturescope.llm.openai_client import LangChainOpenAIClient
+from venturescope.llm.langchain_adapter import LLMClientChatModel
+from venturescope.llm.openai_client import OpenAIChatCompletionAdapter, OpenAIClient
+from venturescope.llm.tools import ToolCall, ToolParam, ToolTurnResult
 
 __all__ = [
+    "ChatCompletionClient",
     "FakeLLMClient",
-    "LangChainOpenAIClient",
     "LLMClient",
+    "LLMClientChatModel",
     "LLMError",
     "LLMInvalidOutputError",
     "LLMTimeoutError",
+    "OpenAIClient",
+    "OpenAIChatCompletionAdapter",
+    "ToolCall",
+    "ToolParam",
+    "ToolTurnResult",
     "build_llm",
 ]

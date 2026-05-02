@@ -1,9 +1,9 @@
 """VentureScope Streamlit app."""
 
+from hashlib import blake2s
 from uuid import UUID, uuid4
 
 import streamlit as st
-import streamlit.components.v1 as components
 from sqlalchemy import text
 
 from venturescope.config import get_settings
@@ -15,36 +15,92 @@ from venturescope.conversation.manager import (
     ManagerError,
     TurnInProgressError,
 )
+from venturescope.conversation.router_adapter import build_router
 from venturescope.db.engine import SessionLocal, get_engine
 from venturescope.extraction.extractor import BusinessSchemaExtractor
 from venturescope.llm.factory import build_llm
-from venturescope.router.factory import build_router
 
 _CHAT_INPUT_FOCUS_FLAG = "restore_chat_input_focus"
 _CHAT_INPUT_SELECTOR = 'textarea[aria-label="Your message"]:not([disabled])'
+
+
+def _inject_styles() -> None:
+    st.markdown(
+        """
+        <style>
+        div[data-testid="stButton"] > button {
+            min-height: 2.75rem;
+            height: auto;
+            white-space: normal;
+            text-align: left;
+            justify-content: flex-start;
+            border-radius: 0.5rem;
+        }
+        .vs-suggested-answers-label {
+            color: rgba(49, 51, 63, 0.68);
+            font-size: 0.875rem;
+            font-weight: 600;
+            margin: 0.75rem 0 0.35rem;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 def _request_chat_input_focus() -> None:
     st.session_state[_CHAT_INPUT_FOCUS_FLAG] = True
 
 
+def _queue_prompt(prompt: str) -> None:
+    st.session_state["turn_in_flight"] = True
+    st.session_state["pending_prompt"] = prompt
+
+
+def _render_suggested_answers(conversation_id: UUID, options: list[str]) -> None:
+    unique_options = list(dict.fromkeys(option.strip() for option in options if option.strip()))
+    if not unique_options:
+        return
+
+    st.markdown(
+        '<div class="vs-suggested-answers-label">Suggested answers</div>',
+        unsafe_allow_html=True,
+    )
+    for row_start in range(0, len(unique_options), 2):
+        row_options = unique_options[row_start : row_start + 2]
+        columns = st.columns(len(row_options), gap="small")
+        for column, option in zip(columns, row_options, strict=True):
+            with column:
+                if st.button(
+                    option,
+                    key=(
+                        f"suggested_answer_{conversation_id}_{row_start}_"
+                        f"{blake2s(option.encode(), digest_size=6).hexdigest()}"
+                    ),
+                    use_container_width=True,
+                ):
+                    _queue_prompt(option)
+                    st.rerun()
+
+
 def _maybe_restore_chat_input_focus() -> None:
     if not st.session_state.pop(_CHAT_INPUT_FOCUS_FLAG, False):
         return
 
-    components.html(
+    st.html(
         f"""
         <script>
-        const selector = { _CHAT_INPUT_SELECTOR!r };
+        const selector = {_CHAT_INPUT_SELECTOR!r};
         const focusChatInput = () => {{
-            const input = window.parent.document.querySelector(selector);
+            const root = window.parent?.document ?? document;
+            const input = root.querySelector(selector);
             if (!input) return false;
             input.focus();
             const valueLength = input.value?.length ?? 0;
             if (typeof input.setSelectionRange === "function") {{
                 input.setSelectionRange(valueLength, valueLength);
             }}
-            return window.parent.document.activeElement === input;
+            return root.activeElement === input;
         }};
 
         if (!focusChatInput()) {{
@@ -58,8 +114,7 @@ def _maybe_restore_chat_input_focus() -> None:
         }};
         </script>
         """,
-        height=0,
-        width=0,
+        unsafe_allow_javascript=True,
     )
 
 
@@ -154,6 +209,7 @@ def _read_conv_from_query() -> UUID | None:
 
 def main() -> None:
     st.set_page_config(page_title="VentureScope")
+    _inject_styles()
 
     if not check_db():
         st.error("Database is unavailable. Run 'make db-up' and reload the page.")
@@ -233,6 +289,7 @@ def main() -> None:
 
     turn_in_flight = st.session_state.get("turn_in_flight", False)
     pending_prompt = st.session_state.get("pending_prompt")
+    suggested_answers = [] if turn_in_flight else manager.active_suggested_answers(conv_id)
 
     # Two-phase turn: phase 1 captures the prompt and reruns so that the disabled
     # input renders to the DOM; phase 2 dispatches to the manager and reruns again
@@ -262,11 +319,11 @@ def main() -> None:
             _request_chat_input_focus()
             st.rerun()
     else:
+        _render_suggested_answers(conv_id, suggested_answers)
         prompt = st.chat_input("Your message", disabled=False, key="chat_input")
         _maybe_restore_chat_input_focus()
         if prompt:
-            st.session_state["turn_in_flight"] = True
-            st.session_state["pending_prompt"] = prompt
+            _queue_prompt(prompt)
             st.rerun()
 
 

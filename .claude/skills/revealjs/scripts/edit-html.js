@@ -2,12 +2,12 @@
 
 /**
  * Local HTML Editor
- * 
+ *
  * Usage: node edit-html.js <path-to-html-file>
- * 
+ *
  * Opens your HTML file in the browser with editable text regions.
  * Click any text to edit it, then click "Save" to write changes back to the file.
- * 
+ *
  * By default, all <p>, <h1>-<h6>, <li>, <td>, <th>, <span>, and <div> elements
  * become editable. You can customize this by modifying EDITABLE_SELECTORS.
  */
@@ -172,14 +172,14 @@ const editorScript = `
       if (el.textContent.includes('edit-toolbar') || el.textContent.includes('saveChanges')) el.remove();
     });
     const html = '<!DOCTYPE html>\\n' + clone.outerHTML;
-    
+
     try {
       const response = await fetch('/save', {
         method: 'POST',
         headers: { 'Content-Type': 'text/html' },
         body: html
       });
-      
+
       if (response.ok) {
         hasChanges = false;
         location.href = '/?saved=1' + location.hash;
@@ -227,14 +227,14 @@ const server = http.createServer((req, res) => {
   if (req.method === 'GET' && (reqPath === '/' || reqPath === '/index.html')) {
     try {
       let html = fs.readFileSync(htmlFilePath, 'utf8');
-      
+
       // Inject the editor before </body> or at the end
       if (html.includes('</body>')) {
         html = html.replace('</body>', editorScript + '</body>');
       } else {
         html += editorScript;
       }
-      
+
       res.writeHead(200, { 'Content-Type': 'text/html' });
       res.end(html);
     } catch (err) {

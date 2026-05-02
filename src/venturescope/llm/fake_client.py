@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
 from venturescope.llm.errors import LLMInvalidOutputError
+from venturescope.llm.tools import ToolParam, ToolTurnResult
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -36,6 +37,8 @@ class FakeLLMClient:
         structured_responses: (
             Iterable[StructuredValue] | dict[StructuredKey, StructuredValue] | None
         ) = None,
+        chat_responses: Iterable[object] | None = None,
+        tool_turn_responses: Iterable[ToolTurnResult] | None = None,
     ) -> None:
         self._text_queue: list[str]
         self._text_map: dict[TextKey, str]
@@ -54,6 +57,8 @@ class FakeLLMClient:
         else:
             self._structured_queue = list(structured_responses or [])
             self._structured_map = {}
+        self._chat_queue = list(chat_responses or [])
+        self._tool_turn_queue: list[ToolTurnResult] = list(tool_turn_responses or [])
 
     @classmethod
     def from_env(cls) -> FakeLLMClient:
@@ -71,6 +76,25 @@ class FakeLLMClient:
         raise LLMInvalidOutputError(
             "FakeLLMClient has no scripted text response for the given prompt."
         )
+
+    def chat_completion(self, **kwargs: object) -> object:
+        _ = kwargs
+        if self._chat_queue:
+            return self._chat_queue.pop(0)
+        raise LLMInvalidOutputError("FakeLLMClient has no scripted chat completion response.")
+
+    def complete_with_tools(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[ToolParam],
+        *,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ) -> ToolTurnResult:
+        _ = messages, tools, temperature, max_tokens
+        if self._tool_turn_queue:
+            return self._tool_turn_queue.pop(0)
+        raise LLMInvalidOutputError("FakeLLMClient has no scripted tool turn response.")
 
     def structured(
         self,

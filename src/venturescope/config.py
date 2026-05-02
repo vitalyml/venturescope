@@ -17,7 +17,7 @@ class Settings(BaseModel):
     openai_model: str = "gpt-4o-mini"
     openai_timeout_s: float = 30.0
     fake_llm: bool = False
-    router_spec: str = "stub"
+    fake_router_client: bool = False
     app_log_level: str = "INFO"
     langgraph_schema: str = "langgraph"
     openai_api_key: str | None = None
@@ -50,7 +50,7 @@ def get_settings() -> Settings:
         openai_model=os.getenv("VENTURESCOPE_OPENAI_MODEL", "gpt-4o-mini"),
         openai_timeout_s=float(os.getenv("VENTURESCOPE_OPENAI_TIMEOUT_S", "30.0")),
         fake_llm=_as_bool(os.getenv("VENTURESCOPE_FAKE_LLM")),
-        router_spec=os.getenv("VENTURESCOPE_ROUTER", "stub"),
+        fake_router_client=_as_bool(os.getenv("VENTURESCOPE_FAKE_ROUTER_CLIENT")),
         app_log_level=os.getenv("VENTURESCOPE_LOG_LEVEL", "INFO"),
         langgraph_schema=os.getenv("VENTURESCOPE_LANGGRAPH_SCHEMA", "langgraph"),
         openai_api_key=os.getenv("OPENAI_API_KEY"),

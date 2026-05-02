@@ -15,9 +15,7 @@ import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 E2E_COMPOSE_FILE = PROJECT_ROOT / "infra/compose/docker-compose.e2e.yml"
-E2E_DATABASE_URL = (
-    "postgresql+psycopg://venture:venture@localhost:5433/venturescope_e2e"
-)
+E2E_DATABASE_URL = "postgresql+psycopg://venture:venture@localhost:5433/venturescope_e2e"
 STREAMLIT_PORT = 8799
 STREAMLIT_HEALTH_URL = f"http://localhost:{STREAMLIT_PORT}/_stcore/health"
 STREAMLIT_BASE_URL = f"http://localhost:{STREAMLIT_PORT}"
@@ -81,7 +79,7 @@ def pg_ready() -> Iterator[None]:
 def streamlit_server(pg_ready: None) -> Iterator[str]:  # noqa: ARG001
     env = _e2e_env()
     env["VENTURESCOPE_FAKE_LLM"] = "1"
-    env["VENTURESCOPE_ROUTER"] = "fixed:subscription_recurring"
+    env["VENTURESCOPE_FAKE_ROUTER_CLIENT"] = "1"
 
     poetry_bin = shutil.which("poetry") or "poetry"
     proc = subprocess.Popen(  # noqa: S603

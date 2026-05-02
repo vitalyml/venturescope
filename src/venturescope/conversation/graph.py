@@ -1,4 +1,4 @@
-"""LangGraph conversation workflow for profile classification and extraction."""
+"""LangGraph conversation workflow for routing and schema extraction."""
 
 from __future__ import annotations
 
@@ -10,15 +10,16 @@ from uuid import UUID
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
+from loguru import logger
 
 from venturescope.extraction.errors import ExtractionError
 from venturescope.extraction.models import ExtractionRequest, ExtractionResult
 from venturescope.extraction.prompts import PromptBuilder
 from venturescope.llm.client import LLMClient
 from venturescope.llm.fake_client import FakeLLMClient
-from venturescope.router.protocol import RouterProtocol
 from venturescope.schema.profiles import load_profile
 
+from .router_adapter import ConversationRouter
 from .state import (
     ConversationState,
     field_name_for_path,
@@ -60,15 +61,16 @@ def is_profile_complete(profile: Mapping[str, Any], schema: Mapping[str, Any] | 
 
 def build_graph(
     llm: LLMClient,
-    router: RouterProtocol,
+    router: ConversationRouter,
     extractor: ExtractorProtocol,
     checkpointer: Any,
 ) -> CompiledConversationGraph:
     prompt_builder = PromptBuilder()
 
-    def classify_if_needed(state: ConversationState) -> dict[str, Any]:
+    def route_if_needed(state: ConversationState) -> dict[str, Any]:
         updates: dict[str, Any] = {
             "assistant_reply": None,
+            "suggested_answers": [],
             "new_schema": copy.deepcopy(state.prior_schema),
             "extraction_error": None,
             "retry_current_question": False,
@@ -80,13 +82,47 @@ def build_graph(
         if not state.last_user_message:
             return updates
 
-        routing_result = router.classify(state.last_user_message)
+        turn = router.advance(state.last_user_message, state.router_session)
+        if turn.question_text is not None:
+            updates.update(
+                {
+                    "assistant_reply": turn.question_text,
+                    "suggested_answers": list(turn.question_options),
+                    "router_session": turn.session_payload,
+                }
+            )
+            return updates
+
+        routing_result = turn.routing_result
+        if routing_result is None:
+            if turn.resolution is not None:
+                updates.update(
+                    {
+                        "assistant_reply": _build_unresolved_router_reply(
+                            resolution=str(getattr(turn.resolution, "value", turn.resolution)),
+                            missing_fields=list(turn.missing_fields),
+                            reasoning=turn.unresolved_reason,
+                        ),
+                        "router_session": None,
+                        "status": "finalized",
+                    }
+                )
+            return updates
+
         profile = load_profile(routing_result.profile_name)
+        logger.info(
+            "router rationale: profile={} confidence={} rationale={}",
+            routing_result.profile_name,
+            routing_result.confidence,
+            routing_result.rationale,
+        )
         updates.update(
             {
-                "routing_result": routing_result,
                 "detected_profile": routing_result.profile_name,
+                "detected_profile_confidence": routing_result.confidence,
                 "profile_questions": list(profile.get("suggested_question_order", [])),
+                "router_session": None,
+                "router_rationale": routing_result.rationale,
             }
         )
         return updates
@@ -109,13 +145,14 @@ def build_graph(
         focus_path = question_to_schema_path(previous_field)
         if focus_path is None:
             return updates
+        focus_field = field_name_for_path(focus_path) or previous_field
 
         try:
             result = extractor.extract(
                 ExtractionRequest(
                     idea_text=state.last_user_message or "",
                     profile_name=state.detected_profile,
-                    focus_field=previous_field,
+                    focus_field=focus_field,
                     prior_schema=prior_schema,
                 )
             )
@@ -144,7 +181,7 @@ def build_graph(
 
     def compose_reply(state: ConversationState) -> dict[str, Any]:
         if state.detected_profile is None:
-            return {"assistant_reply": None}
+            return {"assistant_reply": state.assistant_reply}
 
         profile = load_profile(state.detected_profile)
         display_name = _display_name(profile)
@@ -175,14 +212,14 @@ def build_graph(
         }
 
     workflow = StateGraph(ConversationState)
-    workflow.add_node("classify_if_needed", classify_if_needed)
+    workflow.add_node("route_if_needed", route_if_needed)
     workflow.add_node("extract_if_applicable", extract_if_applicable)
     workflow.add_node("decide_stop", decide_stop)
     workflow.add_node("compose_reply", compose_reply)
     workflow.add_node("advance", advance)
 
-    workflow.add_edge(START, "classify_if_needed")
-    workflow.add_edge("classify_if_needed", "extract_if_applicable")
+    workflow.add_edge(START, "route_if_needed")
+    workflow.add_edge("route_if_needed", "extract_if_applicable")
     workflow.add_edge("extract_if_applicable", "decide_stop")
     workflow.add_edge("decide_stop", "compose_reply")
     workflow.add_edge("compose_reply", "advance")
@@ -250,7 +287,9 @@ def _question_text_for_index(
     if question_index < 0 or question_index >= len(profile_questions):
         return "Please share any remaining details that matter for this business."
 
-    field_name = profile_questions[question_index]
+    field_name = (
+        field_name_for_path(profile_questions[question_index]) or profile_questions[question_index]
+    )
     return prompt_builder.build_question_text(dict(profile), field_name)
 
 
@@ -316,6 +355,10 @@ def _build_reply_prompt_parts(
         user_prompt = (
             f"Profile display name: {display_name}\n"
             f"Classification acknowledgement: {acknowledgement}\n"
+        )
+        if state.router_rationale:
+            user_prompt += f"Router reasoning: {state.router_rationale}\n"
+        user_prompt += (
             f"Question to ask verbatim: {first_question}\n\n"
             "Return a natural English assistant message that includes both parts."
         )
@@ -361,6 +404,21 @@ def _build_finalized_reply(profile: Mapping[str, Any], schema: Mapping[str, Any]
         bullets.append("- No structured parameters were collected.")
 
     return f"Profile: {display_name}. Key parameters collected:\n" + "\n".join(bullets)
+
+
+def _build_unresolved_router_reply(
+    *,
+    resolution: str,
+    missing_fields: list[str],
+    reasoning: str | None,
+) -> str:
+    label = resolution.replace("_", " ")
+    reply = f"Revenue model not resolved: {label}."
+    if missing_fields:
+        reply += f" Missing fields: {', '.join(missing_fields)}."
+    if reasoning:
+        reply += f" {reasoning}"
+    return reply
 
 
 def _label_for_path(profile: Mapping[str, Any], path: str) -> str:

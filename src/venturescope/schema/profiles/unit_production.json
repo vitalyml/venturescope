@@ -30,5 +30,39 @@
     "growth_pattern": "LINEAR",
     "effective_tax_rate": 0.20,
     "customer_dynamics_applicable": false
+  },
+  "routing": {
+    "positive_signals": [
+      "physical goods produced in batches",
+      "manufacturing",
+      "CPG",
+      "hardware startup",
+      "scaled craft production",
+      "wholesale",
+      "unit sale price",
+      "product unit",
+      "units produced per month",
+      "unit cost",
+      "inventory turnover",
+      "equipment CAPEX"
+    ],
+    "negative_signals": [
+      "software subscription or recurring access",
+      "commission from transactions between two marketplace sides",
+      "custom project or consulting contract",
+      "retail resale without production",
+      "one-off service transaction without produced goods"
+    ],
+    "required_evidence": [
+      "the business produces physical goods",
+      "goods are sold wholesale or by unit",
+      "revenue depends on production volume and unit economics"
+    ],
+    "insufficient_evidence_examples": [
+      "product business without saying whether the company manufactures the goods",
+      "e-commerce idea without explaining whether goods are produced or resold",
+      "hardware idea without explaining production and unit sales"
+    ],
+    "default_clarifying_question": "Does the business produce physical goods and sell them wholesale or by unit?"
   }
 }
