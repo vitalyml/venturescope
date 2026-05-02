@@ -1,0 +1,176 @@
+"""SQLAlchemy ORM models for the application's ``public`` schema tables."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+CONVERSATION_STATUSES = ("active", "finalized", "failed")
+MESSAGE_ROLES = ("user", "assistant", "system")
+TURN_STATUSES = ("processing", "complete", "failed")
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Conversation(Base):
+    __tablename__ = "conversations"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('active', 'finalized', 'failed')",
+            name="ck_conversations_status",
+        ),
+        {"schema": "public"},
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+    status: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="active",
+        server_default="active",
+    )
+    title: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    detected_profile: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    detected_profile_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+    messages: Mapped[list[Message]] = relationship(
+        back_populates="conversation",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+    snapshots: Mapped[list[SchemaSnapshot]] = relationship(
+        back_populates="conversation",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"Conversation(id={self.id!r}, status={self.status!r}, "
+            f"detected_profile={self.detected_profile!r})"
+        )
+
+
+class Message(Base):
+    __tablename__ = "messages"
+    __table_args__ = (
+        UniqueConstraint("conversation_id", "seq", name="uq_messages_conversation_seq"),
+        CheckConstraint(
+            "role IN ('user', 'assistant', 'system')",
+            name="ck_messages_role",
+        ),
+        CheckConstraint(
+            "turn_status IS NULL OR turn_status IN ('processing', 'complete', 'failed')",
+            name="ck_messages_turn_status",
+        ),
+        Index(
+            "uq_messages_conversation_client_message_id",
+            "conversation_id",
+            "client_message_id",
+            unique=True,
+            postgresql_where=("client_message_id IS NOT NULL"),
+        ),
+        Index("ix_messages_conversation_id", "conversation_id"),
+        Index("ix_messages_client_message_id", "client_message_id"),
+        {"schema": "public"},
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("public.conversations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    seq: Mapped[int] = mapped_column(nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+    client_message_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    turn_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    meta: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+
+    conversation: Mapped[Conversation] = relationship(back_populates="messages")
+
+    def __repr__(self) -> str:
+        return (
+            f"Message(id={self.id!r}, conversation_id={self.conversation_id!r}, "
+            f"seq={self.seq!r}, role={self.role!r}, turn_status={self.turn_status!r})"
+        )
+
+
+class SchemaSnapshot(Base):
+    __tablename__ = "schema_snapshots"
+    __table_args__ = (
+        Index("ix_schema_snapshots_conversation_id", "conversation_id"),
+        {"schema": "public"},
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("public.conversations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    message_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("public.messages.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+    business_schema: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+
+    conversation: Mapped[Conversation] = relationship(back_populates="snapshots")
+
+    def __repr__(self) -> str:
+        return (
+            f"SchemaSnapshot(id={self.id!r}, conversation_id={self.conversation_id!r}, "
+            f"message_id={self.message_id!r})"
+        )

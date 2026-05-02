@@ -1,0 +1,42 @@
+{
+  "name": "generic",
+  "display_name": "Generic (fallback)",
+  "description": "Fallback profile for businesses that do not clearly fit any single archetype. Collects the minimal universal set of parameters. Used when the Router is uncertain about classification or the business is non-standard.",
+  "terminology": {
+    "price_per_unit": "price per unit",
+    "unit_name": "sale unit",
+    "units_per_month_initial": "units per month",
+    "variable_cost_per_unit": "variable cost per unit"
+  },
+  "critical_parameters": [
+    "revenue_streams[0].price_per_unit",
+    "revenue_streams[0].units_per_month_initial",
+    "revenue_streams[0].variable_cost_per_unit",
+    "core.opex_salaries_monthly",
+    "core.capex_initial",
+    "core.founding_capital"
+  ],
+  "sanity_ranges": {
+    "gross_margin_implied": [0.05, 0.95]
+  },
+  "suggested_question_order": [
+    "price_per_unit",
+    "units_per_month_initial",
+    "variable_cost_per_unit",
+    "founding_capital",
+    "opex_salaries_monthly",
+    "capex_initial"
+  ],
+  "defaults_hints": {
+    "growth_pattern": "LINEAR",
+    "effective_tax_rate": 0.20,
+    "customer_dynamics_applicable": false
+  },
+  "routing": {
+    "positive_signals": [],
+    "negative_signals": [],
+    "required_evidence": [],
+    "insufficient_evidence_examples": [],
+    "default_clarifying_question": ""
+  }
+}

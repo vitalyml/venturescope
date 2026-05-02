@@ -1,0 +1,71 @@
+{
+  "name": "subscription_recurring",
+  "display_name": "Subscription / Recurring Model",
+  "description": "Predictable revenue model based on periodic payments (monthly or annually). Focus on Monthly Recurring Revenue (MRR), Customer Lifetime Value (LTV), and Churn minimization. Covers SaaS, subscription services, memberships, and regular-fee businesses.",
+  "terminology": {
+    "price_per_unit": "recurring payment",
+    "unit_name": "subscriber",
+    "units_per_month_initial": "active subscribers",
+    "variable_cost_per_unit": "variable cost per subscriber",
+    "acquisition_cost_per_customer": "CAC",
+    "monthly_churn_rate": "monthly churn"
+  },
+  "critical_parameters": [
+    "customer_dynamics.monthly_churn_rate",
+    "revenue_streams[0].price_per_unit",
+    "customer_dynamics.acquisition_cost_per_customer",
+    "revenue_streams[0].units_per_month_initial",
+    "core.opex_salaries_monthly"
+  ],
+  "sanity_ranges": {
+    "gross_margin_implied": [0.65, 0.90],
+    "monthly_churn_rate": [0.01, 0.08],
+    "ltv_to_cac_ratio": [3.0, 10.0]
+  },
+  "suggested_question_order": [
+    "revenue_streams[0].price_per_unit",
+    "customer_dynamics.monthly_churn_rate",
+    "customer_dynamics.acquisition_cost_per_customer",
+    "revenue_streams[0].units_per_month_initial"
+  ],
+  "defaults_hints": {
+    "growth_pattern": "EXPONENTIAL",
+    "effective_tax_rate": 0.20,
+    "customer_dynamics_applicable": true
+  },
+  "routing": {
+    "positive_signals": [
+      "monthly subscription",
+      "annual subscription",
+      "recurring payment",
+      "regular fee",
+      "membership",
+      "SaaS subscription",
+      "per seat pricing",
+      "active subscribers",
+      "subscriber",
+      "monthly churn",
+      "retention",
+      "LTV"
+    ],
+    "negative_signals": [
+      "one-time custom project or contract",
+      "commission from marketplace transactions",
+      "one-off purchase per order",
+      "physical goods produced and sold by unit",
+      "payment only after delivery or milestones"
+    ],
+    "required_evidence": [
+      "customers pay periodically",
+      "payment is monthly, annual, or otherwise recurring",
+      "there is a subscriber, member, seat, or recurring customer unit"
+    ],
+    "insufficient_evidence_examples": [
+      "AI bot",
+      "SaaS-like tool without pricing details",
+      "platform for businesses without saying how customers pay",
+      "app or service with no monetization mechanism described"
+    ],
+    "default_clarifying_question": "Do customers pay a recurring monthly or annual fee for access?"
+  }
+}

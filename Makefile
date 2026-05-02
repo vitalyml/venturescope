@@ -1,15 +1,44 @@
-.PHONY: install lint run lock
+.DEFAULT_GOAL := help
 
-install:
+COMPOSE_FILE ?= infra/compose/docker-compose.dev.yml
+
+.PHONY: help install lint run lock db-up db-down db-reset migrate browsers test e2e
+
+help: ## Show this help screen
+	@grep -E '^[a-zA-Z_-]+:.*##' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*##"}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
+
+install: ## Install project dependencies
 	poetry install --with dev
 
-lint:
+lint: ## Run ruff check, format check, and mypy
 	poetry run ruff check .
 	poetry run ruff format --check .
 	poetry run mypy src
 
-run:
-	poetry run streamlit run src/venturescope/app.py
-
-lock:
+lock: ## Regenerate poetry.lock
 	poetry lock
+
+db-up: ## Start Postgres container (dev)
+	docker compose -f $(COMPOSE_FILE) up -d --wait
+
+db-down: ## Stop Postgres container (dev)
+	docker compose -f $(COMPOSE_FILE) down
+
+db-reset: ## Wipe Postgres volume (dev) — does not restart
+	docker compose -f $(COMPOSE_FILE) down -v
+
+migrate: ## Run Alembic migrations and set up LangGraph checkpointer schema
+	poetry run alembic upgrade head
+	poetry run python -m venturescope.conversation.checkpointer_setup
+
+browsers: ## Install Playwright chromium browser
+	poetry run playwright install --with-deps chromium
+
+test: ## Run test suite (quiet)
+	poetry run pytest -q
+
+e2e: ## Run Playwright E2E smoke suite against live Streamlit + Postgres
+	poetry run pytest tests/e2e -q
+
+run: db-up ## Start Streamlit app (starts Postgres first)
+	poetry run streamlit run src/venturescope/app.py

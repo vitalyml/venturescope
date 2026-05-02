@@ -1,0 +1,68 @@
+{
+  "name": "unit_production",
+  "display_name": "Unit Production Model",
+  "description": "The business produces physical goods in batches and sells them wholesale or by unit. Unit cost, production volume, inventory turnover, and equipment CAPEX are critical. Covers manufacturing, CPG, hardware startups, and scaled craft production.",
+  "terminology": {
+    "price_per_unit": "unit sale price",
+    "unit_name": "product unit",
+    "units_per_month_initial": "units produced per month",
+    "variable_cost_per_unit": "unit cost"
+  },
+  "critical_parameters": [
+    "revenue_streams[0].price_per_unit",
+    "revenue_streams[0].units_per_month_initial",
+    "revenue_streams[0].variable_cost_per_unit",
+    "core.capex_initial",
+    "core.opex_salaries_monthly"
+  ],
+  "sanity_ranges": {
+    "gross_margin_implied": [0.20, 0.60],
+    "capex_to_annual_revenue_ratio": [0.15, 1.0]
+  },
+  "suggested_question_order": [
+    "price_per_unit",
+    "variable_cost_per_unit",
+    "units_per_month_initial",
+    "capex_initial",
+    "opex_salaries_monthly"
+  ],
+  "defaults_hints": {
+    "growth_pattern": "LINEAR",
+    "effective_tax_rate": 0.20,
+    "customer_dynamics_applicable": false
+  },
+  "routing": {
+    "positive_signals": [
+      "physical goods produced in batches",
+      "manufacturing",
+      "CPG",
+      "hardware startup",
+      "scaled craft production",
+      "wholesale",
+      "unit sale price",
+      "product unit",
+      "units produced per month",
+      "unit cost",
+      "inventory turnover",
+      "equipment CAPEX"
+    ],
+    "negative_signals": [
+      "software subscription or recurring access",
+      "commission from transactions between two marketplace sides",
+      "custom project or consulting contract",
+      "retail resale without production",
+      "one-off service transaction without produced goods"
+    ],
+    "required_evidence": [
+      "the business produces physical goods",
+      "goods are sold wholesale or by unit",
+      "revenue depends on production volume and unit economics"
+    ],
+    "insufficient_evidence_examples": [
+      "product business without saying whether the company manufactures the goods",
+      "e-commerce idea without explaining whether goods are produced or resold",
+      "hardware idea without explaining production and unit sales"
+    ],
+    "default_clarifying_question": "Does the business produce physical goods and sell them wholesale or by unit?"
+  }
+}

@@ -1,3 +1,38 @@
-# Docker Compose placeholder.
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: venturescope_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-venture}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-venturescope}
+    volumes:
+      - venturescope_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-venture}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
 
-services: {}
+  app:
+    image: ${IMAGE:-registry.gitlab.com/datasanty_ateam/venturescope:latest}
+    container_name: venturescope_app
+    restart: unless-stopped
+    ports:
+      - "8501:8501"
+    environment:
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      VENTURESCOPE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-venture}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-venturescope}
+      VENTURESCOPE_OPENAI_MODEL: ${VENTURESCOPE_OPENAI_MODEL:-gpt-4o-mini}
+      VENTURESCOPE_OPENAI_TIMEOUT_S: ${VENTURESCOPE_OPENAI_TIMEOUT_S:-30.0}
+      VENTURESCOPE_FAKE_LLM: ${VENTURESCOPE_FAKE_LLM:-0}
+      VENTURESCOPE_FAKE_ROUTER_CLIENT: ${VENTURESCOPE_FAKE_ROUTER_CLIENT:-0}
+      VENTURESCOPE_LOG_LEVEL: ${VENTURESCOPE_LOG_LEVEL:-INFO}
+      VENTURESCOPE_LANGGRAPH_SCHEMA: ${VENTURESCOPE_LANGGRAPH_SCHEMA:-langgraph}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  venturescope_pgdata:

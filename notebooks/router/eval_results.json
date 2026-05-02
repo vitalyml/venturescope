@@ -1,0 +1,636 @@
+[
+  {
+    "idea": "B2B SaaS for marketing analytics, $99/seat/month",
+    "group": "clear",
+    "set": null,
+    "label": "subscription_recurring",
+    "profiles": [
+      "subscription_recurring"
+    ],
+    "confidence": 80,
+    "ask_count": 0,
+    "first_question": null,
+    "first_options": null,
+    "first_question_type": null,
+    "qa_pairs": [],
+    "error": null
+  },
+  {
+    "idea": "Cybersecurity monitoring platform with annual contracts",
+    "group": "clear",
+    "set": null,
+    "label": "subscription_recurring",
+    "profiles": [
+      "subscription_recurring"
+    ],
+    "confidence": 80,
+    "ask_count": 0,
+    "first_question": null,
+    "first_options": null,
+    "first_question_type": null,
+    "qa_pairs": [],
+    "error": null
+  },
+  {
+    "idea": "Coffee shop in Novi Sad selling drinks per order",
+    "group": "clear",
+    "set": null,
+    "label": "transactional_retail",
+    "profiles": [
+      "transactional_retail"
+    ],
+    "confidence": 80,
+    "ask_count": 0,
+    "first_question": null,
+    "first_options": null,
+    "first_question_type": null,
+    "qa_pairs": [],
+    "error": null
+  },
+  {
+    "idea": "Online store selling phone accessories directly to consumers",
+    "group": "clear",
+    "set": null,
+    "label": "transactional_retail",
+    "profiles": [
+      "transactional_retail"
+    ],
+    "confidence": 80,
+    "ask_count": 0,
+    "first_question": null,
+    "first_options": null,
+    "first_question_type": null,
+    "qa_pairs": [],
+    "error": null
+  },
+  {
+    "idea": "Boutique consultancy doing fixed-fee data migrations",
+    "group": "clear",
+    "set": null,
+    "label": "project_contract",
+    "profiles": [
+      "project_contract"
+    ],
+    "confidence": 80,
+    "ask_count": 0,
+    "first_question": null,
+    "first_options": null,
+    "first_question_type": null,
+    "qa_pairs": [],
+    "error": null
+  },
+  {
+    "idea": "Design studio building custom brand identities per engagement",
+    "group": "clear",
+    "set": null,
+    "label": "project_contract",
+    "profiles": [
+      "project_contract"
+    ],
+    "confidence": 80,
+    "ask_count": 0,
+    "first_question": null,
+    "first_options": null,
+    "first_question_type": null,
+    "qa_pairs": [],
+    "error": null
+  },
+  {
+    "idea": "Factory producing ceramic tiles sold wholesale",
+    "group": "clear",
+    "set": null,
+    "label": "unit_production",
+    "profiles": [
+      "unit_production"
+    ],
+    "confidence": 80,
+    "ask_count": 0,
+    "first_question": null,
+    "first_options": null,
+    "first_question_type": null,
+    "qa_pairs": [],
+    "error": null
+  },
+  {
+    "idea": "Brewery making canned beverages sold by case to distributors",
+    "group": "clear",
+    "set": null,
+    "label": "unit_production",
+    "profiles": [
+      "unit_production"
+    ],
+    "confidence": 86,
+    "ask_count": 0,
+    "first_question": null,
+    "first_options": null,
+    "first_question_type": null,
+    "qa_pairs": [],
+    "error": null
+  },
+  {
+    "idea": "Two-sided marketplace for tutoring with 20% commission",
+    "group": "clear",
+    "set": null,
+    "label": "marketplace_platform",
+    "profiles": [
+      "marketplace_platform"
+    ],
+    "confidence": 80,
+    "ask_count": 0,
+    "first_question": null,
+    "first_options": null,
+    "first_question_type": null,
+    "qa_pairs": [],
+    "error": null
+  },
+  {
+    "idea": "Booking platform connecting dog walkers and owners for a service fee",
+    "group": "clear",
+    "set": null,
+    "label": "marketplace_platform",
+    "profiles": [
+      "marketplace_platform"
+    ],
+    "confidence": 80,
+    "ask_count": 0,
+    "first_question": null,
+    "first_options": null,
+    "first_question_type": null,
+    "qa_pairs": [],
+    "error": null
+  },
+  {
+    "idea": "An app for people",
+    "group": "sparse",
+    "set": null,
+    "label": null,
+    "profiles": [
+      "subscription_recurring"
+    ],
+    "confidence": 80,
+    "ask_count": 2,
+    "first_question": "What kind of app is it mainly?",
+    "first_options": [
+      "Productivity or work tool",
+      "Health or wellness",
+      "Social or community"
+    ],
+    "first_question_type": "product_question",
+    "qa_pairs": [
+      {
+        "question": "What kind of app is it mainly?",
+        "options": [
+          "Productivity or work tool",
+          "Health or wellness",
+          "Social or community"
+        ],
+        "answer": "Productivity or work tool"
+      },
+      {
+        "question": "How will customers pay?",
+        "options": [
+          "Monthly or yearly fee",
+          "One-time purchase",
+          "Custom enterprise contracts"
+        ],
+        "answer": "Monthly or yearly fee"
+      }
+    ],
+    "error": null
+  },
+  {
+    "idea": "A platform for businesses",
+    "group": "sparse",
+    "set": null,
+    "label": null,
+    "profiles": [
+      "subscription_recurring"
+    ],
+    "confidence": 86,
+    "ask_count": 2,
+    "first_question": "What kind of platform is it?",
+    "first_options": [
+      "Match businesses with providers",
+      "Software tools for daily work",
+      "Custom services per client"
+    ],
+    "first_question_type": "product_question",
+    "qa_pairs": [
+      {
+        "question": "What kind of platform is it?",
+        "options": [
+          "Match businesses with providers",
+          "Software tools for daily work",
+          "Custom services per client"
+        ],
+        "answer": "Software tools for daily work"
+      },
+      {
+        "question": "How will businesses pay you?",
+        "options": [
+          "Monthly or annual plans",
+          "One-time license",
+          "Custom enterprise contracts"
+        ],
+        "answer": "Monthly or annual plans"
+      }
+    ],
+    "error": null
+  },
+  {
+    "idea": "A tool for users",
+    "group": "sparse",
+    "set": null,
+    "label": null,
+    "profiles": [
+      "subscription_recurring"
+    ],
+    "confidence": 85,
+    "ask_count": 2,
+    "first_question": "What kind of tool is it?",
+    "first_options": [
+      "Productivity or work",
+      "Health or wellness",
+      "Social or community"
+    ],
+    "first_question_type": "product_question",
+    "qa_pairs": [
+      {
+        "question": "What kind of tool is it?",
+        "options": [
+          "Productivity or work",
+          "Health or wellness",
+          "Social or community"
+        ],
+        "answer": "Productivity or work"
+      },
+      {
+        "question": "How will people pay for it?",
+        "options": [
+          "Ongoing monthly or yearly",
+          "One-time purchase",
+          "Custom contracts per company"
+        ],
+        "answer": "Ongoing monthly or yearly"
+      }
+    ],
+    "error": null
+  },
+  {
+    "idea": "A service for homeowners",
+    "group": "sparse",
+    "set": null,
+    "label": null,
+    "profiles": [
+      "subscription_recurring"
+    ],
+    "confidence": 80,
+    "ask_count": 1,
+    "first_question": "What kind of help for homeowners?",
+    "first_options": [
+      "Home repair or cleaning",
+      "Ongoing home maintenance plan",
+      "Hire local pros via an app"
+    ],
+    "first_question_type": "product_question",
+    "qa_pairs": [
+      {
+        "question": "What kind of help for homeowners?",
+        "options": [
+          "Home repair or cleaning",
+          "Ongoing home maintenance plan",
+          "Hire local pros via an app"
+        ],
+        "answer": "Ongoing home maintenance plan"
+      }
+    ],
+    "error": null
+  },
+  {
+    "idea": "A website for shoppers",
+    "group": "sparse",
+    "set": null,
+    "label": null,
+    "profiles": [
+      "subscription_recurring"
+    ],
+    "confidence": 80,
+    "ask_count": 2,
+    "first_question": "What kind of site is it for shoppers?",
+    "first_options": [
+      "Compare many sellers’ products",
+      "Sell your own store’s items",
+      "Tips, reviews, and deals content"
+    ],
+    "first_question_type": "product_question",
+    "qa_pairs": [
+      {
+        "question": "What kind of site is it for shoppers?",
+        "options": [
+          "Compare many sellers’ products",
+          "Sell your own store’s items",
+          "Tips, reviews, and deals content"
+        ],
+        "answer": "Tips, reviews, and deals content"
+      },
+      {
+        "question": "How will the content site make money?",
+        "options": [
+          "Affiliate links or ad commissions",
+          "Paid membership for premium content",
+          "One-time paid guides or ebooks"
+        ],
+        "answer": "Paid membership for premium content"
+      }
+    ],
+    "error": null
+  },
+  {
+    "idea": "We rent industrial robots to factories per usage hour",
+    "group": "negative",
+    "set": null,
+    "label": "unit_production",
+    "profiles": [
+      "subscription_recurring"
+    ],
+    "confidence": 80,
+    "ask_count": 0,
+    "first_question": null,
+    "first_options": null,
+    "first_question_type": null,
+    "qa_pairs": [],
+    "error": null
+  },
+  {
+    "idea": "Coworking space charging members monthly for desks",
+    "group": "negative",
+    "set": null,
+    "label": "subscription_recurring",
+    "profiles": [
+      "subscription_recurring"
+    ],
+    "confidence": 80,
+    "ask_count": 0,
+    "first_question": null,
+    "first_options": null,
+    "first_question_type": null,
+    "qa_pairs": [],
+    "error": null
+  },
+  {
+    "idea": "Custom furniture workshop selling unique handmade pieces per commission",
+    "group": "negative",
+    "set": null,
+    "label": "project_contract",
+    "profiles": [
+      "project_contract"
+    ],
+    "confidence": 80,
+    "ask_count": 0,
+    "first_question": null,
+    "first_options": null,
+    "first_question_type": null,
+    "qa_pairs": [],
+    "error": null
+  },
+  {
+    "idea": "Online platform where we own all inventory and sell directly",
+    "group": "negative",
+    "set": null,
+    "label": "transactional_retail",
+    "profiles": [
+      "transactional_retail"
+    ],
+    "confidence": 80,
+    "ask_count": 0,
+    "first_question": null,
+    "first_options": null,
+    "first_question_type": null,
+    "qa_pairs": [],
+    "error": null
+  },
+  {
+    "idea": "Bakery wholesaling pastries to cafes by the unit",
+    "group": "negative",
+    "set": null,
+    "label": "unit_production",
+    "profiles": [
+      "unit_production"
+    ],
+    "confidence": 80,
+    "ask_count": 0,
+    "first_question": null,
+    "first_options": null,
+    "first_question_type": null,
+    "qa_pairs": [],
+    "error": null
+  },
+  {
+    "idea": "Cloud kitchen renting commercial kitchen slots to chefs hourly",
+    "group": "negative",
+    "set": null,
+    "label": "marketplace_platform",
+    "profiles": [
+      "transactional_retail"
+    ],
+    "confidence": 80,
+    "ask_count": 0,
+    "first_question": null,
+    "first_options": null,
+    "first_question_type": null,
+    "qa_pairs": [],
+    "error": null
+  },
+  {
+    "idea": "Monthly coffee delivery subscription for office teams",
+    "group": "phrasing",
+    "set": "coffee_sub",
+    "label": "subscription_recurring",
+    "profiles": [
+      "subscription_recurring"
+    ],
+    "confidence": 80,
+    "ask_count": 0,
+    "first_question": null,
+    "first_options": null,
+    "first_question_type": null,
+    "qa_pairs": [],
+    "error": null
+  },
+  {
+    "idea": "Households pay a recurring fee for fresh coffee shipped every month",
+    "group": "phrasing",
+    "set": "coffee_sub",
+    "label": "subscription_recurring",
+    "profiles": [
+      "subscription_recurring"
+    ],
+    "confidence": 80,
+    "ask_count": 0,
+    "first_question": null,
+    "first_options": null,
+    "first_question_type": null,
+    "qa_pairs": [],
+    "error": null
+  },
+  {
+    "idea": "Coffee roaster sells members a prepaid monthly bean plan",
+    "group": "phrasing",
+    "set": "coffee_sub",
+    "label": "subscription_recurring",
+    "profiles": [
+      "subscription_recurring"
+    ],
+    "confidence": 80,
+    "ask_count": 0,
+    "first_question": null,
+    "first_options": null,
+    "first_question_type": null,
+    "qa_pairs": [],
+    "error": null
+  },
+  {
+    "idea": "Marketplace connecting homeowners with plumbers and taking a 15% commission",
+    "group": "phrasing",
+    "set": "plumber_market",
+    "label": "marketplace_platform",
+    "profiles": [
+      "marketplace_platform"
+    ],
+    "confidence": 80,
+    "ask_count": 0,
+    "first_question": null,
+    "first_options": null,
+    "first_question_type": null,
+    "qa_pairs": [],
+    "error": null
+  },
+  {
+    "idea": "App matches plumbing jobs to local contractors and keeps a service fee",
+    "group": "phrasing",
+    "set": "plumber_market",
+    "label": "marketplace_platform",
+    "profiles": [
+      "marketplace_platform"
+    ],
+    "confidence": 86,
+    "ask_count": 0,
+    "first_question": null,
+    "first_options": null,
+    "first_question_type": null,
+    "qa_pairs": [],
+    "error": null
+  },
+  {
+    "idea": "Homeowners post repair requests and plumbers pay us a cut of each booked job",
+    "group": "phrasing",
+    "set": "plumber_market",
+    "label": "marketplace_platform",
+    "profiles": [
+      "marketplace_platform"
+    ],
+    "confidence": 80,
+    "ask_count": 0,
+    "first_question": null,
+    "first_options": null,
+    "first_question_type": null,
+    "qa_pairs": [],
+    "error": null
+  },
+  {
+    "idea": "Bookkeeping firm completes fixed-fee cleanup engagements for small businesses",
+    "group": "phrasing",
+    "set": "bookkeep_project",
+    "label": "project_contract",
+    "profiles": [
+      "project_contract"
+    ],
+    "confidence": 80,
+    "ask_count": 0,
+    "first_question": null,
+    "first_options": null,
+    "first_question_type": null,
+    "qa_pairs": [],
+    "error": null
+  },
+  {
+    "idea": "Accountants deliver one-off bookkeeping migrations under scoped project contracts",
+    "group": "phrasing",
+    "set": "bookkeep_project",
+    "label": "project_contract",
+    "profiles": [
+      "project_contract"
+    ],
+    "confidence": 86,
+    "ask_count": 0,
+    "first_question": null,
+    "first_options": null,
+    "first_question_type": null,
+    "qa_pairs": [],
+    "error": null
+  },
+  {
+    "idea": "Finance ops team charges a set price for each bookkeeping setup project",
+    "group": "phrasing",
+    "set": "bookkeep_project",
+    "label": "project_contract",
+    "profiles": [
+      "project_contract"
+    ],
+    "confidence": 80,
+    "ask_count": 0,
+    "first_question": null,
+    "first_options": null,
+    "first_question_type": null,
+    "qa_pairs": [],
+    "error": null
+  },
+  {
+    "idea": "Bicycle manufacturer wholesales finished bikes to retailers",
+    "group": "phrasing",
+    "set": "bike_unit",
+    "label": "unit_production",
+    "profiles": [
+      "unit_production"
+    ],
+    "confidence": 86,
+    "ask_count": 0,
+    "first_question": null,
+    "first_options": null,
+    "first_question_type": null,
+    "qa_pairs": [],
+    "error": null
+  },
+  {
+    "idea": "Factory builds commuter bikes and sells each unit in bulk orders",
+    "group": "phrasing",
+    "set": "bike_unit",
+    "label": "unit_production",
+    "profiles": [
+      "unit_production"
+    ],
+    "confidence": 80,
+    "ask_count": 0,
+    "first_question": null,
+    "first_options": null,
+    "first_question_type": null,
+    "qa_pairs": [],
+    "error": null
+  },
+  {
+    "idea": "Workshop produces e-bikes for distributors at per-bike wholesale pricing",
+    "group": "phrasing",
+    "set": "bike_unit",
+    "label": "unit_production",
+    "profiles": [
+      "unit_production"
+    ],
+    "confidence": 80,
+    "ask_count": 0,
+    "first_question": null,
+    "first_options": null,
+    "first_question_type": null,
+    "qa_pairs": [],
+    "error": null
+  }
+]
