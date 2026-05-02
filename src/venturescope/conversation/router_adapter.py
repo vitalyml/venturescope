@@ -216,11 +216,41 @@ def _confirmation_question(profile_name: str) -> str:
 
 class _RouterSettings(Protocol):
     fake_router_client: bool
+    router_spec: str
 
 
 def build_router(settings: _RouterSettings) -> ConversationRouter:
-    client = _FakeRouterOpenAIClient() if settings.fake_router_client else None
-    return SchemaDialogRouter(client=client)
+    if settings.router_spec == "agentic":
+        client = _FakeRouterOpenAIClient() if settings.fake_router_client else None
+        return SchemaDialogRouter(client=client)
+    m = re.match(r"^fixed:(?P<profile>[a-z0-9_-]+)$", settings.router_spec)
+    if m is None:
+        raise RuntimeError(f"Unreachable: invalid router_spec {settings.router_spec!r}")
+    return FixedProfileRouter(m.group("profile"))
+
+
+class FixedProfileRouter:
+    """Router that emits a fixed profile immediately, skipping confirmation."""
+
+    def __init__(self, profile_name: str) -> None:
+        self._profile = load_profile(profile_name)  # validates existence
+        self._profile_name = profile_name
+
+    def advance(
+        self,
+        user_text: str,
+        session_payload: RouterAdapterSession | None,
+    ) -> RouterTurn:
+        del user_text, session_payload  # explicit: this router is stateless
+        return RouterTurn(
+            routing_result=RoutingResult(
+                profile_name=self._profile_name,
+                confidence=1.0,
+                rationale="fixed by configuration",
+                raw={"source": "fixed"},
+            ),
+            session_payload=None,
+        )
 
 
 class _FakeRouterOpenAIClient:

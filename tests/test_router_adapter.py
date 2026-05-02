@@ -8,7 +8,7 @@ from venturescope.conversation.router_adapter import (
 
 
 def test_fake_router_client_asks_confirmation_before_result() -> None:
-    router = build_router(SimpleNamespace(fake_router_client=True))
+    router = build_router(SimpleNamespace(fake_router_client=True, router_spec="agentic"))
 
     turn = router.advance("I run a subscription SaaS with monthly billing", None)
 
@@ -20,7 +20,7 @@ def test_fake_router_client_asks_confirmation_before_result() -> None:
 
 
 def test_fake_router_client_asks_confirmation_with_question_text() -> None:
-    router = build_router(SimpleNamespace(fake_router_client=True))
+    router = build_router(SimpleNamespace(fake_router_client=True, router_spec="agentic"))
 
     turn = router.advance("I run a subscription SaaS with monthly billing", None)
 
@@ -33,7 +33,7 @@ def test_fake_router_client_asks_confirmation_with_question_text() -> None:
 
 
 def test_fake_router_client_confirms_profile_on_yes() -> None:
-    router = build_router(SimpleNamespace(fake_router_client=True))
+    router = build_router(SimpleNamespace(fake_router_client=True, router_spec="agentic"))
 
     turn = router.advance("I run a subscription SaaS with monthly billing", None)
     confirmed = router.advance("Yes, use this profile", turn.session_payload)
@@ -46,7 +46,7 @@ def test_fake_router_client_confirms_profile_on_yes() -> None:
 
 
 def test_fake_router_client_restarts_on_no() -> None:
-    router = build_router(SimpleNamespace(fake_router_client=True))
+    router = build_router(SimpleNamespace(fake_router_client=True, router_spec="agentic"))
 
     turn = router.advance("I run a subscription SaaS with monthly billing", None)
     rejected = router.advance("No, choose another profile", turn.session_payload)
@@ -58,7 +58,7 @@ def test_fake_router_client_restarts_on_no() -> None:
 
 
 def test_fake_router_client_reasks_on_ambiguous_answer() -> None:
-    router = build_router(SimpleNamespace(fake_router_client=True))
+    router = build_router(SimpleNamespace(fake_router_client=True, router_spec="agentic"))
 
     turn = router.advance("I run a subscription SaaS with monthly billing", None)
     reask = router.advance("hmm, not sure", turn.session_payload)

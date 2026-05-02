@@ -78,8 +78,9 @@ def pg_ready() -> Iterator[None]:
 @pytest.fixture(scope="session")
 def streamlit_server(pg_ready: None) -> Iterator[str]:  # noqa: ARG001
     env = _e2e_env()
-    env["VENTURESCOPE_FAKE_LLM"] = "1"
-    env["VENTURESCOPE_FAKE_ROUTER_CLIENT"] = "1"
+    env.setdefault("VENTURESCOPE_ROUTER", "fixed:generic")
+    env.setdefault("VENTURESCOPE_FAKE_LLM", "1")
+    env.setdefault("VENTURESCOPE_FAKE_ROUTER_CLIENT", "1")
 
     poetry_bin = shutil.which("poetry") or "poetry"
     proc = subprocess.Popen(  # noqa: S603

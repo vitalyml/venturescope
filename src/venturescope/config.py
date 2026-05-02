@@ -3,13 +3,34 @@
 from __future__ import annotations
 
 import os
+import re
 from functools import lru_cache
 from pathlib import Path
 
 from dotenv import load_dotenv
 from pydantic import BaseModel
 
+from venturescope.schema.profiles import load_profile
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+_ROUTER_FIXED_RE = re.compile(r"^fixed:(?P<profile>[a-z0-9_-]+)$")
+
+
+def _validate_router_spec(spec: str) -> str:
+    if spec == "agentic":
+        return spec
+    m = _ROUTER_FIXED_RE.match(spec)
+    if not m:
+        raise ValueError(
+            f"Invalid VENTURESCOPE_ROUTER value: {spec!r}. Expected 'agentic' or 'fixed:<profile>'."
+        )
+    profile_name = m.group("profile")
+    try:
+        load_profile(profile_name)
+    except FileNotFoundError as exc:
+        raise ValueError(f"Unknown router profile: {profile_name!r}") from exc
+    return spec
 
 
 class Settings(BaseModel):
@@ -21,6 +42,7 @@ class Settings(BaseModel):
     app_log_level: str = "INFO"
     langgraph_schema: str = "langgraph"
     openai_api_key: str | None = None
+    router_spec: str = "agentic"
 
     def require_openai_api_key(self) -> str:
         if self.fake_llm:
@@ -42,6 +64,7 @@ def _as_bool(value: str | None, default: bool = False) -> bool:
 @lru_cache
 def get_settings() -> Settings:
     _ = load_dotenv(PROJECT_ROOT / ".env")
+    router_spec = _validate_router_spec(os.getenv("VENTURESCOPE_ROUTER", "agentic"))
     return Settings(
         database_url=os.getenv(
             "VENTURESCOPE_DATABASE_URL",
@@ -54,4 +77,5 @@ def get_settings() -> Settings:
         app_log_level=os.getenv("VENTURESCOPE_LOG_LEVEL", "INFO"),
         langgraph_schema=os.getenv("VENTURESCOPE_LANGGRAPH_SCHEMA", "langgraph"),
         openai_api_key=os.getenv("OPENAI_API_KEY"),
+        router_spec=router_spec,
     )
