@@ -19,7 +19,7 @@ COPY src/ ./src/
 COPY alembic/ ./alembic/
 COPY alembic.ini ./
 
-RUN poetry install --without dev --no-cache
+RUN poetry install --without dev --no-root --no-cache
 
 RUN adduser --disabled-password --gecos '' --uid 1000 appuser \
     && chown -R appuser:appuser /app
