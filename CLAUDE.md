@@ -53,6 +53,36 @@ User browser
 
 ---
 
+## Navigation
+
+| Task | Location |
+|---|---|
+| Change chat / turn flow | `conversation/graph.py` |
+| Change turn persistence or idempotency | `conversation/manager.py`, `db/repositories.py` |
+| Change DB schema | `db/models.py`, `alembic/` |
+| Change extraction logic or prompts | `extraction/` |
+| Change schema fields or profiles | `schema/`, `schema/profiles/` |
+| Change routing / classifier | `router/` |
+| Change LLM behaviour | `llm/` |
+| Add config variable | `config.py`, `.env.example` |
+| Browser smoke tests | `tests/e2e/` |
+| Architecture decision records | `docs/adr/` |
+
+**Key symbols:**
+
+| Symbol | File | Role |
+|---|---|---|
+| `ConversationManager` | `conversation/manager.py` | Only class the UI imports; owns transaction choreography |
+| `build_graph` / `run_turn` | `conversation/graph.py` | LangGraph state machine and invocation wrapper |
+| `ConversationState` | `conversation/state.py` | Checkpointer-owned runtime state |
+| `Conversation`, `Message`, `SchemaSnapshot` | `db/models.py` | SQL ORM for product-facing records |
+| `BusinessSchema` | `schema/business.py` | Top-level financial schema with `completeness()` |
+| `BusinessSchemaExtractor` | `extraction/extractor.py` | Structured LLM extraction + deep-merge + validation |
+| `SchemaDialogRouter` | `conversation/router_adapter.py` | Wraps `router/` into `ConversationRouter` protocol |
+| `Settings` / `get_settings` | `config.py` | Single configuration source |
+
+---
+
 ## Modules
 
 ### `app.py` — Streamlit UI
@@ -184,6 +214,12 @@ SQLAlchemy 2.0, `public` schema only. Alembic manages this schema exclusively.
 - `schema_snapshots(id, conversation_id, message_id, created_at, business_schema JSONB)`
 
 `detected_profile` is the only graph-derived field written to SQL — it's needed for the conversation list display. All other runtime state lives in the checkpointer.
+
+---
+
+### `src/examples/` — runnable LLM client examples
+
+Standalone scripts demonstrating each LLM client variant (`anthropic.py`, `openai.py`, `langchain.py`, `fake.py`). Not part of the production app. Run with `poetry run python src/examples/llm/<file>.py`.
 
 ---
 
