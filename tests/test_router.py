@@ -1,6 +1,7 @@
 import json
 from types import SimpleNamespace
 
+from venturescope.conversation.intake import OFF_TOPIC_REDIRECT_REPLY
 from venturescope.conversation.router_adapter import SchemaDialogRouter, _turn_from_result
 from venturescope.llm import FakeLLMClient
 from venturescope.llm.tools import ToolCall, ToolTurnResult
@@ -215,6 +216,24 @@ def test_router_turn_from_resolved_result_preserves_selected_profile() -> None:
     assert turn.routing_result.confidence == 0.82
     assert turn.routing_result.rationale == result.reasoning
     assert turn.resolution == RouterResolution.RESOLVED
+
+
+def test_router_turn_from_empty_resolved_result_soft_redirects() -> None:
+    result = RouterResult(
+        selected_profiles=[],
+        all_profile_probabilities={},
+        reasoning="Router stopped before any concrete classification was available.",
+        resolution=RouterResolution.RESOLVED,
+        missing_fields=[],
+        error="Router stopped before any concrete classification was available.",
+    )
+
+    turn = _turn_from_result(result)
+
+    assert turn.routing_result is None
+    assert turn.question_text == OFF_TOPIC_REDIRECT_REPLY
+    assert turn.question_options == ()
+    assert turn.session_payload is None
 
 
 def test_schema_dialog_router_returns_unresolved_turn_without_generic_fallback() -> None:

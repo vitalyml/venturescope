@@ -8,8 +8,10 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, Protocol, TypeVar
 
+from loguru import logger
 from pydantic import BaseModel
 
+from venturescope.conversation.intake import OFF_TOPIC_REDIRECT_REPLY
 from venturescope.llm.tools import ToolCall, ToolParam, ToolTurnResult
 from venturescope.router import continue_router_dialog, start_router_dialog
 from venturescope.router.models import (
@@ -149,7 +151,12 @@ def _turn_from_result(result: RouterResult) -> RouterTurn:
         )
 
     if not result.selected_profiles:
-        raise RuntimeError(result.error or "Router returned no selected profile.")
+        logger.warning("router.resolved_empty_profiles resolution={}", result.resolution.value)
+        return RouterTurn(
+            question_text=OFF_TOPIC_REDIRECT_REPLY,
+            question_options=(),
+            session_payload=None,
+        )
 
     selected = result.selected_profiles[0]
     return RouterTurn(
