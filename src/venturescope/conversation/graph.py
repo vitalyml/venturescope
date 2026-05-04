@@ -19,6 +19,7 @@ from venturescope.llm.client import LLMClient
 from venturescope.llm.fake_client import FakeLLMClient
 from venturescope.schema.profiles import load_profile
 
+from .intake import is_off_topic_message, off_topic_redirect_reply, pending_open_router_question
 from .router_adapter import ConversationRouter
 from .state import (
     ConversationState,
@@ -38,7 +39,7 @@ class ExtractorProtocol(Protocol):
         ...
 
 
-CompiledConversationGraph = CompiledStateGraph[
+type CompiledConversationGraph = CompiledStateGraph[
     ConversationState,
     None,
     ConversationState,
@@ -80,6 +81,19 @@ def build_graph(
             return updates
 
         if not state.last_user_message:
+            return updates
+
+        pending_question = pending_open_router_question(state.router_session)
+        should_guard_intake = state.router_session is None or pending_question is not None
+        if should_guard_intake and is_off_topic_message(
+            state.last_user_message, llm, question_text=pending_question
+        ):
+            updates.update(
+                {
+                    "assistant_reply": off_topic_redirect_reply(pending_question),
+                    "status": "active",
+                }
+            )
             return updates
 
         turn = router.advance(state.last_user_message, state.router_session)
@@ -142,6 +156,22 @@ def build_graph(
         if previous_field is None:
             return updates
 
+        profile = load_profile(state.detected_profile)
+        question_text = _question_text_for_index(
+            prompt_builder=prompt_builder,
+            profile=profile,
+            profile_questions=state.profile_questions,
+            question_index=state.current_question_index - 1,
+        )
+        if is_off_topic_message(state.last_user_message, llm, question_text=question_text):
+            updates.update(
+                {
+                    "assistant_reply": off_topic_redirect_reply(question_text),
+                    "retry_current_question": True,
+                }
+            )
+            return updates
+
         focus_path = question_to_schema_path(previous_field)
         if focus_path is None:
             return updates
@@ -181,6 +211,9 @@ def build_graph(
 
     def compose_reply(state: ConversationState) -> dict[str, Any]:
         if state.detected_profile is None:
+            return {"assistant_reply": state.assistant_reply}
+
+        if state.assistant_reply is not None and state.retry_current_question:
             return {"assistant_reply": state.assistant_reply}
 
         profile = load_profile(state.detected_profile)

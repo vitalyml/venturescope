@@ -16,6 +16,7 @@ from venturescope.conversation.graph import (
     is_profile_complete,
     run_turn,
 )
+from venturescope.conversation.intake import OFF_TOPIC_REDIRECT_REPLY
 from venturescope.conversation.router_adapter import RouterTurn, RoutingResult
 from venturescope.conversation.state import FIELD_TO_PATH
 from venturescope.extraction import (
@@ -24,6 +25,7 @@ from venturescope.extraction import (
     ExtractionRequest,
     ExtractionResult,
 )
+from venturescope.extraction.prompts import PromptBuilder
 from venturescope.llm.client import LLMClient
 from venturescope.llm.fake_client import FakeLLMClient
 from venturescope.schema.business import BusinessSchema
@@ -73,6 +75,19 @@ class SpyCompleteLLM:
     ) -> Any:
         raise AssertionError("structured() should not be called in this test")
 
+    def chat_completion(self, **kwargs: Any) -> Any:
+        raise AssertionError("chat_completion() should not be called in this test")
+
+    def complete_with_tools(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[Any],
+        *,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ) -> Any:
+        raise AssertionError("complete_with_tools() should not be called in this test")
+
 
 class FixedConversationRouter:
     """Returns a routing result immediately, bypassing confirmation dialog."""
@@ -107,6 +122,48 @@ class QuestionThenCompleteRouter:
                 question_text="Which revenue model is the primary one?",
                 question_options=("Subscription", "One-time purchases"),
                 session_payload={"pending": True, "idea": user_text},
+            )
+        return RouterTurn(
+            routing_result=RoutingResult(
+                profile_name="subscription_recurring",
+                confidence=0.8,
+                rationale="The clarification points to subscription revenue.",
+                raw={"dialogue": [session_payload, {"answer": user_text}]},
+            )
+        )
+
+
+class RaisingConversationRouter:
+    def advance(
+        self,
+        user_text: str,
+        session_payload: dict[str, Any] | None,
+    ) -> RouterTurn:
+        _ = user_text, session_payload
+        raise AssertionError("router should not be called for off-topic intake")
+
+
+class OpenQuestionRouter:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, Any] | None]] = []
+
+    def advance(
+        self,
+        user_text: str,
+        session_payload: dict[str, Any] | None,
+    ) -> RouterTurn:
+        self.calls.append((user_text, session_payload))
+        if session_payload is None:
+            return RouterTurn(
+                question_text="What does the product do for customers?",
+                question_options=(),
+                session_payload={
+                    "pending_question": {
+                        "text": "What does the product do for customers?",
+                        "options": [],
+                        "allow_free_text": True,
+                    }
+                },
             )
         return RouterTurn(
             routing_result=RoutingResult(
@@ -175,6 +232,39 @@ def test_first_turn_classifies_and_asks() -> None:
     _assert_english(state_out["assistant_reply"])
 
 
+def test_first_turn_off_topic_redirects_without_router_failure() -> None:
+    saver = InMemorySaver()
+    graph = build_graph(
+        FakeLLMClient(structured_responses=[{"is_off_topic": True}]),
+        RaisingConversationRouter(),
+        SpyExtractor(result_schema=_empty_schema()),
+        saver,
+    )
+    conversation_id = uuid4()
+
+    state_out = run_turn(
+        graph,
+        {
+            "conversation_id": conversation_id,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": "Could you help me find an interesting YouTube video?",
+                    "seq": 0,
+                }
+            ],
+            "last_user_message": "Could you help me find an interesting YouTube video?",
+        },
+        thread_id=str(conversation_id),
+    )
+
+    assert state_out.get("detected_profile") is None
+    assert state_out["assistant_reply"] == OFF_TOPIC_REDIRECT_REPLY
+    assert state_out["status"] == "active"
+    assert state_out.get("router_session") is None
+    assert state_out["suggested_answers"] == []
+
+
 def test_router_question_is_shown_before_financial_interview() -> None:
     saver = InMemorySaver()
     graph = build_graph(
@@ -200,6 +290,55 @@ def test_router_question_is_shown_before_financial_interview() -> None:
     assert state_out["suggested_answers"] == ["Subscription", "One-time purchases"]
     assert state_out["router_session"] == {"pending": True, "idea": "I sell software"}
     assert state_out["current_question_index"] == 0
+
+
+def test_off_topic_reply_to_open_router_question_reasks_without_advancing_router() -> None:
+    saver = InMemorySaver()
+    router = OpenQuestionRouter()
+    graph = build_graph(
+        FakeLLMClient(
+            structured_responses=[
+                {"is_off_topic": False},
+                {"is_off_topic": True},
+            ]
+        ),
+        router,
+        SpyExtractor(result_schema=_empty_schema()),
+        saver,
+    )
+    conversation_id = uuid4()
+    thread_id = str(conversation_id)
+
+    first = run_turn(
+        graph,
+        {
+            "conversation_id": conversation_id,
+            "messages": [{"role": "user", "content": "An app for people", "seq": 0}],
+            "last_user_message": "An app for people",
+        },
+        thread_id=thread_id,
+    )
+
+    assert first["assistant_reply"] == "What does the product do for customers?"
+    assert first["suggested_answers"] == []
+    assert len(router.calls) == 1
+
+    second = run_turn(
+        graph,
+        {
+            "conversation_id": conversation_id,
+            "last_user_message": "Can you recommend a YouTube video?",
+        },
+        thread_id=thread_id,
+    )
+
+    assert second.get("detected_profile") is None
+    assert (
+        second["assistant_reply"] == "I can help classify and model a startup business idea. "
+        "What does the product do for customers?"
+    )
+    assert second["router_session"] == first["router_session"]
+    assert len(router.calls) == 1
 
 
 def test_router_multi_turn_dialog_then_profile_detected() -> None:
@@ -245,16 +384,59 @@ def test_router_multi_turn_dialog_then_profile_detected() -> None:
     assert state_out["current_question_index"] == 1
 
 
+def test_off_topic_reply_to_profile_question_reasks_without_extraction() -> None:
+    spy_extractor = SpyExtractor(error=AssertionError("extractor should not be called"))
+    graph, _ = _graph(
+        router_profile="subscription_recurring",
+        llm=FakeLLMClient(structured_responses=[{"is_off_topic": True}]),
+        extractor=spy_extractor,
+    )
+    conversation_id = uuid4()
+    thread_id = str(conversation_id)
+
+    graph.update_state(
+        _config(thread_id),
+        {
+            "conversation_id": conversation_id,
+            "detected_profile": "subscription_recurring",
+            "profile_questions": load_profile("subscription_recurring")["suggested_question_order"],
+            "current_question_index": 1,
+            "prior_schema": _empty_schema(),
+            "status": "active",
+        },
+    )
+
+    state_out = run_turn(
+        graph,
+        {
+            "conversation_id": conversation_id,
+            "last_user_message": "Can you recommend a YouTube video?",
+        },
+        thread_id=thread_id,
+    )
+
+    profile = load_profile("subscription_recurring")
+    expected_question = PromptBuilder().build_question_text(profile, "price_per_unit")
+
+    assert state_out["assistant_reply"].startswith(
+        "I can help classify and model a startup business idea. "
+    )
+    assert expected_question in state_out["assistant_reply"]
+    assert state_out["current_question_index"] == 1
+    assert spy_extractor.calls == []
+
+
 def test_mid_flow_resume_deep_merges_and_advances() -> None:
     fake_llm = FakeLLMClient(
         structured_responses=[
+            {"is_off_topic": False},
             {
                 "partial_schema": {
                     "core": {"founding_capital": {"value": 250000, "source": "USER"}},
                 },
                 "extraction_notes": "ok",
                 "confidence": 0.9,
-            }
+            },
         ]
     )
     graph, _ = _graph(
