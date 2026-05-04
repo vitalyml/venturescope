@@ -207,6 +207,22 @@ def _read_conv_from_query() -> UUID | None:
     return candidate
 
 
+def _set_active_conversation(conversation_id: UUID) -> None:
+    st.session_state["conversation_id"] = conversation_id
+    st.session_state.pop("turn_in_flight", None)
+    st.session_state.pop("pending_prompt", None)
+    st.session_state.pop(_CHAT_INPUT_FOCUS_FLAG, None)
+    st.query_params["conv"] = str(conversation_id)
+
+
+def _clear_active_conversation() -> None:
+    st.session_state.pop("conversation_id", None)
+    st.session_state.pop("turn_in_flight", None)
+    st.session_state.pop("pending_prompt", None)
+    st.session_state.pop(_CHAT_INPUT_FOCUS_FLAG, None)
+    st.query_params.clear()
+
+
 def main() -> None:
     st.set_page_config(page_title="VentureScope")
     _inject_styles()
@@ -221,11 +237,11 @@ def main() -> None:
     # Sidebar
     with st.sidebar:
         if st.button("+ New chat", key="new_chat_btn"):
-            st.session_state.pop("conversation_id", None)
-            st.session_state.pop("turn_in_flight", None)
-            st.session_state.pop("pending_prompt", None)
-            st.session_state.pop(_CHAT_INPUT_FOCUS_FLAG, None)
-            st.query_params.clear()
+            try:
+                _set_active_conversation(manager.start_conversation())
+            except Exception:
+                st.error("Failed to start conversation")
+                st.stop()
             st.rerun()
 
         st.subheader("Prior Conversations")
@@ -236,13 +252,17 @@ def main() -> None:
                 title = c.title if c.title else "Untitled"
                 date_str = date_map.get(str(c.id), "Unknown")
                 label = f"{title} ({date_str})"
-                if st.button(label, key=f"conv_btn_{c.id}"):
-                    st.session_state["conversation_id"] = c.id
-                    st.session_state.pop("turn_in_flight", None)
-                    st.session_state.pop("pending_prompt", None)
-                    st.session_state.pop(_CHAT_INPUT_FOCUS_FLAG, None)
-                    st.query_params["conv"] = str(c.id)
-                    st.rerun()
+                conv_col, delete_col = st.columns([0.76, 0.24], gap="small")
+                with conv_col:
+                    if st.button(label, key=f"conv_btn_{c.id}", use_container_width=True):
+                        _set_active_conversation(c.id)
+                        st.rerun()
+                with delete_col:
+                    if st.button("Delete", key=f"delete_conv_btn_{c.id}", use_container_width=True):
+                        manager.delete_conversation(c.id)
+                        if st.session_state.get("conversation_id") == c.id:
+                            _clear_active_conversation()
+                        st.rerun()
         except Exception:
             st.error("Failed to load history")
 
@@ -250,16 +270,19 @@ def main() -> None:
     st.title("VentureScope")
 
     # Reload-safe conversation resolution: prefer URL param (survives full reload)
-    # over session_state, then fall back to creating a new conversation.
+    # over session_state, then load the latest conversation before creating one.
     if "conversation_id" not in st.session_state:
         from_url = _read_conv_from_query()
         if from_url is not None:
             st.session_state["conversation_id"] = from_url
         else:
             try:
-                new_id = manager.start_conversation()
-                st.session_state["conversation_id"] = new_id
-                st.query_params["conv"] = str(new_id)
+                latest_id = manager.latest_conversation_id()
+                conversation_id = (
+                    latest_id if latest_id is not None else manager.start_conversation()
+                )
+                st.session_state["conversation_id"] = conversation_id
+                st.query_params["conv"] = str(conversation_id)
             except Exception:
                 st.error("Failed to start conversation")
                 st.stop()

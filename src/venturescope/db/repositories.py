@@ -42,6 +42,20 @@ class ConversationRepo:
         return list(session.scalars(stmt).all())
 
     @staticmethod
+    def latest(session: Session) -> Conversation | None:
+        stmt = select(Conversation).order_by(Conversation.updated_at.desc()).limit(1)
+        return session.scalars(stmt).first()
+
+    @staticmethod
+    def delete(session: Session, conversation_id: uuid.UUID) -> bool:
+        conversation = session.get(Conversation, conversation_id)
+        if conversation is None:
+            return False
+        session.delete(conversation)
+        session.flush()
+        return True
+
+    @staticmethod
     def set_detected_profile(
         session: Session,
         conversation_id: uuid.UUID,
