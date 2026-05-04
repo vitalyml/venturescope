@@ -7,6 +7,7 @@ from collections.abc import Callable
 from typing import Any
 
 from loguru import logger
+from pydantic import BaseModel
 
 from venturescope.config import get_settings
 from venturescope.llm.client import LLMClient
@@ -52,6 +53,81 @@ OPENAI_API_KEY_ERROR = (
     "OpenAI API key is not configured. Set OPENAI_API_KEY in the environment "
     "or in the project .env file, or pass an LLM/OpenAI-compatible client."
 )
+
+
+class _RelevanceCheck(BaseModel):
+    is_relevant: bool
+
+
+def _check_answer_on_topic(
+    question: RouterQuestion,
+    answer_text: str,
+    client: LLMClient,
+) -> bool:
+    """Return False if the user's reply is off-topic and not an answer to the question."""
+    if not answer_text.strip():
+        return False
+    try:
+        result = client.structured(
+            "You decide whether a user's reply answers a specific classification question.\n"
+            "Return is_relevant=true only if the reply provides information that directly "
+            "addresses what was asked (revenue mechanics, product description, or customer "
+            "segment).\n"
+            "Return is_relevant=false if the reply is a question about business advice, "
+            "costs, regulations, or anything unrelated to the asked question.",
+            f"Question: {question.text}\nUser reply: {answer_text}",
+            _RelevanceCheck,
+            temperature=0.0,
+        )
+        return result.is_relevant
+    except Exception:
+        return True  # Fail open
+
+
+def _check_question_is_classification(question_text: str, client: LLMClient) -> bool:
+    """Return False if the agent's question is not a classification question."""
+    try:
+        result = client.structured(
+            "You decide whether a question is a revenue model classification question.\n"
+            "Return is_relevant=true if the question asks about: how customers pay, "
+            "what the product does, or who the customers are — anything that helps "
+            "distinguish between revenue profiles.\n"
+            "Return is_relevant=false if the question asks what the user wants to know, "
+            "what aspect they are interested in, or is a general business support question.",
+            f"Question: {question_text}",
+            _RelevanceCheck,
+            temperature=0.0,
+        )
+        return result.is_relevant
+    except Exception:
+        return True  # Fail open
+
+
+def _inject_off_topic_redirect(session: RouterSession, question: RouterQuestion) -> None:
+    session.question_count = max(0, session.question_count - 1)
+    session.needs_classification = False
+    session.messages.append(
+        {
+            "role": "system",
+            "content": (
+                f"The user did not answer the classification question: '{question.text}'. "
+                "Re-ask this question. Do not call classify yet."
+            ),
+        }
+    )
+
+
+def _inject_context_anchor(session: RouterSession) -> None:
+    remaining = session.max_questions - session.question_count
+    session.messages.append(
+        {
+            "role": "system",
+            "content": (
+                f"Goal: classify revenue model. Questions remaining: {remaining}. "
+                "Ask only classification questions (revenue mechanics, product, customers)."
+            ),
+        }
+    )
 
 
 def start_router_dialog(
@@ -100,6 +176,9 @@ def continue_router_dialog(
 ) -> RouterStep:
     session = _mutable_session_copy(session)
 
+    pending_q: RouterQuestion | None = None
+    raw_answer_text: str = ""
+
     if session.pending_question is not None:
         if user_answer is None:
             return RouterStep(
@@ -107,6 +186,12 @@ def continue_router_dialog(
                 session=session,
                 question=session.pending_question,
             )
+        pending_q = session.pending_question
+        raw_answer_text = (
+            user_answer
+            if isinstance(user_answer, str)
+            else (getattr(user_answer, "text", "") or "")
+        )
         answer_step = _record_user_answer(session, user_answer)
         if answer_step is not None:
             return answer_step
@@ -115,6 +200,14 @@ def continue_router_dialog(
         llm_client = _llm_client(client)
     except RuntimeError as exc:
         return _error_step(session, str(exc))
+
+    # Layer 3: pre-filter off-topic answers
+    if pending_q is not None and not _check_answer_on_topic(pending_q, raw_answer_text, llm_client):
+        logger.info("router answer off-topic, injecting redirect for question: {}", pending_q.text)
+        _inject_off_topic_redirect(session, pending_q)
+
+    # Layer 4: context anchor before every agent call sequence
+    _inject_context_anchor(session)
 
     while session.iteration_count < session.max_iterations:
         session.iteration_count += 1
@@ -242,7 +335,7 @@ def _handle_tool_call(
         return _handle_ask_user(session, client, tool_call.id, args)
 
     if name == "ask_open":
-        return _handle_ask_open(session, tool_call.id, args)
+        return _handle_ask_open(session, client, tool_call.id, args)
 
     if name == "submit_unresolved_answer":
         return _handle_submit_unresolved(session, args)
@@ -325,10 +418,30 @@ def _handle_ask_user(
         )
         return None
 
+    question_text = args["question"]
+    if not _check_question_is_classification(question_text, client):
+        logger.warning("router rejected non-classification ask_user question: {!r}", question_text)
+        _append_tool_result(
+            session,
+            tool_call_id,
+            "Rejected: this question does not help distinguish between revenue profiles. "
+            "Ask about revenue mechanics, product category, or customer segment.",
+        )
+        session.messages.append(
+            {
+                "role": "system",
+                "content": (
+                    "Your question was rejected because it does not serve classification. "
+                    "Every question must help distinguish between at least two revenue profiles."
+                ),
+            }
+        )
+        return None
+
     question_kind = QuestionKind(args.get("question_kind") or QuestionKind.PRODUCT_CONTEXT.value)
     option_labels = args.get("options") or _default_options_for_question_kind(question_kind)
     question = RouterQuestion(
-        text=args["question"],
+        text=question_text,
         options=[
             AnswerOption(id=f"opt_{index + 1}", label=label)
             for index, label in enumerate(option_labels)
@@ -356,6 +469,7 @@ def _handle_ask_user(
 
 def _handle_ask_open(
     session: RouterSession,
+    client: LLMClient,
     tool_call_id: str,
     args: dict[str, Any],
 ) -> RouterStep | None:
@@ -372,9 +486,29 @@ def _handle_ask_open(
         )
         return None
 
+    question_text = args["question"]
+    if not _check_question_is_classification(question_text, client):
+        logger.warning("router rejected non-classification ask_open question: {!r}", question_text)
+        _append_tool_result(
+            session,
+            tool_call_id,
+            "Rejected: this question does not help distinguish between revenue profiles. "
+            "Ask about revenue mechanics, product category, or customer segment.",
+        )
+        session.messages.append(
+            {
+                "role": "system",
+                "content": (
+                    "Your question was rejected because it does not serve classification. "
+                    "Every question must help distinguish between at least two revenue profiles."
+                ),
+            }
+        )
+        return None
+
     question_kind = QuestionKind(args.get("question_kind") or QuestionKind.PRODUCT_CONTEXT.value)
     question = RouterQuestion(
-        text=args["question"],
+        text=question_text,
         options=[],
         allow_free_text=True,
         reason=args.get("reason"),

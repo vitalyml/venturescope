@@ -6,17 +6,27 @@ Minimal project template.
 
 ```text
 src/venturescope/
-  app.py
-  config.py
-  schema.py
-  adapters/
+  app.py               # Streamlit UI entry point
+  config.py            # Settings from env / .env
+  conversation/        # LangGraph graph, manager, checkpointer
+  db/                  # SQLAlchemy models, repos, engine
+  extraction/          # Structured LLM extraction + deep-merge
+  llm/                 # LLM client abstraction (OpenAI + fake)
+  router/              # Profile classifier, dialog controller
+  schema/              # BusinessSchema Pydantic models + profile JSON
 
+src/examples/
+  llm/                 # Runnable LLM client usage examples
+
+tests/
+  e2e/                 # Playwright smoke tests (live Streamlit + Postgres)
+
+alembic/               # public-schema migrations
+docs/
+  adr/                 # Architecture decision records
 infra/
-  nginx/
-  compose/
-  deploy/
-
-notebooks/
+  compose/             # Docker Compose files (dev + prod)
+  deploy/              # Production deploy script
 ```
 
 ## Local Run
