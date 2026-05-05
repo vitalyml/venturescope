@@ -2,30 +2,31 @@
 
 ## OVERVIEW
 
-`schema/` defines the canonical financial data contract consumed by extraction, profile question flow, snapshots, and tests.
+`schema/` defines the canonical financial data contract consumed by planner extraction, router profiles, snapshots, prompts, and tests.
 
 ## STRUCTURE
 
 ```text
 schema/
-├── base.py                 # generic Parameter and status types
+├── base.py                 # generic Parameter and status/source types
 ├── core.py                 # shared business context, team, capital, opex
 ├── revenue.py              # revenue stream model
 ├── customer_dynamics.py    # CAC, retention, churn, lifetime fields
 ├── computed.py             # optional output metrics; extraction must not write here
 ├── business.py             # aggregate BusinessSchema + completeness
-└── profiles/               # JSON profile definitions loaded by name
+└── profiles/               # JSON profile definitions loaded by router/planner
 ```
 
 ## WHERE TO LOOK
 
 | Task | Location | Notes |
 |---|---|---|
-| Add a schema field | relevant model file + `business.py` | Keep defaults as missing `Parameter[...]` where applicable. |
-| Change completeness | `business.py` | `BusinessSchema.completeness()` iterates `Parameter` objects. |
-| Add/change profile | `profiles/*.json`, `profiles/__init__.py` | Loader uses `Path.with_name(f"{name}.json")`. |
-| Change question mapping | `conversation/state.py`, profile JSON | Profile fields must map to schema paths or be intentionally conversational-only. |
-| Change extraction validation | `extraction/extractor.py`, `extraction/merge.py` | Merged output must instantiate `BusinessSchema`. |
+| Add a schema field | relevant model file + `business.py` | Keep user-answerable values as missing `Parameter[...]`. |
+| Change completeness | `business.py` | `BusinessSchema.completeness()` iterates nested `Parameter` objects. |
+| Add/change profile | `profiles/*.json`, `profiles/__init__.py` | Loader uses profile names and router skips `generic` for final classification. |
+| Change critical fields | profile JSON + `planner/agent.py` | Critical paths drive planner target selection and completion. |
+| Change extraction validation | `planner/schema_adapter.py`, `extraction/merge.py` | Merged output must instantiate `BusinessSchema`. |
+| Change prompts | `planner/prompts.py`, `router/prompts.py` | Keep dotted paths and terminology consistent with JSON profiles. |
 
 ## PROFILE JSON CONTRACT
 
@@ -37,7 +38,7 @@ Profiles use these keys and tests expect them:
 - `terminology`
 - `critical_parameters`
 - `sanity_ranges`
-- `suggested_question_order`
+- suggested question sequence / prompt-facing fields
 - `defaults_hints`
 
 `critical_parameters` paths use dotted/indexed schema paths such as `revenue_streams[0].price_per_unit`.
@@ -47,19 +48,22 @@ Profiles use these keys and tests expect them:
 - Use Pydantic v2 models.
 - Represent missing collected values with `Parameter[...]`, not bare `None`, for user-answerable inputs.
 - `BusinessSchema.empty()` should produce a valid, mostly missing schema for tests and new conversations.
-- Extraction returns sparse partials, then `deep_merge` preserves prior non-null values and validates the full result.
-- `ComputedMetrics` is output-only for later financial calculations; extraction prompts explicitly avoid writing into it.
+- Planner returns sparse field evidence, then merge utilities preserve prior non-null values and validate the full result.
+- `ComputedMetrics` is output-only for later financial calculations; prompts must avoid writing into it.
+- Profile terminology should use English UI-facing labels even if internal names are concise identifiers.
 
 ## ANTI-PATTERNS
 
-- Do not rename canonical fields without updating profile paths, prompt mapping, extraction tests, and snapshots expectations.
-- Do not add profile fields that cannot render through `PromptBuilder.build_question_text()`.
-- Do not make `customer_segment` a schema extraction target unless the conversation mapping changes intentionally.
-- Do not rely on profile loader validation; malformed JSON will surface at runtime/tests.
+- Do not rename canonical fields without updating profile paths, planner prompts, router profile context, tests, and snapshot expectations.
+- Do not add profile fields that cannot render through prompt builders or planner field docs.
+- Do not make `customer_segment` a schema extraction target unless conversation/planner mapping changes intentionally.
+- Do not rely on profile loader validation alone; malformed JSON should be caught by targeted tests.
+- Do not let router final profiles include `generic`; it is a fallback/context profile, not a concrete result.
 
 ## TESTS
 
 - `tests/test_schema.py` checks profile loading and required profile keys.
-- `tests/test_prompts.py` checks question rendering from profile terminology.
+- `tests/test_prompts.py` checks question/prompt rendering from profile terminology.
 - `tests/test_merge.py` checks recursive/list/Parameter-shaped merge semantics.
 - `tests/test_extractor.py` checks structured extraction validation and error handling.
+- `tests/planner/` checks evidence merge behavior against schema paths.

@@ -26,7 +26,7 @@ WAIT_REPLY_FN = (
     ".some(m => m.querySelector(\"[data-testid='stChatMessageAvatarUser']\"))"
     " && Array.from(document.querySelectorAll(\"[data-testid='stChatMessage']\"))"
     ".some(m => m.querySelector(\"[data-testid='stChatMessageAvatarAssistant']\")"
-    " && /subscription/i.test(m.innerText)"
+    " && /price per unit/i.test(m.innerText)"
     " && m.innerText.includes('?'))"
 )
 WAIT_CHAT_INPUT_FOCUS_FN = (
@@ -81,7 +81,7 @@ def test_new_chat_classify_and_ask(streamlit_server: str, page: Page) -> None:
     last_text = _wait_for_assistant_reply(page)
 
     lower = last_text.lower()
-    assert "subscription" in lower, f"Expected 'subscription' in reply: {last_text!r}"
+    assert "price per unit" in lower, f"Expected 'price per unit' in reply: {last_text!r}"
     assert "?" in last_text, f"Expected a question mark in reply: {last_text!r}"
 
     sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", last_text) if s.strip()]

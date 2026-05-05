@@ -34,8 +34,6 @@ from venturescope.db.repositories import (
     MessageRepo,
     SnapshotRepo,
 )
-from venturescope.extraction.extractor import BusinessSchemaExtractor
-from venturescope.llm.client import LLMClient
 from venturescope.llm.errors import LLMTimeoutError
 
 SEED_GREETING = "Describe your business idea in plain words."
@@ -94,16 +92,12 @@ class ConversationManager:
         session_factory: SessionFactory,
         graph: CompiledConversationGraph,
         checkpointer_pool: Any,
-        llm: LLMClient,
         router: ConversationRouter,
-        extractor: BusinessSchemaExtractor,
     ) -> None:
         self._session_factory = session_factory
         self._graph = graph
         self._checkpointer_pool = checkpointer_pool
-        self._llm = llm
         self._router = router
-        self._extractor = extractor
 
     # ------------------------------------------------------------------
     # Read-side API
@@ -344,7 +338,6 @@ class ConversationManager:
         assistant_text = state_out.get("assistant_reply") or ""
         detected_profile = state_out.get("detected_profile")
         status_value = state_out.get("status", "active")
-        extraction_error = state_out.get("extraction_error")
         new_schema = state_out.get("new_schema")
         confidence: float | None = state_out.get("detected_profile_confidence")
 
@@ -374,15 +367,13 @@ class ConversationManager:
                     )
                     snapshot_id = snapshot.id
 
-            meta_patch: dict[str, Any] | None = None
-            if extraction_error:
-                meta_patch = {"extraction_error": extraction_error}
-            MessageRepo.mark_turn_status(
-                session, user_message_id, "complete", meta_patch=meta_patch
-            )
+            turn_status_value = "failed" if status_value == "failed" else "complete"
+            MessageRepo.mark_turn_status(session, user_message_id, turn_status_value)
 
             if status_value == "finalized":
                 ConversationRepo.set_status(session, conversation_id, "finalized")
+            elif status_value == "failed":
+                ConversationRepo.set_status(session, conversation_id, "failed")
 
             # Set conversation title from first user turn if empty.
             first_user_msg = session.get(Message, user_message_id)
@@ -400,14 +391,14 @@ class ConversationManager:
             extra={
                 "conversation_id": str(conversation_id),
                 "message_id": str(user_message_id),
-                "turn_status": "complete",
-                "error_class": ("ExtractionError" if extraction_error else ""),
+                "turn_status": turn_status_value,
+                "error_class": "",
             },
         )
 
         return AssistantReply(
             content=assistant_text,
-            turn_status="complete",
+            turn_status=turn_status_value,
             finalized=(status_value == "finalized"),
             detected_profile=(
                 detected_profile

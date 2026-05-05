@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 from pydantic import BaseModel, ValidationError
 
@@ -14,7 +14,7 @@ T = TypeVar("T", bound=BaseModel)
 
 TextKey = tuple[str, str]
 StructuredKey = tuple[str, str]
-StructuredValue = dict | BaseModel
+StructuredValue = dict[str, Any] | BaseModel
 
 
 class FakeLLMClient:
@@ -43,8 +43,9 @@ class FakeLLMClient:
         self._text_queue: list[str]
         self._text_map: dict[TextKey, str]
         if isinstance(text_responses, dict):
+            text_items = cast(dict[TextKey, str], text_responses)
             self._text_queue = []
-            self._text_map = {_normalize_key(k): v for k, v in text_responses.items()}
+            self._text_map = {_normalize_key(k): v for k, v in text_items.items()}
         else:
             self._text_queue = list(text_responses or [])
             self._text_map = {}
@@ -52,18 +53,27 @@ class FakeLLMClient:
         self._structured_queue: list[StructuredValue]
         self._structured_map: dict[StructuredKey, StructuredValue]
         if isinstance(structured_responses, dict):
+            structured_items = cast(dict[StructuredKey, StructuredValue], structured_responses)
             self._structured_queue = []
-            self._structured_map = {_normalize_key(k): v for k, v in structured_responses.items()}
+            self._structured_map = {_normalize_key(k): v for k, v in structured_items.items()}
         else:
             self._structured_queue = list(structured_responses or [])
             self._structured_map = {}
-        self._chat_queue = list(chat_responses or [])
+        self._chat_queue: list[object] = list(chat_responses or [])
         self._tool_turn_queue: list[ToolTurnResult] = list(tool_turn_responses or [])
 
     @classmethod
     def from_env(cls) -> FakeLLMClient:
-        """Build an empty fake client for ``VENTURESCOPE_FAKE_LLM=1`` mode."""
-        return cls()
+        """Build a fake client for ``VENTURESCOPE_FAKE_LLM=1`` runtime mode.
+
+        Returns a content-aware fake (``_RuntimeFakeLLMClient``) that mirrors
+        the planner plan's minimum runtime script — ask about
+        ``revenue_streams[0].price_per_unit``, capture scripted evidence,
+        finish — but dispatches per-call by inspecting the prompt rather than
+        a shared FIFO queue. This keeps a single cached client deterministic
+        across many fresh conversations in one Streamlit process.
+        """
+        return _RuntimeFakeLLMClient()
 
     def complete(self, system: str, user: str, *, temperature: float = 0.2) -> str:
         _ = temperature
@@ -110,7 +120,7 @@ class FakeLLMClient:
         if matched is not None:
             payload = self._structured_map[matched]
         elif self._structured_queue:
-            payload = self._structured_queue.pop(0)
+            payload = self._pop_matching_or_first(schema)
         else:
             raise LLMInvalidOutputError(
                 "FakeLLMClient has no scripted structured response for the given prompt."
@@ -130,6 +140,18 @@ class FakeLLMClient:
             raise LLMInvalidOutputError(
                 f"Fake structured response failed validation for {schema.__name__}: {exc}"
             ) from exc
+
+    def _pop_matching_or_first(self, schema: type[BaseModel]) -> StructuredValue:
+        """Pop the first queue item whose runtime type matches ``schema``.
+
+        Falls back to popping the head of the queue if no item matches.
+        This keeps the queue robust to interleaved schema requests in
+        runtime fake mode without breaking strict-order test fakes.
+        """
+        for index, item in enumerate(self._structured_queue):
+            if isinstance(item, schema):
+                return self._structured_queue.pop(index)
+        return self._structured_queue.pop(0)
 
 
 def _normalize(text: str) -> str:
@@ -159,3 +181,56 @@ def _match_key(
         if sys_ok and usr_ok:
             return key
     return None
+
+
+class _RuntimeFakeLLMClient(FakeLLMClient):
+    """Content-aware fake for ``VENTURESCOPE_FAKE_LLM=1`` runtime mode.
+
+    Stateless across conversations: ``structured()`` inspects the prompt and
+    requested schema to produce a deterministic response, so a single cached
+    instance behaves correctly for many fresh conversations in one Streamlit
+    process. Test-supplied ``FakeLLMClient(...)`` queues are unaffected.
+    """
+
+    def structured(
+        self,
+        system: str,
+        user: str,
+        schema: type[T],
+        *,
+        temperature: float = 0.0,
+    ) -> T:
+        from venturescope.planner.schema import FieldEvidence, PlannerDecision
+
+        if schema is PlannerDecision:
+            if _price_per_unit_filled(user):
+                payload: BaseModel = PlannerDecision(
+                    action="finish",
+                    reasoning="fake runtime: price_per_unit captured.",
+                )
+            else:
+                payload = PlannerDecision(
+                    action="ask_user",
+                    target_field="revenue_streams[0].price_per_unit",
+                    user_question="What is the price per unit?",
+                    suggested_answers=["10", "25", "50"],
+                    reasoning="fake runtime: ask user for price per unit.",
+                )
+            return cast(T, payload)
+        if schema is FieldEvidence:
+            evidence = FieldEvidence(
+                value=25.0,
+                unit="USD",
+                confidence="high",
+                note="fake e2e answer",
+            )
+            return cast(T, evidence)
+        return super().structured(system, user, schema, temperature=temperature)
+
+
+def _price_per_unit_filled(user_prompt: str) -> bool:
+    field = "revenue_streams[0].price_per_unit"
+    if field not in user_prompt:
+        return False
+    field_idx = user_prompt.find(field)
+    return "→ filled" in user_prompt[field_idx:]

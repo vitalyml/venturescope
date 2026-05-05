@@ -17,8 +17,6 @@ from venturescope.conversation.manager import (
 )
 from venturescope.conversation.router_adapter import build_router
 from venturescope.db.engine import SessionLocal, get_engine
-from venturescope.extraction.extractor import BusinessSchemaExtractor
-from venturescope.llm.factory import build_llm
 
 _CHAT_INPUT_FOCUS_FLAG = "restore_chat_input_focus"
 _CHAT_INPUT_SELECTOR = 'textarea[aria-label="Your message"]:not([disabled])'
@@ -129,16 +127,12 @@ def get_checkpointer_pool():
 def get_manager(_pool):
     """Cache the conversation manager across reruns."""
     settings = get_settings()
-    llm = build_llm(settings)
     router = build_router(settings)
-    extractor = BusinessSchemaExtractor(llm)
 
     checkpointer = build_checkpointer(_pool)
 
     graph = build_graph(
-        llm=llm,
         router=router,
-        extractor=extractor,
         checkpointer=checkpointer,
     )
 
@@ -146,9 +140,7 @@ def get_manager(_pool):
         session_factory=SessionLocal,
         graph=graph,
         checkpointer_pool=_pool,
-        llm=llm,
         router=router,
-        extractor=extractor,
     )
 
 

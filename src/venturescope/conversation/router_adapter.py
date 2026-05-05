@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from typing import Any, Protocol, TypeVar
 
 from loguru import logger
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 from venturescope.conversation.intake import OFF_TOPIC_REDIRECT_REPLY
 from venturescope.llm.tools import ToolCall, ToolParam, ToolTurnResult
@@ -23,9 +23,32 @@ from venturescope.router.models import (
 from venturescope.schema.profiles import load_profile
 
 PROFILE_CONFIRMATION_OPTIONS = ("Yes, use this profile", "No, choose another profile")
-_AWAITING_CONFIRMATION = "_awaiting_confirmation"
 
 T = TypeVar("T", bound=BaseModel)
+
+_ADAPTER_FIELDS: set[str] = {
+    "awaiting_confirmation",
+    "profile_name",
+    "confidence",
+    "rationale",
+    "raw",
+}
+
+
+class RouterAdapterSession(BaseModel):
+    """Conversation-side router session payload.
+
+    ``extra=\"allow\"`` lets the checkpoint preserve the router engine's own
+    session fields while adding conversation-specific confirmation metadata.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    awaiting_confirmation: bool = False
+    profile_name: str | None = None
+    confidence: float | None = None
+    rationale: str | None = None
+    raw: dict[str, Any] = Field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,7 +64,7 @@ class RouterTurn:
     routing_result: RoutingResult | None = None
     question_text: str | None = None
     question_options: tuple[str, ...] = ()
-    session_payload: dict[str, Any] | None = None
+    session_payload: RouterAdapterSession | None = None
     resolution: RouterResolution | None = None
     missing_fields: tuple[str, ...] = ()
     unresolved_reason: str | None = None
@@ -52,7 +75,7 @@ class ConversationRouter(Protocol):
     def advance(
         self,
         user_text: str,
-        session_payload: dict[str, Any] | None,
+        session_payload: RouterAdapterSession | None,
     ) -> RouterTurn:
         """Advance the router-owned profile-selection dialog."""
         ...
@@ -67,16 +90,20 @@ class SchemaDialogRouter:
     def advance(
         self,
         user_text: str,
-        session_payload: dict[str, Any] | None,
+        session_payload: RouterAdapterSession | None,
     ) -> RouterTurn:
-        if session_payload and session_payload.get(_AWAITING_CONFIRMATION):
+        if session_payload is not None and session_payload.awaiting_confirmation:
             return self._handle_confirmation(user_text, session_payload)
 
         if session_payload is None:
             session = start_router_dialog(user_text)
             step = continue_router_dialog(session, client=self._client)
         else:
-            session = RouterSession.model_validate(session_payload)
+            engine_payload = session_payload.model_dump(
+                mode="python",
+                exclude=_ADAPTER_FIELDS,
+            )
+            session = RouterSession.model_validate(engine_payload)
             step = continue_router_dialog(session, user_text, client=self._client)
 
         if step.status == RouterStepStatus.ERROR:
@@ -86,7 +113,9 @@ class SchemaDialogRouter:
             return RouterTurn(
                 question_text=step.question.text,
                 question_options=tuple(option.label for option in step.question.options),
-                session_payload=step.session.model_dump(mode="python"),
+                session_payload=RouterAdapterSession.model_validate(
+                    step.session.model_dump(mode="python")
+                ),
             )
 
         result = step.result
@@ -98,27 +127,29 @@ class SchemaDialogRouter:
             return RouterTurn(
                 question_text=_confirmation_question(turn.routing_result.profile_name),
                 question_options=PROFILE_CONFIRMATION_OPTIONS,
-                session_payload={
-                    _AWAITING_CONFIRMATION: True,
-                    "profile_name": turn.routing_result.profile_name,
-                    "confidence": turn.routing_result.confidence,
-                    "rationale": turn.routing_result.rationale,
-                    "raw": turn.routing_result.raw,
-                },
+                session_payload=RouterAdapterSession(
+                    awaiting_confirmation=True,
+                    profile_name=turn.routing_result.profile_name,
+                    confidence=turn.routing_result.confidence,
+                    rationale=turn.routing_result.rationale,
+                    raw=turn.routing_result.raw,
+                ),
             )
         return turn
 
-    def _handle_confirmation(self, user_text: str, session: dict[str, Any]) -> RouterTurn:
+    def _handle_confirmation(self, user_text: str, session: RouterAdapterSession) -> RouterTurn:
         answer = _profile_confirmation_answer(user_text)
-        profile_name = session["profile_name"]
+        profile_name = session.profile_name
+        if profile_name is None:
+            raise RuntimeError("Confirmation session missing profile_name.")
 
         if answer == "yes":
             return RouterTurn(
                 routing_result=RoutingResult(
                     profile_name=profile_name,
-                    confidence=session.get("confidence"),
-                    rationale=session.get("rationale", ""),
-                    raw=session.get("raw", {}),
+                    confidence=session.confidence,
+                    rationale=session.rationale or "",
+                    raw=session.raw,
                 ),
                 session_payload=None,
             )
@@ -194,26 +225,51 @@ def _confirmation_question(profile_name: str) -> str:
 
 class _RouterSettings(Protocol):
     fake_router_client: bool
+    router_spec: str
 
 
 def build_router(settings: _RouterSettings) -> ConversationRouter:
-    client = _FakeRouterOpenAIClient() if settings.fake_router_client else None
-    return SchemaDialogRouter(client=client)
+    if settings.router_spec == "agentic":
+        client = _FakeRouterOpenAIClient() if settings.fake_router_client else None
+        return SchemaDialogRouter(client=client)
+    m = re.match(r"^fixed:(?P<profile>[a-z0-9_-]+)$", settings.router_spec)
+    if m is None:
+        raise RuntimeError(f"Unreachable: invalid router_spec {settings.router_spec!r}")
+    return FixedProfileRouter(m.group("profile"))
+
+
+class FixedProfileRouter:
+    """Router that emits a fixed profile immediately, skipping confirmation."""
+
+    def __init__(self, profile_name: str) -> None:
+        self._profile = load_profile(profile_name)
+        self._profile_name = profile_name
+
+    def advance(
+        self,
+        user_text: str,
+        session_payload: RouterAdapterSession | None,
+    ) -> RouterTurn:
+        del user_text, session_payload
+        return RouterTurn(
+            routing_result=RoutingResult(
+                profile_name=self._profile_name,
+                confidence=1.0,
+                rationale="fixed by configuration",
+                raw={"source": "fixed"},
+            ),
+            session_payload=None,
+        )
 
 
 class _FakeRouterOpenAIClient:
-    """Fake LLM client for browser smoke tests.
-
-    Implements the LLMClient protocol so it can be used directly by the router
-    without an adapter.
-    """
+    """Fake LLM client for browser smoke tests."""
 
     def __init__(self, profile_name: str = "subscription_recurring") -> None:
         self.profile_name = profile_name
         self._call_index = 0
 
     def chat_completion(self, **kwargs: Any) -> Any:
-        """Legacy raw-chat hook kept for the LLMClient protocol."""
         return self._create(**kwargs)
 
     def structured(
@@ -224,7 +280,6 @@ class _FakeRouterOpenAIClient:
         *,
         temperature: float = 0.0,
     ) -> T:
-        """Return positive evidence for fake routed smoke-test ideas."""
         _ = system, user, temperature
         return schema.model_validate(
             {
@@ -245,6 +300,7 @@ class _FakeRouterOpenAIClient:
         temperature: float | None = None,
         max_tokens: int | None = None,
     ) -> ToolTurnResult:
+        _ = tools, temperature, max_tokens
         response = self._create(messages=messages)
         message = response.choices[0].message
         text = (message.content or "").strip() if isinstance(message.content, str) else ""
@@ -387,6 +443,8 @@ def _latest_user_content(messages: Any) -> str:
 
 __all__ = [
     "ConversationRouter",
+    "FixedProfileRouter",
+    "RouterAdapterSession",
     "RouterTurn",
     "RoutingResult",
     "SchemaDialogRouter",

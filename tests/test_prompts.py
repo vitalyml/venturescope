@@ -31,6 +31,9 @@ _KNOWN_FIELDS = [
     "founding_capital",
     "team_size",
     "customer_segment",
+    "gross_margin_target",
+    "cash_gap_days",
+    "inventory_turnover_ratio",
 ]
 
 _CYRILLIC_RE = re.compile(r"[\u0400-\u04FF]")
@@ -66,7 +69,8 @@ def test_build_question_text_unknown_field_uses_terminology_when_present() -> No
 def test_questions_are_english() -> None:
     for profile_name in _PROFILE_NAMES:
         profile = load_profile(profile_name)
-        for field_name in profile.get("suggested_question_order", []):
+        for path in profile.get("suggested_question_order", []):
+            field_name = path.rsplit(".", 1)[-1].split("[", 1)[0]
             rendered = build_question_text(profile, field_name)
             assert rendered
             assert not _CYRILLIC_RE.search(rendered)
@@ -76,7 +80,8 @@ def test_question_coverage_spans_all_profiles() -> None:
     seen_fields: set[str] = set()
     for profile_name in _PROFILE_NAMES:
         profile = load_profile(profile_name)
-        for field_name in profile.get("suggested_question_order", []):
+        for path in profile.get("suggested_question_order", []):
+            field_name = path.rsplit(".", 1)[-1].split("[", 1)[0]
             seen_fields.add(field_name)
             text = build_question_text(profile, field_name)
             assert text
@@ -84,8 +89,9 @@ def test_question_coverage_spans_all_profiles() -> None:
     expected_union = {
         "acquisition_cost_per_customer",
         "capex_initial",
-        "customer_segment",
+        "cash_gap_days",
         "founding_capital",
+        "gross_margin_target",
         "monthly_churn_rate",
         "opex_rent_utilities_monthly",
         "opex_salaries_monthly",

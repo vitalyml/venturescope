@@ -46,6 +46,20 @@ def build_question_text(profile: dict[str, Any], field_name: str) -> str:
         )
     if field_name == "team_size":
         return f"How many people are on the team today? Please provide a headcount for {term}."
+    if field_name == "gross_margin_target":
+        return (
+            f"What {term} are you aiming for? Please provide a fraction, for example 0.4 for 40%."
+        )
+    if field_name == "cash_gap_days":
+        return (
+            f"What is the typical {term} between paying your costs and receiving payment "
+            "from customers? Please provide a number of days."
+        )
+    if field_name == "inventory_turnover_ratio":
+        return (
+            f"What {term} do you expect? Please provide the number of times inventory is "
+            "sold and replaced per year."
+        )
     if field_name == "customer_segment":
         return f"Who is the primary {term} you are targeting?"
 
