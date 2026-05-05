@@ -58,8 +58,10 @@ User browser
 | Task | Location |
 |---|---|
 | Change chat / turn flow | `conversation/graph.py` |
+| Change off-topic guard / intake classification | `conversation/intake.py` |
 | Change turn persistence or idempotency | `conversation/manager.py`, `db/repositories.py` |
 | Change DB schema | `db/models.py`, `alembic/` |
+| Change business document contract | `src/venturescope/contracts/IMPLEMENTATION.md`, `docs/adr/adr-0002-business-document-contracts.md` |
 | Change extraction logic or prompts | `extraction/` |
 | Change schema fields or profiles | `schema/`, `schema/profiles/` |
 | Change routing / classifier | `router/` |
@@ -77,6 +79,7 @@ User browser
 | `ConversationState` | `conversation/state.py` | Checkpointer-owned runtime state |
 | `Conversation`, `Message`, `SchemaSnapshot` | `db/models.py` | SQL ORM for product-facing records |
 | `BusinessSchema` | `schema/business.py` | Top-level financial schema with `completeness()` |
+| `BusinessDocument` | `src/venturescope/contracts/business.py` | Shared business document contract; `BusinessSchema` remains a compatibility alias during migration |
 | `BusinessSchemaExtractor` | `extraction/extractor.py` | Structured LLM extraction + deep-merge + validation |
 | `SchemaDialogRouter` | `conversation/router_adapter.py` | Wraps `router/` into `ConversationRouter` protocol |
 | `Settings` / `get_settings` | `config.py` | Single configuration source |
@@ -102,14 +105,15 @@ Suggested answers come from `manager.active_suggested_answers()`, which reads `s
 | `manager.py` | `ConversationManager` — the only class the UI imports. Owns transaction choreography, idempotency, hard-failure recording. |
 | `graph.py` | `build_graph()` composes the 5-node LangGraph: `route_if_needed → extract_if_applicable → decide_stop → compose_reply → advance`. `run_turn()` invokes it. |
 | `state.py` | `ConversationState` Pydantic model (checkpointer payload). Also holds `FIELD_TO_PATH` / `PATH_TO_FIELD` mappings for schema dot-path navigation. |
-| `router_adapter.py` | `SchemaDialogRouter` wraps `router/` into the `ConversationRouter` protocol. After router resolves, asks user to confirm the detected profile before proceeding. `_FakeRouterOpenAIClient` enables deterministic smoke tests. |
+| `intake.py` | Off-topic intake guard. `is_off_topic_message()` calls `llm.structured()` to classify a user message as out-of-scope; fails open on any error. `off_topic_redirect_reply()` builds the redirect message. `pending_open_router_question()` extracts a pending free-text router question from the session payload. |
+| `router_adapter.py` | `SchemaDialogRouter` wraps `router/` into the `ConversationRouter` protocol. After router resolves, asks user to confirm the detected profile before proceeding. `_FakeRouterOpenAIClient` enables deterministic smoke tests. RESOLVED result with empty `selected_profiles` returns a soft redirect reply (logged as warning) instead of raising `RuntimeError`. |
 | `checkpointer.py` | Builds `AsyncPostgresSaver` from the pool. |
 | `checkpointer_setup.py` | One-time `CREATE TABLE IF NOT EXISTS` for LangGraph's `langgraph` schema — called by `make migrate`. |
 
 **Graph node summary:**
 
-- `route_if_needed` — if no profile yet, calls `router.advance()`. Returns a question turn (sets `assistant_reply` + `suggested_answers`) or a `RoutingResult` (sets `detected_profile` + `profile_questions`). If router resolves unresolved, sets `status=finalized`.
-- `extract_if_applicable` — after profile is set and `current_question_index > 0`, calls `extractor.extract()` focused on the previous question's field. On `ExtractionError` sets `retry_current_question=True`.
+- `route_if_needed` — if no profile yet, first runs the off-topic intake guard (`intake.is_off_topic_message()`); if off-topic, returns a redirect reply immediately without calling the router. Otherwise calls `router.advance()`. Returns a question turn (sets `assistant_reply` + `suggested_answers`) or a `RoutingResult` (sets `detected_profile` + `profile_questions`). If router resolves unresolved, sets `status=finalized`.
+- `extract_if_applicable` — after profile is set and `current_question_index > 0`, first runs the off-topic intake guard against the pending question text; if off-topic, sets `assistant_reply` + `retry_current_question=True` and returns without extracting. Otherwise calls `extractor.extract()` focused on the previous question's field. On `ExtractionError` sets `retry_current_question=True`.
 - `decide_stop` — finalizes when `is_profile_complete()` or all questions exhausted without retry.
 - `compose_reply` — calls LLM to phrase the next question or the finalization summary. With `FakeLLMClient` returns a deterministic fallback string.
 - `advance` — increments `current_question_index` (skipped on retry), promotes `new_schema` → `prior_schema`, clears per-turn fields.
@@ -180,9 +184,27 @@ Extracts structured financial parameters from free-form user text.
 
 ---
 
-### `schema/` — business data model
+### `contracts/` — business document contract
+
+The shared contract layer for the gradually filled business document.
+Read `src/venturescope/contracts/IMPLEMENTATION.md` and
+`docs/adr/adr-0002-business-document-contracts.md` before changing
+`BusinessSchema`, `Parameter`, computed metrics, profile field policy, schema
+patching, or snapshot semantics.
+
+Current direction:
+- `BusinessDocument` is the canonical Pydantic object.
+- `BusinessSchema` remains as a temporary compatibility alias.
+- `contracts/` must stay dependency-light: standard library + Pydantic only.
+- Conversation runtime state stays in LangGraph/conversation state, not in the
+  business document.
+- Modules propose field patches; they do not mutate the document directly.
+
+### `schema/` — current business data model
 
 Pydantic models defining the financial schema collected during conversations.
+This is the current implementation location, but it is scheduled to become a
+compatibility re-export layer for `contracts/`.
 
 | File | Role |
 |---|---|

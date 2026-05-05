@@ -23,6 +23,8 @@ sqlalchemy = ">=2.0"
 psycopg = {version = ">=3.2", extras = ["binary"]}
 psycopg-pool = ">=3.2"
 alembic = "^1.18.4"
+matplotlib = "^3.10.9"
+scipy = "^1.17.1"
 
 [tool.poetry.group.dev.dependencies]
 ruff = "^0.11.5"

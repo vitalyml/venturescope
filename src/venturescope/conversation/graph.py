@@ -12,6 +12,8 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from loguru import logger
 
+from venturescope.contracts.ownership import SchemaActor
+from venturescope.contracts.patches import BusinessSchemaPatch, FieldPatch, apply_schema_patch
 from venturescope.extraction.errors import ExtractionError
 from venturescope.extraction.models import ExtractionRequest, ExtractionResult
 from venturescope.extraction.prompts import PromptBuilder
@@ -38,7 +40,7 @@ class ExtractorProtocol(Protocol):
         ...
 
 
-CompiledConversationGraph = CompiledStateGraph[
+type CompiledConversationGraph = CompiledStateGraph[
     ConversationState,
     None,
     ConversationState,
@@ -123,12 +125,16 @@ def build_graph(
                 "profile_questions": list(profile.get("suggested_question_order", [])),
                 "router_session": None,
                 "router_rationale": routing_result.rationale,
+                "new_schema": _apply_router_profile_patch(
+                    state.prior_schema,
+                    routing_result.profile_name,
+                ),
             }
         )
         return updates
 
     def extract_if_applicable(state: ConversationState) -> dict[str, Any]:
-        prior_schema = copy.deepcopy(state.prior_schema)
+        prior_schema = copy.deepcopy(_active_schema(state))
         updates: dict[str, Any] = {
             "new_schema": prior_schema,
             "extraction_error": None,
@@ -262,6 +268,23 @@ def _active_schema(state: ConversationState) -> dict[str, Any]:
     if isinstance(state.new_schema, dict):
         return state.new_schema
     return state.prior_schema
+
+
+def _apply_router_profile_patch(
+    prior_schema: Mapping[str, Any] | None,
+    profile_name: str,
+) -> dict[str, Any]:
+    result = apply_schema_patch(
+        prior_schema or {},
+        BusinessSchemaPatch(
+            actor=SchemaActor.ROUTER,
+            changes=[FieldPatch(path="active_profile_name", payload=profile_name)],
+            reason="router selected active business profile",
+        ),
+    )
+    if not result.accepted:
+        raise RuntimeError(f"router profile schema patch rejected: {result.rejected_reason}")
+    return result.new_document.model_dump(mode="python")
 
 
 def _previous_question_field(state: ConversationState) -> str | None:

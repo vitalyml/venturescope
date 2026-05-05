@@ -26,6 +26,7 @@ from venturescope.extraction import (
 )
 from venturescope.llm.client import LLMClient
 from venturescope.llm.fake_client import FakeLLMClient
+from venturescope.llm.tools import ToolParam, ToolTurnResult
 from venturescope.schema.business import BusinessSchema
 from venturescope.schema.profiles import load_profile
 
@@ -72,6 +73,19 @@ class SpyCompleteLLM:
         self, system: str, user: str, schema: type[Any], *, temperature: float = 0.0
     ) -> Any:
         raise AssertionError("structured() should not be called in this test")
+
+    def chat_completion(self, **kwargs: object) -> object:
+        raise AssertionError("chat_completion() should not be called in this test")
+
+    def complete_with_tools(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[ToolParam],
+        *,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ) -> ToolTurnResult:
+        raise AssertionError("complete_with_tools() should not be called in this test")
 
 
 class FixedConversationRouter:
@@ -167,6 +181,10 @@ def test_first_turn_classifies_and_asks() -> None:
 
     assert state_out["detected_profile"] == "subscription_recurring"
     assert state_out["profile_questions"] == profile["suggested_question_order"]
+    assert state_out["new_schema"]["active_profile_name"] == "subscription_recurring"
+    assert state_out["new_schema"]["domain_profile_name"] == "subscription_recurring"
+    assert state_out["new_schema"]["schema_revision"] == 1
+    assert state_out["new_schema"]["input_revision"] == 1
     assert state_out["current_question_index"] == 1
     assert (
         'Your idea looks closest to the "Subscription / Recurring Model" profile.'
@@ -238,6 +256,10 @@ def test_router_multi_turn_dialog_then_profile_detected() -> None:
     )
 
     assert state_out["detected_profile"] == "subscription_recurring"
+    assert state_out["new_schema"]["active_profile_name"] == "subscription_recurring"
+    assert state_out["new_schema"]["domain_profile_name"] == "subscription_recurring"
+    assert state_out["new_schema"]["schema_revision"] == 1
+    assert state_out["new_schema"]["input_revision"] == 1
     assert (
         state_out["profile_questions"]
         == load_profile("subscription_recurring")["suggested_question_order"]
