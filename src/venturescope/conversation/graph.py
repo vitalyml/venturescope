@@ -62,7 +62,9 @@ def build_graph(
             return updates
 
         pending_question = pending_open_router_question(
-            state.router_session.model_dump(mode="python") if state.router_session is not None else None
+            state.router_session.model_dump(mode="python")
+            if state.router_session is not None
+            else None
         )
         should_guard_intake = state.router_session is None or pending_question is not None
         if should_guard_intake and is_off_topic_message(
