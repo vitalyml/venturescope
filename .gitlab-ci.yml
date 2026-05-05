@@ -1,11 +1,74 @@
-# GitLab CI placeholder.
-
 stages:
-  - placeholder
+  - test
+  - build
+  - deploy
 
-placeholder:
-  stage: placeholder
+variables:
+  DOCKER_DRIVER: overlay2
+  DOCKER_TLS_CERTDIR: "/certs"
+  IMAGE_NAME: $CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA
+  LATEST_IMAGE: $CI_REGISTRY_IMAGE:latest
+  AUTO_DEPLOY: "false"
+
+test:
+  stage: test
+  image: python:3.12-slim
+  before_script:
+    - pip install poetry==2.1.1
+    - poetry config virtualenvs.create false
+    - poetry install
   script:
-    - echo "CI is not configured yet."
+    - poetry run ruff check .
+    - poetry run ruff format --check .
+    - poetry run mypy src
   rules:
-    - when: manual
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+build:
+  stage: build
+  image: docker:24
+  services:
+    - docker:24-dind
+  before_script:
+    - echo $CI_REGISTRY_PASSWORD | docker login -u $CI_REGISTRY_USER --password-stdin $CI_REGISTRY
+  script:
+    - docker build -t $IMAGE_NAME .
+    - docker tag $IMAGE_NAME $LATEST_IMAGE
+    - docker push $IMAGE_NAME
+    - docker push $LATEST_IMAGE
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+deploy:
+  stage: deploy
+  image: alpine:latest
+  before_script:
+    - apk add --no-cache openssh-client
+    - eval $(ssh-agent -s)
+    - echo "$SSH_PRIVATE_KEY" | tr -d '\r' | ssh-add -
+    - mkdir -p ~/.ssh && chmod 700 ~/.ssh
+    - echo "$SSH_KNOWN_HOSTS" >> ~/.ssh/known_hosts
+    - chmod 644 ~/.ssh/known_hosts
+  script:
+    - scp infra/compose/docker-compose.prod.yml $DEPLOY_USER@$PRODUCTION_HOST:/home/deploy/docker-compose.prod.yml
+    - scp infra/deploy/deploy.sh $DEPLOY_USER@$PRODUCTION_HOST:/home/deploy/deploy.sh
+    - |
+      ssh $DEPLOY_USER@$PRODUCTION_HOST \
+        CI_REGISTRY="$CI_REGISTRY" \
+        CI_REGISTRY_USER="$CI_REGISTRY_USER" \
+        CI_REGISTRY_PASSWORD="$CI_REGISTRY_PASSWORD" \
+        IMAGE="$LATEST_IMAGE" \
+        OPENAI_API_KEY="$OPENAI_API_KEY" \
+        POSTGRES_PASSWORD="$POSTGRES_PASSWORD" \
+        VENTURESCOPE_OPENAI_MODEL="$VENTURESCOPE_OPENAI_MODEL" \
+        VENTURESCOPE_LANGGRAPH_SCHEMA="$VENTURESCOPE_LANGGRAPH_SCHEMA" \
+        bash /home/deploy/deploy.sh
+  environment:
+    name: production
+    url: https://venturecalculator.online
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $AUTO_DEPLOY == "true"
+      when: on_success
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual

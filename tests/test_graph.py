@@ -17,6 +17,7 @@ from venturescope.conversation.graph import (
     build_graph,
     run_turn,
 )
+from venturescope.conversation.intake import OFF_TOPIC_REDIRECT_REPLY
 from venturescope.conversation.router_adapter import (
     RouterAdapterSession,
     RouterTurn,
@@ -54,11 +55,6 @@ def install_fake_llm(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
 
     yield _install
     app_config.get_settings.cache_clear()
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 
 class FixedConversationRouter:
@@ -110,9 +106,57 @@ class QuestionThenCompleteRouter:
         )
 
 
-def _build_outer(*, router_profile: str) -> tuple[CompiledConversationGraph, InMemorySaver]:
+class RaisingConversationRouter:
+    def advance(
+        self,
+        user_text: str,
+        session_payload: RouterAdapterSession | None,
+    ) -> RouterTurn:
+        del user_text, session_payload
+        raise AssertionError("router should not be called for off-topic intake")
+
+
+class OpenQuestionRouter:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, RouterAdapterSession | None]] = []
+
+    def advance(
+        self,
+        user_text: str,
+        session_payload: RouterAdapterSession | None,
+    ) -> RouterTurn:
+        self.calls.append((user_text, session_payload))
+        if session_payload is None:
+            return RouterTurn(
+                question_text="What does the product do for customers?",
+                question_options=(),
+                session_payload=RouterAdapterSession.model_validate(
+                    {
+                        "pending_question": {
+                            "text": "What does the product do for customers?",
+                            "options": [],
+                            "allow_free_text": True,
+                        }
+                    }
+                ),
+            )
+        return RouterTurn(
+            routing_result=RoutingResult(
+                profile_name="subscription_recurring",
+                confidence=0.8,
+                rationale="The clarification points to subscription revenue.",
+                raw={"answer": user_text},
+            )
+        )
+
+
+def _build_outer(
+    *,
+    router_profile: str,
+    llm: FakeLLMClient | None = None,
+) -> tuple[CompiledConversationGraph, InMemorySaver]:
     saver = InMemorySaver()
-    graph = build_graph(FixedConversationRouter(router_profile), saver)
+    graph = build_graph(FixedConversationRouter(router_profile), saver, llm=llm or FakeLLMClient())
     return graph, saver
 
 
@@ -156,18 +200,12 @@ def _assert_english(text: str) -> None:
     assert not _CYRILLIC_RE.search(text)
 
 
-# ---------------------------------------------------------------------------
-# Tests
-# ---------------------------------------------------------------------------
-
-
 def test_router_clarifier_short_circuits_planner(install_fake_llm: Any) -> None:
     """When router emits a clarifying question, planner is not invoked."""
-    # Install a fake LLM that would error if invoked, to prove planner is skipped.
     install_fake_llm(FakeLLMClient())
 
     saver = InMemorySaver()
-    graph = build_graph(QuestionThenCompleteRouter(), saver)
+    graph = build_graph(QuestionThenCompleteRouter(), saver, llm=FakeLLMClient())
     conversation_id = uuid4()
 
     state_out = run_turn(
@@ -187,6 +225,108 @@ def test_router_clarifier_short_circuits_planner(install_fake_llm: Any) -> None:
     _assert_english(state_out["assistant_reply"])
 
 
+def test_first_turn_off_topic_redirects_without_router_failure() -> None:
+    saver = InMemorySaver()
+    graph = build_graph(
+        RaisingConversationRouter(),
+        saver,
+        llm=FakeLLMClient(structured_responses=[{"is_off_topic": True}]),
+    )
+    conversation_id = uuid4()
+
+    state_out = run_turn(
+        graph,
+        {
+            "conversation_id": conversation_id,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": "Could you help me find an interesting YouTube video?",
+                    "seq": 0,
+                }
+            ],
+            "last_user_message": "Could you help me find an interesting YouTube video?",
+        },
+        thread_id=str(conversation_id),
+    )
+
+    assert state_out.get("detected_profile") is None
+    assert state_out["assistant_reply"] == OFF_TOPIC_REDIRECT_REPLY
+    assert state_out["status"] == "active"
+    assert state_out.get("router_session") is None
+    assert state_out["suggested_answers"] == []
+
+
+def test_router_question_is_shown_before_financial_interview() -> None:
+    saver = InMemorySaver()
+    graph = build_graph(QuestionThenCompleteRouter(), saver, llm=FakeLLMClient())
+    conversation_id = uuid4()
+
+    state_out = run_turn(
+        graph,
+        {
+            "conversation_id": conversation_id,
+            "messages": [{"role": "user", "content": "I sell software", "seq": 0}],
+            "last_user_message": "I sell software",
+        },
+        thread_id=str(conversation_id),
+    )
+
+    assert state_out.get("detected_profile") is None
+    assert state_out["assistant_reply"] == "Which revenue model is the primary one?"
+    assert state_out["suggested_answers"] == ["Subscription", "One-time purchases"]
+    assert state_out["router_session"] is not None
+    _assert_english(state_out["assistant_reply"])
+
+
+def test_off_topic_reply_to_open_router_question_reasks_without_advancing_router() -> None:
+    saver = InMemorySaver()
+    router = OpenQuestionRouter()
+    graph = build_graph(
+        router,
+        saver,
+        llm=FakeLLMClient(
+            structured_responses=[
+                {"is_off_topic": False},
+                {"is_off_topic": True},
+            ]
+        ),
+    )
+    conversation_id = uuid4()
+    thread_id = str(conversation_id)
+
+    first = run_turn(
+        graph,
+        {
+            "conversation_id": conversation_id,
+            "messages": [{"role": "user", "content": "An app for people", "seq": 0}],
+            "last_user_message": "An app for people",
+        },
+        thread_id=thread_id,
+    )
+
+    assert first["assistant_reply"] == "What does the product do for customers?"
+    assert first["suggested_answers"] == []
+    assert len(router.calls) == 1
+
+    second = run_turn(
+        graph,
+        {
+            "conversation_id": conversation_id,
+            "last_user_message": "Can you recommend a YouTube video?",
+        },
+        thread_id=thread_id,
+    )
+
+    assert second.get("detected_profile") is None
+    assert (
+        second["assistant_reply"] == "I can help classify and model a startup business idea. "
+        "What does the product do for customers?"
+    )
+    assert second["router_session"] == first["router_session"]
+    assert len(router.calls) == 1
+
+
 def test_router_multi_turn_dialog_then_planner_asks(install_fake_llm: Any) -> None:
     """After the router resolves on the second turn, planner asks its first field."""
     target = "revenue_streams[0].price_per_unit"
@@ -199,7 +339,7 @@ def test_router_multi_turn_dialog_then_planner_asks(install_fake_llm: Any) -> No
     )
 
     saver = InMemorySaver()
-    graph = build_graph(QuestionThenCompleteRouter(), saver)
+    graph = build_graph(QuestionThenCompleteRouter(), saver, llm=FakeLLMClient())
     conversation_id = uuid4()
     thread_id = str(conversation_id)
 
@@ -266,7 +406,7 @@ def test_soft_extraction_retry_prefixes_notice(install_fake_llm: Any) -> None:
         FakeLLMClient(
             structured_responses=[
                 _ask(target, "What is your monthly subscription price?"),
-                _evidence_zero(),  # planner rejects → records no_data, schema unchanged
+                _evidence_zero(),
                 _ask(target, "Could you give the monthly price as a number?"),
             ]
         )

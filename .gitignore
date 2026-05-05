@@ -220,6 +220,11 @@ __marimo__/
 .idea/
 .vscode/
 
+# Presentation artifacts
+docs/*/screenshots/
+docs/*/output.pdf
+.claude/skills/revealjs/node_modules/
+
 .env.*
 !.env.example
 poetry.toml

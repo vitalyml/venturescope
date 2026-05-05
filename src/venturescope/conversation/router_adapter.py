@@ -8,8 +8,10 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, Protocol, TypeVar
 
+from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
 
+from venturescope.conversation.intake import OFF_TOPIC_REDIRECT_REPLY
 from venturescope.llm.tools import ToolCall, ToolParam, ToolTurnResult
 from venturescope.router import continue_router_dialog, start_router_dialog
 from venturescope.router.models import (
@@ -34,9 +36,11 @@ _ADAPTER_FIELDS: set[str] = {
 
 
 class RouterAdapterSession(BaseModel):
-    """Conversation-side router session payload (distinct from
-    ``router.models.RouterSession``). ``extra="allow"`` round-trips agentic
-    engine fields (e.g. ``initial_idea``, ``messages``) transparently."""
+    """Conversation-side router session payload.
+
+    ``extra=\"allow\"`` lets the checkpoint preserve the router engine's own
+    session fields while adding conversation-specific confirmation metadata.
+    """
 
     model_config = ConfigDict(extra="allow")
 
@@ -178,7 +182,12 @@ def _turn_from_result(result: RouterResult) -> RouterTurn:
         )
 
     if not result.selected_profiles:
-        raise RuntimeError(result.error or "Router returned no selected profile.")
+        logger.warning("router.resolved_empty_profiles resolution={}", result.resolution.value)
+        return RouterTurn(
+            question_text=OFF_TOPIC_REDIRECT_REPLY,
+            question_options=(),
+            session_payload=None,
+        )
 
     selected = result.selected_profiles[0]
     return RouterTurn(
@@ -233,7 +242,7 @@ class FixedProfileRouter:
     """Router that emits a fixed profile immediately, skipping confirmation."""
 
     def __init__(self, profile_name: str) -> None:
-        self._profile = load_profile(profile_name)  # validates existence
+        self._profile = load_profile(profile_name)
         self._profile_name = profile_name
 
     def advance(
@@ -241,7 +250,7 @@ class FixedProfileRouter:
         user_text: str,
         session_payload: RouterAdapterSession | None,
     ) -> RouterTurn:
-        del user_text, session_payload  # explicit: this router is stateless
+        del user_text, session_payload
         return RouterTurn(
             routing_result=RoutingResult(
                 profile_name=self._profile_name,
@@ -254,18 +263,13 @@ class FixedProfileRouter:
 
 
 class _FakeRouterOpenAIClient:
-    """Fake LLM client for browser smoke tests.
-
-    Implements the LLMClient protocol so it can be used directly by the router
-    without an adapter.
-    """
+    """Fake LLM client for browser smoke tests."""
 
     def __init__(self, profile_name: str = "subscription_recurring") -> None:
         self.profile_name = profile_name
         self._call_index = 0
 
     def chat_completion(self, **kwargs: Any) -> Any:
-        """Legacy raw-chat hook kept for the LLMClient protocol."""
         return self._create(**kwargs)
 
     def structured(
@@ -276,7 +280,6 @@ class _FakeRouterOpenAIClient:
         *,
         temperature: float = 0.0,
     ) -> T:
-        """Return positive evidence for fake routed smoke-test ideas."""
         _ = system, user, temperature
         return schema.model_validate(
             {
@@ -297,6 +300,7 @@ class _FakeRouterOpenAIClient:
         temperature: float | None = None,
         max_tokens: int | None = None,
     ) -> ToolTurnResult:
+        _ = tools, temperature, max_tokens
         response = self._create(messages=messages)
         message = response.choices[0].message
         text = (message.content or "").strip() if isinstance(message.content, str) else ""
@@ -439,6 +443,7 @@ def _latest_user_content(messages: Any) -> str:
 
 __all__ = [
     "ConversationRouter",
+    "FixedProfileRouter",
     "RouterAdapterSession",
     "RouterTurn",
     "RoutingResult",

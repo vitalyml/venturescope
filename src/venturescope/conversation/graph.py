@@ -16,10 +16,13 @@ from loguru import logger
 
 from venturescope.config import get_settings
 from venturescope.extraction.prompts import PromptBuilder
+from venturescope.llm.client import LLMClient
+from venturescope.llm.factory import build_llm
 from venturescope.planner import build_planner_graph, run_planner_step
 from venturescope.planner.schema import BusinessIdea
 from venturescope.schema.profiles import load_profile
 
+from .intake import is_off_topic_message, off_topic_redirect_reply, pending_open_router_question
 from .router_adapter import ConversationRouter
 from .state import ConversationState, Msg
 
@@ -40,8 +43,10 @@ _PATH_SEGMENT_RE = re.compile(r"^(?P<name>[a-zA-Z_]\w*)(?:\[(?P<index>\d+)\])?$"
 def build_graph(
     router: ConversationRouter,
     checkpointer: Any,
+    llm: LLMClient | None = None,
 ) -> CompiledConversationGraph:
     planner_graph = build_planner_graph(checkpointer)
+    llm_client = llm or build_llm(get_settings())
 
     def route_if_needed(state: ConversationState) -> dict[str, Any]:
         updates: dict[str, Any] = {
@@ -54,6 +59,21 @@ def build_graph(
             return updates
 
         if not state.last_user_message:
+            return updates
+
+        pending_question = pending_open_router_question(
+            state.router_session.model_dump(mode="python") if state.router_session is not None else None
+        )
+        should_guard_intake = state.router_session is None or pending_question is not None
+        if should_guard_intake and is_off_topic_message(
+            state.last_user_message, llm_client, question_text=pending_question
+        ):
+            updates.update(
+                {
+                    "assistant_reply": off_topic_redirect_reply(pending_question),
+                    "status": "active",
+                }
+            )
             return updates
 
         turn = router.advance(state.last_user_message, state.router_session)
@@ -104,8 +124,6 @@ def build_graph(
         return updates
 
     def planner_step(state: ConversationState) -> dict[str, Any]:
-        # If router emitted a clarifying question or unresolved reply, the
-        # assistant_reply is already set in route_if_needed. Skip planner work.
         if state.detected_profile is None:
             return {}
 

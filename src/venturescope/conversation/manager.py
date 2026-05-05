@@ -125,6 +125,11 @@ class ConversationManager:
             rows = ConversationRepo.list_recent(session)
             return [self._conversation_view(session, row, include_messages=False) for row in rows]
 
+    def latest_conversation_id(self) -> UUID | None:
+        with self._session_factory() as session:
+            conversation = ConversationRepo.latest(session)
+            return conversation.id if conversation is not None else None
+
     def load_history(self, conversation_id: UUID) -> ConversationView:
         with self._session_factory() as session:
             conversation = ConversationRepo.get(session, conversation_id)
@@ -158,6 +163,17 @@ class ConversationManager:
     # ------------------------------------------------------------------
     # Write-side API
     # ------------------------------------------------------------------
+
+    def delete_conversation(self, conversation_id: UUID) -> bool:
+        with self._session_factory() as session:
+            deleted = ConversationRepo.delete(session, conversation_id)
+            session.commit()
+        if deleted:
+            logger.info(
+                "conversation.deleted",
+                extra={"conversation_id": str(conversation_id)},
+            )
+        return deleted
 
     def handle_user_message(
         self,

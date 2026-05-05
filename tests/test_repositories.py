@@ -70,6 +70,28 @@ def test_conversation_list_recent_and_status(conversation_id: uuid.UUID) -> None
         assert fetched.status == "finalized"
 
 
+def test_conversation_latest_and_delete() -> None:
+    with SessionLocal() as session:
+        conv = ConversationRepo.create(session, title="delete me")
+        MessageRepo.append_user(session, conv.id, "hello")
+        session.commit()
+        conv_id = conv.id
+
+    with SessionLocal() as session:
+        latest = ConversationRepo.latest(session)
+        assert latest is not None
+        assert latest.id == conv_id
+
+    with SessionLocal() as session:
+        assert ConversationRepo.delete(session, conv_id) is True
+        session.commit()
+
+    with SessionLocal() as session:
+        assert ConversationRepo.get(session, conv_id) is None
+        assert MessageRepo.list_for(session, conv_id) == []
+        assert ConversationRepo.delete(session, conv_id) is False
+
+
 def test_set_detected_profile(conversation_id: uuid.UUID) -> None:
     with SessionLocal() as session:
         ConversationRepo.set_detected_profile(session, conversation_id, "saas", 0.87)
