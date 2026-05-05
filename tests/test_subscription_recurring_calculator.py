@@ -11,6 +11,8 @@ from venturescope.contracts import (
     ParameterStatus,
     SourceType,
     SubscriptionRecurringComputed,
+    SubscriptionRecurringTornadoRow,
+    UncertaintyRangeSource,
 )
 
 
@@ -57,6 +59,16 @@ def test_subscription_recurring_base_case_populates_computed_result() -> None:
     assert computed.summary.ltv_to_cac_ratio.value == 8.0
     assert computed.summary.cac_payback_months.value == 2.5
     assert computed.summary.ending_cash.confidence == 0.8
+    assert computed.summary.runway_months.status == ParameterStatus.UNAVAILABLE
+    assert computed.summary.runway_months.notes == (
+        "Cash does not run out within the projection horizon."
+    )
+    price_input = next(
+        input_used
+        for input_used in computed.inputs_used
+        if input_used.path == "revenue_streams[0].price_per_unit"
+    )
+    assert price_input.range_source == UncertaintyRangeSource.CONFIDENCE_POLICY
 
     assert result.computed.monthly_revenue_projection == [
         row.recognized_revenue for row in computed.monthly_rows
@@ -240,6 +252,187 @@ def test_subscription_recurring_marks_cac_metrics_not_applicable_without_paid_ac
     assert computed.summary.cac_payback_months.status == ParameterStatus.NOT_APPLICABLE
 
 
+def test_subscription_recurring_tornado_uses_confidence_policy_ranges() -> None:
+    document = _document()
+
+    result = calculate_subscription_recurring(
+        document,
+        projection_months=3,
+        monte_carlo_runs=0,
+        random_seed=42,
+    )
+
+    computed = _subscription_computed(result)
+    row = _tornado_row(
+        computed.tornado,
+        input_path="revenue_streams[0].price_per_unit",
+        metric_name="ending_cash",
+    )
+    assert row.low_input_value == pytest.approx(45.0)
+    assert row.high_input_value == pytest.approx(55.0)
+    assert row.range_source == UncertaintyRangeSource.CONFIDENCE_POLICY
+    assert row.delta_abs is not None
+    assert row.delta_abs > 0
+
+
+def test_subscription_recurring_tornado_valid_range_overrides_confidence_policy() -> None:
+    document = _document()
+    document.revenue_streams[0].price_per_unit.valid_range = (40.0, 70.0)
+
+    result = calculate_subscription_recurring(
+        document,
+        projection_months=3,
+        monte_carlo_runs=0,
+        random_seed=42,
+    )
+
+    computed = _subscription_computed(result)
+    row = _tornado_row(
+        computed.tornado,
+        input_path="revenue_streams[0].price_per_unit",
+        metric_name="ending_cash",
+    )
+    assert row.low_input_value == 40.0
+    assert row.high_input_value == 70.0
+    assert row.range_source == UncertaintyRangeSource.VALID_RANGE
+
+
+def test_subscription_recurring_monte_carlo_is_reproducible_with_seed() -> None:
+    document = _document()
+    document.core.target_runway_months = Parameter[int](
+        value=3,
+        unit="month",
+        source=SourceType.USER,
+        confidence=0.9,
+        status=ParameterStatus.FOUND,
+    )
+
+    first = calculate_subscription_recurring(
+        document,
+        projection_months=6,
+        monte_carlo_runs=200,
+        random_seed=7,
+    )
+    second = calculate_subscription_recurring(
+        document,
+        projection_months=6,
+        monte_carlo_runs=200,
+        random_seed=7,
+    )
+
+    first_mc = _subscription_computed(first).monte_carlo
+    second_mc = _subscription_computed(second).monte_carlo
+    assert first_mc is not None
+    assert second_mc is not None
+    assert first_mc.model_dump() == second_mc.model_dump()
+    assert first_mc.runs == 200
+    assert first_mc.random_seed == 7
+    assert first_mc.target_runway_months == 3
+    assert first_mc.probability_cashout_within_projection is not None
+    assert first_mc.probability_cashout_before_target is not None
+    assert {metric.metric_name for metric in first_mc.metrics} == {
+        "ending_cash",
+        "runway_months",
+        "break_even_month",
+        "ltv_to_cac_ratio",
+    }
+
+
+def test_subscription_recurring_blocks_price_per_unit_zero() -> None:
+    document = _document()
+    document.revenue_streams[0].price_per_unit = _money(0.0, unit="money/month")
+
+    result = calculate_subscription_recurring(
+        document,
+        projection_months=3,
+        monte_carlo_runs=0,
+        random_seed=42,
+    )
+
+    computed = _subscription_computed(result)
+    assert computed.status == "BLOCKED"
+    assert "revenue_streams[0].price_per_unit must be greater than zero." in computed.errors
+
+
+def test_subscription_recurring_blocks_missing_currency() -> None:
+    document = _document()
+    document.revenue_streams[0].price_per_unit.currency = None
+
+    result = calculate_subscription_recurring(
+        document,
+        projection_months=3,
+        monte_carlo_runs=0,
+        random_seed=42,
+    )
+
+    computed = _subscription_computed(result)
+    assert computed.status == "BLOCKED"
+    assert "revenue_streams[0].price_per_unit is missing currency." in computed.errors
+
+
+def test_subscription_recurring_marks_unit_economics_unavailable_with_negative_gross_margin() -> (
+    None
+):
+    document = _document()
+    document.revenue_streams[0].variable_cost_per_unit = _money(60.0, unit="money/subscriber")
+
+    result = calculate_subscription_recurring(
+        document,
+        projection_months=3,
+        monte_carlo_runs=0,
+        random_seed=42,
+    )
+
+    computed = _subscription_computed(result)
+    assert computed.status == "SUCCESS"
+    assert computed.summary.ltv.status == ParameterStatus.UNAVAILABLE
+    assert computed.summary.ltv_to_cac_ratio.status == ParameterStatus.UNAVAILABLE
+    assert computed.summary.cac_payback_months.status == ParameterStatus.UNAVAILABLE
+
+
+def test_subscription_recurring_calculates_runway_interpolation() -> None:
+    document = _document()
+    document.revenue_streams[0].units_per_month_initial = _number(10.0, unit="subscribers")
+    document.core.founding_capital = _money(1000.0, unit="money")
+
+    result = calculate_subscription_recurring(
+        document,
+        projection_months=6,
+        monte_carlo_runs=0,
+        random_seed=42,
+    )
+
+    computed = _subscription_computed(result)
+    assert computed.status == "SUCCESS"
+    assert computed.summary.runway_months.value is not None
+    assert 0 < computed.summary.runway_months.value < 1
+    assert computed.summary.runway_months.notes is None
+    assert result.computed is not None
+    assert result.computed.runway_months == pytest.approx(1000 / 3090, rel=1e-3)
+
+
+def test_subscription_recurring_blocks_target_runway_beyond_projection() -> None:
+    document = _document()
+    document.core.target_runway_months = Parameter[int](
+        value=24,
+        unit="month",
+        source=SourceType.USER,
+        confidence=0.9,
+        status=ParameterStatus.FOUND,
+    )
+
+    result = calculate_subscription_recurring(
+        document,
+        projection_months=12,
+        monte_carlo_runs=200,
+        random_seed=42,
+    )
+
+    computed = _subscription_computed(result)
+    assert computed.status == "BLOCKED"
+    assert "core.target_runway_months cannot exceed projection_months." in computed.errors
+
+
 def _document() -> BusinessDocument:
     document = BusinessDocument.empty()
     stream = document.revenue_streams[0]
@@ -282,6 +475,18 @@ def _subscription_computed(document: BusinessDocument) -> SubscriptionRecurringC
     assert document.computed is not None
     assert document.computed.subscription_recurring is not None
     return document.computed.subscription_recurring
+
+
+def _tornado_row(
+    rows: list[SubscriptionRecurringTornadoRow],
+    *,
+    input_path: str,
+    metric_name: str,
+) -> SubscriptionRecurringTornadoRow:
+    for row in rows:
+        if row.input_path == input_path and row.metric_name == metric_name:
+            return row
+    raise AssertionError(f"missing tornado row for {input_path} / {metric_name}")
 
 
 def _money(

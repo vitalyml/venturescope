@@ -100,8 +100,10 @@ class SubscriptionRecurringMonteCarloSummary(BaseModel):
     random_seed: int
     probability_cashout_within_projection: float | None = None
     probability_cashout_before_target: float | None = None
+    probability_break_even_before_cashout: float | None = None
     target_runway_months: int | None = None
     metrics: list[MonteCarloMetricSummary] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
 
 
 class SubscriptionRecurringComputed(BaseModel):

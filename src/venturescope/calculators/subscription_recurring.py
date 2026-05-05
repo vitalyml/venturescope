@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from random import Random
 from time import perf_counter
 from typing import Any, TypeVar
 
@@ -12,18 +13,23 @@ from venturescope.contracts import (
     CalculationContext,
     CalculatorRunStatus,
     FieldPatch,
+    MonteCarloMetricSummary,
     Parameter,
     ParameterStatus,
     SchemaActor,
     SourceType,
     SubscriptionRecurringComputed,
     SubscriptionRecurringInputUsed,
+    SubscriptionRecurringMonteCarloSummary,
     SubscriptionRecurringMonthlyRow,
     SubscriptionRecurringSummary,
     SubscriptionRecurringTiming,
+    SubscriptionRecurringTornadoRow,
     apply_schema_patch,
+    build_uncertainty_range,
     combine_confidences,
 )
+from venturescope.contracts.uncertainty import UncertaintyRange
 
 CALCULATOR_VERSION = "subscription_recurring:v1"
 MAX_PROJECTION_MONTHS = 60
@@ -56,7 +62,16 @@ class _Inputs:
     founding_capital: _InputValue
     capex_initial: _InputValue
     effective_tax_rate: _InputValue | None
+    target_runway_months: _InputValue | None
     used_parameters: list[_InputValue]
+
+
+@dataclass(frozen=True, slots=True)
+class _MetricSnapshot:
+    ending_cash: float | None
+    runway_months: float | None
+    break_even_month: float | None
+    ltv_to_cac_ratio: float | None
 
 
 def calculate_subscription_recurring(
@@ -84,7 +99,12 @@ def calculate_subscription_recurring(
         errors=errors,
     )
 
-    inputs = _collect_inputs(document, errors=errors, warnings=warnings)
+    inputs = _collect_inputs(
+        document,
+        projection_months=projection_months,
+        errors=errors,
+        warnings=warnings,
+    )
     if errors or inputs is None:
         computed = _blocked_result(
             document=document,
@@ -107,9 +127,20 @@ def calculate_subscription_recurring(
     rows = _build_monthly_rows(inputs, projection_months)
     base_elapsed_ms = _elapsed_ms(base_started_at)
     summary = _build_summary(inputs, rows)
+    _add_sanity_warnings(summary, inputs, warnings)
 
-    # TODO: add tornado and Monte Carlo analysis in the next implementation step.
-    warnings.append("Tornado and Monte Carlo analysis are not implemented in this step.")
+    tornado_started_at = perf_counter()
+    tornado = _build_tornado(inputs, projection_months, summary)
+    tornado_elapsed_ms = _elapsed_ms(tornado_started_at)
+
+    monte_carlo_started_at = perf_counter()
+    monte_carlo = _build_monte_carlo(
+        inputs,
+        projection_months=projection_months,
+        monte_carlo_runs=monte_carlo_runs,
+        random_seed=random_seed,
+    )
+    monte_carlo_elapsed_ms = _elapsed_ms(monte_carlo_started_at)
 
     computed = SubscriptionRecurringComputed(
         status=CalculatorRunStatus.SUCCESS,
@@ -126,11 +157,13 @@ def calculate_subscription_recurring(
         inputs_used=_inputs_used(inputs.used_parameters),
         summary=summary,
         monthly_rows=rows,
+        tornado=tornado,
+        monte_carlo=monte_carlo,
         warnings=warnings,
         timing=SubscriptionRecurringTiming(
             base_case_elapsed_ms=base_elapsed_ms,
-            tornado_elapsed_ms=None,
-            monte_carlo_elapsed_ms=None,
+            tornado_elapsed_ms=tornado_elapsed_ms,
+            monte_carlo_elapsed_ms=monte_carlo_elapsed_ms,
             total_elapsed_ms=_elapsed_ms(started_at),
         ),
     )
@@ -155,6 +188,7 @@ def _validate_runtime_settings(
 def _collect_inputs(
     document: BusinessDocument,
     *,
+    projection_months: int,
     errors: list[str],
     warnings: list[str],
 ) -> _Inputs | None:
@@ -266,7 +300,7 @@ def _collect_inputs(
     assert founding_capital is not None
     assert capex_initial is not None
 
-    _validate_non_negative(price_per_unit, errors)
+    _validate_positive(price_per_unit, errors)
     _validate_non_negative(subscribers_initial, errors)
     _validate_non_negative(variable_cost_per_unit, errors)
     _validate_non_negative(growth_rate_monthly, errors)
@@ -324,6 +358,16 @@ def _collect_inputs(
     else:
         _validate_fraction(effective_tax_rate, errors)
 
+    target_runway_months = _optional_float(
+        "core.target_runway_months",
+        document.core.target_runway_months,
+        errors=errors,
+    )
+    if target_runway_months is not None:
+        _validate_non_negative(target_runway_months, errors)
+        if target_runway_months.value > projection_months:
+            errors.append("core.target_runway_months cannot exceed projection_months.")
+
     currency = _single_currency(
         [
             price_per_unit,
@@ -361,6 +405,8 @@ def _collect_inputs(
         used_parameters.append(cac)
     if effective_tax_rate is not None:
         used_parameters.append(effective_tax_rate)
+    if target_runway_months is not None:
+        used_parameters.append(target_runway_months)
 
     return _Inputs(
         currency=currency,
@@ -378,6 +424,7 @@ def _collect_inputs(
         founding_capital=founding_capital,
         capex_initial=capex_initial,
         effective_tax_rate=effective_tax_rate,
+        target_runway_months=target_runway_months,
         used_parameters=used_parameters,
     )
 
@@ -543,6 +590,11 @@ def _resolve_churn(
     )
 
 
+def _validate_positive(input_value: _InputValue, errors: list[str]) -> None:
+    if input_value.value <= 0:
+        errors.append(f"{input_value.path} must be greater than zero.")
+
+
 def _validate_non_negative(input_value: _InputValue, errors: list[str]) -> None:
     if input_value.value < 0:
         errors.append(f"{input_value.path} must be non-negative.")
@@ -693,11 +745,7 @@ def _build_summary(
             unit="month",
             confidence=summary_confidence,
         ),
-        runway_months=_calculated_parameter(
-            _runway_months(rows),
-            unit="month",
-            confidence=summary_confidence,
-        ),
+        runway_months=_runway_months_parameter(_runway_months(rows), summary_confidence),
         median_burn_multiple=_calculated_parameter(
             _median(row.burn_multiple for row in rows),
             unit="ratio",
@@ -749,6 +797,385 @@ def _build_summary(
         )
 
     return summary
+
+
+def _build_tornado(
+    inputs: _Inputs,
+    projection_months: int,
+    base_summary: SubscriptionRecurringSummary,
+) -> list[SubscriptionRecurringTornadoRow]:
+    base_snapshot = _metric_snapshot(base_summary)
+    rows: list[SubscriptionRecurringTornadoRow] = []
+
+    for input_value in _analysis_inputs(inputs):
+        uncertainty_range = _uncertainty_range_for(input_value)
+        if uncertainty_range is None:
+            continue
+
+        low_inputs = _override_input(inputs, input_value.path, uncertainty_range.low)
+        high_inputs = _override_input(inputs, input_value.path, uncertainty_range.high)
+        low_summary = _build_summary(
+            low_inputs,
+            _build_monthly_rows(low_inputs, projection_months),
+        )
+        high_summary = _build_summary(
+            high_inputs,
+            _build_monthly_rows(high_inputs, projection_months),
+        )
+        low_snapshot = _metric_snapshot(low_summary)
+        high_snapshot = _metric_snapshot(high_summary)
+
+        rows.extend(
+            _tornado_rows_for_input(
+                input_value=input_value,
+                uncertainty_range=uncertainty_range,
+                base=base_snapshot,
+                low=low_snapshot,
+                high=high_snapshot,
+            )
+        )
+
+    return sorted(
+        rows,
+        key=lambda row: row.delta_abs if row.delta_abs is not None else -1,
+        reverse=True,
+    )
+
+
+def _tornado_rows_for_input(
+    *,
+    input_value: _InputValue,
+    uncertainty_range: UncertaintyRange,
+    base: _MetricSnapshot,
+    low: _MetricSnapshot,
+    high: _MetricSnapshot,
+) -> list[SubscriptionRecurringTornadoRow]:
+    return [
+        _tornado_row(
+            input_value=input_value,
+            uncertainty_range=uncertainty_range,
+            metric_name="ending_cash",
+            base_value=base.ending_cash,
+            low_metric_value=low.ending_cash,
+            high_metric_value=high.ending_cash,
+        ),
+        _tornado_row(
+            input_value=input_value,
+            uncertainty_range=uncertainty_range,
+            metric_name="runway_months",
+            base_value=base.runway_months,
+            low_metric_value=low.runway_months,
+            high_metric_value=high.runway_months,
+        ),
+        _tornado_row(
+            input_value=input_value,
+            uncertainty_range=uncertainty_range,
+            metric_name="break_even_month",
+            base_value=base.break_even_month,
+            low_metric_value=low.break_even_month,
+            high_metric_value=high.break_even_month,
+        ),
+    ]
+
+
+def _tornado_row(
+    *,
+    input_value: _InputValue,
+    uncertainty_range: UncertaintyRange,
+    metric_name: str,
+    base_value: float | None,
+    low_metric_value: float | None,
+    high_metric_value: float | None,
+) -> SubscriptionRecurringTornadoRow:
+    return SubscriptionRecurringTornadoRow(
+        input_path=input_value.path,
+        metric_name=metric_name,
+        base_value=base_value,
+        low_input_value=uncertainty_range.low,
+        high_input_value=uncertainty_range.high,
+        low_metric_value=low_metric_value,
+        high_metric_value=high_metric_value,
+        delta_abs=_metric_delta(base_value, low_metric_value, high_metric_value),
+        range_source=uncertainty_range.source,
+    )
+
+
+def _build_monte_carlo(
+    inputs: _Inputs,
+    *,
+    projection_months: int,
+    monte_carlo_runs: int,
+    random_seed: int,
+) -> SubscriptionRecurringMonteCarloSummary | None:
+    if monte_carlo_runs <= 0:
+        return None
+
+    ranged_inputs = [
+        (input_value, uncertainty_range)
+        for input_value in _analysis_inputs(inputs)
+        if (uncertainty_range := _uncertainty_range_for(input_value)) is not None
+    ]
+    random = Random(random_seed)
+    ending_cash_values: list[float | None] = []
+    runway_values: list[float | None] = []
+    break_even_values: list[float | None] = []
+    ltv_to_cac_values: list[float | None] = []
+    cashout_count = 0
+    cashout_before_target_count = 0
+    break_even_before_cashout_count = 0
+    target_runway_months = (
+        int(inputs.target_runway_months.value) if inputs.target_runway_months is not None else None
+    )
+
+    for _ in range(monte_carlo_runs):
+        sampled_inputs = inputs
+        for input_value, uncertainty_range in ranged_inputs:
+            sampled_inputs = _override_input(
+                sampled_inputs,
+                input_value.path,
+                random.triangular(
+                    uncertainty_range.low,
+                    uncertainty_range.high,
+                    uncertainty_range.base,
+                ),
+            )
+
+        sampled_rows = _build_monthly_rows(sampled_inputs, projection_months)
+        sampled_summary = _build_summary(sampled_inputs, sampled_rows)
+        snapshot = _metric_snapshot(sampled_summary)
+        ending_cash_values.append(snapshot.ending_cash)
+        runway_values.append(snapshot.runway_months)
+        break_even_values.append(snapshot.break_even_month)
+        ltv_to_cac_values.append(snapshot.ltv_to_cac_ratio)
+
+        cashout_month = snapshot.runway_months
+        break_even = snapshot.break_even_month
+        if cashout_month is not None:
+            cashout_count += 1
+            if target_runway_months is not None and cashout_month < target_runway_months:
+                cashout_before_target_count += 1
+        if break_even is not None and (cashout_month is None or break_even < cashout_month):
+            break_even_before_cashout_count += 1
+
+    mc_warnings: list[str] = []
+    if target_runway_months is None:
+        mc_warnings.append(
+            "Target runway was not provided; probability_cashout_before_target was not calculated."
+        )
+
+    return SubscriptionRecurringMonteCarloSummary(
+        runs=monte_carlo_runs,
+        random_seed=random_seed,
+        probability_cashout_within_projection=cashout_count / monte_carlo_runs,
+        probability_cashout_before_target=(
+            cashout_before_target_count / monte_carlo_runs
+            if target_runway_months is not None
+            else None
+        ),
+        probability_break_even_before_cashout=break_even_before_cashout_count / monte_carlo_runs,
+        target_runway_months=target_runway_months,
+        metrics=[
+            _monte_carlo_metric("ending_cash", ending_cash_values),
+            _monte_carlo_metric("runway_months", runway_values),
+            _monte_carlo_metric("break_even_month", break_even_values),
+            _monte_carlo_metric("ltv_to_cac_ratio", ltv_to_cac_values),
+        ],
+        warnings=mc_warnings,
+    )
+
+
+def _metric_snapshot(summary: SubscriptionRecurringSummary) -> _MetricSnapshot:
+    return _MetricSnapshot(
+        ending_cash=summary.ending_cash.value,
+        runway_months=summary.runway_months.value,
+        break_even_month=(
+            float(summary.break_even_month.value)
+            if summary.break_even_month.value is not None
+            else None
+        ),
+        ltv_to_cac_ratio=summary.ltv_to_cac_ratio.value,
+    )
+
+
+def _monte_carlo_metric(
+    metric_name: str,
+    values: list[float | None],
+) -> MonteCarloMetricSummary:
+    sorted_values = sorted(value for value in values if value is not None)
+    return MonteCarloMetricSummary(
+        metric_name=metric_name,
+        p05=_percentile(sorted_values, 0.05),
+        p50=_percentile(sorted_values, 0.50),
+        p95=_percentile(sorted_values, 0.95),
+        mean=sum(sorted_values) / len(sorted_values) if sorted_values else None,
+    )
+
+
+def _percentile(sorted_values: list[float], probability: float) -> float | None:
+    if not sorted_values:
+        return None
+    if len(sorted_values) == 1:
+        return sorted_values[0]
+    position = (len(sorted_values) - 1) * probability
+    lower_index = int(position)
+    upper_index = min(lower_index + 1, len(sorted_values) - 1)
+    fraction = position - lower_index
+    return (
+        sorted_values[lower_index]
+        + (sorted_values[upper_index] - sorted_values[lower_index]) * fraction
+    )
+
+
+def _analysis_inputs(inputs: _Inputs) -> list[_InputValue]:
+    values = [
+        inputs.price_per_unit,
+        inputs.subscribers_initial,
+        inputs.variable_cost_per_unit,
+        inputs.growth_rate_monthly,
+        inputs.churn_rate_monthly,
+        inputs.opex_salaries,
+        inputs.opex_rent_utilities,
+        inputs.opex_software_tools,
+        inputs.opex_marketing,
+        inputs.opex_other,
+        inputs.founding_capital,
+        inputs.capex_initial,
+    ]
+    if inputs.cac is not None:
+        values.append(inputs.cac)
+    if inputs.effective_tax_rate is not None:
+        values.append(inputs.effective_tax_rate)
+    return values
+
+
+def _uncertainty_range_for(input_value: _InputValue) -> UncertaintyRange | None:
+    lower_bound, upper_bound = _bounds_for_path(input_value.path)
+    valid_range = (
+        input_value.parameter.valid_range
+        if input_value.parameter.value == input_value.value
+        else None
+    )
+    return build_uncertainty_range(
+        base=input_value.value,
+        confidence=input_value.parameter.confidence,
+        valid_range=valid_range,
+        lower_bound=lower_bound,
+        upper_bound=upper_bound,
+    )
+
+
+def _bounds_for_path(path: str) -> tuple[float | None, float | None]:
+    if path in {
+        "customer_dynamics.monthly_churn_rate",
+        "core.effective_tax_rate",
+    }:
+        return 0.0, 1.0
+    if path == "revenue_streams[0].growth_rate_monthly":
+        return 0.0, None
+    return 0.0, None
+
+
+def _override_input(inputs: _Inputs, path: str, value: float) -> _Inputs:
+    field_name = _input_field_name(path)
+    if field_name is None:
+        return inputs
+
+    current = getattr(inputs, field_name)
+    if current is None:
+        return inputs
+    overridden_value = replace(current, value=value)
+    used_parameters = [
+        overridden_value if input_value.path == path else input_value
+        for input_value in inputs.used_parameters
+    ]
+    return replace(inputs, **{field_name: overridden_value, "used_parameters": used_parameters})
+
+
+def _input_field_name(path: str) -> str | None:
+    return {
+        "revenue_streams[0].price_per_unit": "price_per_unit",
+        "revenue_streams[0].units_per_month_initial": "subscribers_initial",
+        "revenue_streams[0].variable_cost_per_unit": "variable_cost_per_unit",
+        "revenue_streams[0].growth_rate_monthly": "growth_rate_monthly",
+        "customer_dynamics.monthly_churn_rate": "churn_rate_monthly",
+        "customer_dynamics.acquisition_cost_per_customer": "cac",
+        "core.opex_salaries_monthly": "opex_salaries",
+        "core.opex_rent_utilities_monthly": "opex_rent_utilities",
+        "core.opex_software_tools_monthly": "opex_software_tools",
+        "core.opex_marketing_monthly": "opex_marketing",
+        "core.opex_other_monthly": "opex_other",
+        "core.founding_capital": "founding_capital",
+        "core.capex_initial": "capex_initial",
+        "core.effective_tax_rate": "effective_tax_rate",
+    }.get(path)
+
+
+def _metric_delta(
+    base_value: float | None,
+    low_value: float | None,
+    high_value: float | None,
+) -> float | None:
+    if base_value is None or (low_value is None and high_value is None):
+        return None
+    candidates = [abs(value - base_value) for value in (low_value, high_value) if value is not None]
+    return max(candidates) if candidates else None
+
+
+def _runway_months_parameter(
+    runway: float | None,
+    confidence: float | None,
+) -> Parameter[float]:
+    if runway is None:
+        return Parameter[float](
+            status=ParameterStatus.UNAVAILABLE,
+            unit="month",
+            notes="Cash does not run out within the projection horizon.",
+        )
+    return _calculated_parameter(runway, unit="month", confidence=confidence)
+
+
+_GROSS_MARGIN_MIN_PCT = 0.20
+_CHURN_MONTHLY_MAX = 0.15
+_LTV_TO_CAC_MIN = 1.0
+_CAC_PAYBACK_MAX_MONTHS = 24.0
+
+
+def _add_sanity_warnings(
+    summary: SubscriptionRecurringSummary,
+    inputs: _Inputs,
+    warnings: list[str],
+) -> None:
+    gm = summary.gross_margin_pct.value
+    if gm is not None and gm < _GROSS_MARGIN_MIN_PCT:
+        warnings.append(
+            f"Gross margin is {gm:.1%}, below the {_GROSS_MARGIN_MIN_PCT:.0%} sanity threshold "
+            "for subscription businesses."
+        )
+
+    if inputs.churn_rate_monthly.value > _CHURN_MONTHLY_MAX:
+        warnings.append(
+            f"Monthly churn rate {inputs.churn_rate_monthly.value:.1%} exceeds "
+            f"the {_CHURN_MONTHLY_MAX:.0%} sanity threshold."
+        )
+
+    ltv_cac = summary.ltv_to_cac_ratio.value
+    if ltv_cac is not None and ltv_cac < _LTV_TO_CAC_MIN:
+        warnings.append(
+            f"LTV:CAC ratio {ltv_cac:.2f} is below the {_LTV_TO_CAC_MIN:.1f}:1 sanity threshold."
+        )
+
+    payback = summary.cac_payback_months.value
+    if payback is not None and payback > _CAC_PAYBACK_MAX_MONTHS:
+        warnings.append(
+            f"CAC payback {payback:.1f} months exceeds "
+            f"the {_CAC_PAYBACK_MAX_MONTHS:.0f}-month sanity threshold."
+        )
+
+    if summary.break_even_month.status == ParameterStatus.UNAVAILABLE:
+        warnings.append("Operating break-even was not reached within the projection horizon.")
+
+    if summary.runway_months.status == ParameterStatus.UNAVAILABLE:
+        warnings.append("Cash does not run out within the projection horizon.")
 
 
 def _calculated_parameter(
@@ -843,21 +1270,24 @@ def _median(values: Any) -> float | None:
 
 
 def _inputs_used(values: list[_InputValue]) -> list[SubscriptionRecurringInputUsed]:
-    return [
-        SubscriptionRecurringInputUsed(
-            path=input_value.path,
-            value=input_value.value,
-            unit=input_value.parameter.unit,
-            currency=input_value.parameter.currency,
-            source=input_value.parameter.source.value if input_value.parameter.source else None,
-            source_ref=input_value.parameter.source_ref,
-            confidence=input_value.parameter.confidence,
-            status=input_value.parameter.status.value,
-            has_components=bool(input_value.parameter.components),
-            range_source=None,
+    inputs_used: list[SubscriptionRecurringInputUsed] = []
+    for input_value in values:
+        uncertainty_range = _uncertainty_range_for(input_value)
+        inputs_used.append(
+            SubscriptionRecurringInputUsed(
+                path=input_value.path,
+                value=input_value.value,
+                unit=input_value.parameter.unit,
+                currency=input_value.parameter.currency,
+                source=input_value.parameter.source.value if input_value.parameter.source else None,
+                source_ref=input_value.parameter.source_ref,
+                confidence=input_value.parameter.confidence,
+                status=input_value.parameter.status.value,
+                has_components=bool(input_value.parameter.components),
+                range_source=uncertainty_range.source if uncertainty_range is not None else None,
+            )
         )
-        for input_value in values
-    ]
+    return inputs_used
 
 
 def _blocked_result(
