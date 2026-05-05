@@ -1,16 +1,7 @@
-"""Calculator-filled computed metrics placeholder."""
+"""Compatibility exports for computed metrics."""
 
 from __future__ import annotations
 
-from pydantic import BaseModel
+from venturescope.contracts.computed import CalculationContext, ComputedMetrics
 
-
-class ComputedMetrics(BaseModel):
-    monthly_revenue_projection: list[float] | None = None
-    monthly_costs_projection: list[float] | None = None
-    monthly_net_cash_projection: list[float] | None = None
-    break_even_month: int | None = None
-    runway_months: float | None = None
-    ltv: float | None = None
-    ltv_to_cac_ratio: float | None = None
-    payback_period_months: float | None = None
+__all__ = ["CalculationContext", "ComputedMetrics"]
