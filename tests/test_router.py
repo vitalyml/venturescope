@@ -25,7 +25,8 @@ from venturescope.router.classifier import (
     uniform_distribution,
 )
 from venturescope.router.config import GENERIC_PROFILE_NAME, LABEL_PROB_SMOOTHING
-from venturescope.router.evidence import extract_revenue_evidence
+from venturescope.router.dialog import _RelevanceCheck
+from venturescope.router.evidence import RevenueEvidence, extract_revenue_evidence
 from venturescope.router.profiles import (
     RouterProfile,
     assign_profile_labels,
@@ -62,17 +63,21 @@ def _evidence(
     user_says_no_monetization: bool = False,
     user_wants_to_stop: bool = False,
     missing_fields: list[str] | None = None,
-) -> dict:
-    return {
-        "product_known": product_known,
-        "monetization_known": monetization_known,
-        "user_says_monetization_unknown": user_says_monetization_unknown,
-        "user_says_no_monetization": user_says_no_monetization,
-        "user_wants_to_stop": user_wants_to_stop,
-        "missing_fields": missing_fields
+) -> RevenueEvidence:
+    return RevenueEvidence(
+        product_known=product_known,
+        monetization_known=monetization_known,
+        user_says_monetization_unknown=user_says_monetization_unknown,
+        user_says_no_monetization=user_says_no_monetization,
+        user_wants_to_stop=user_wants_to_stop,
+        missing_fields=missing_fields
         if missing_fields is not None
         else ([] if monetization_known or user_says_no_monetization else ["monetization"]),
-    }
+    )
+
+
+def _relevance(is_relevant: bool = True) -> _RelevanceCheck:
+    return _RelevanceCheck(is_relevant=is_relevant)
 
 
 def _profile_scores(session, primary_profile: str, primary_score: int = 80) -> list[dict]:
@@ -504,7 +509,7 @@ def test_classify_is_blocked_when_monetization_is_missing() -> None:
                 "call_2",
             ),
         ],
-        structured_responses=[_evidence(monetization_known=False)],
+        structured_responses=[_relevance(), _evidence(monetization_known=False)],
     )
 
     step = continue_router_dialog(session, client=client)
@@ -546,7 +551,7 @@ def test_submit_final_answer_is_blocked_when_monetization_is_missing() -> None:
                 "call_2",
             ),
         ],
-        structured_responses=[_evidence(monetization_known=False)],
+        structured_responses=[_relevance(), _evidence(monetization_known=False)],
     )
 
     step = continue_router_dialog(session, client=client)
@@ -690,7 +695,7 @@ def test_product_only_followup_asks_monetization_instead_of_resolved_profile() -
                 "call_2",
             ),
         ],
-        structured_responses=[_evidence(monetization_known=False)],
+        structured_responses=[_relevance(), _evidence(monetization_known=False)],
     )
 
     step = continue_router_dialog(
@@ -840,6 +845,7 @@ def test_step_mode_accepts_option_answer_and_completes() -> None:
             ),
         ],
         structured_responses=[
+            _relevance(),
             _evidence(monetization_known=True),
             _evidence(monetization_known=True),
             _evidence(monetization_known=True),
@@ -908,6 +914,7 @@ def test_step_mode_accepts_free_text_answer_and_completes() -> None:
             ),
         ],
         structured_responses=[
+            _relevance(),
             _evidence(monetization_known=True),
             _evidence(monetization_known=True),
             _evidence(monetization_known=True),
