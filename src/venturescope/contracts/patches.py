@@ -173,10 +173,12 @@ def _set_child(parent: Any, raw_segment: str, payload: Any) -> None:
 def _coerce_payload(current: Any, payload: Any, *, field_name: str) -> Any:
     if isinstance(current, Parameter):
         if isinstance(payload, Parameter):
-            return payload
+            return _reset_stale_components_aggregation_validity(current, payload)
         if isinstance(payload, Mapping):
-            return type(current).model_validate(dict(payload))
-        return type(current).model_validate({"value": payload})
+            next_parameter = type(current).model_validate(dict(payload))
+            return _reset_stale_components_aggregation_validity(current, next_parameter)
+        next_parameter = type(current).model_validate({"value": payload})
+        return _reset_stale_components_aggregation_validity(current, next_parameter)
 
     if field_name == "calculation_context":
         if payload is None or isinstance(payload, CalculationContext):
@@ -189,6 +191,18 @@ def _coerce_payload(current: Any, payload: Any, *, field_name: str) -> Any:
         return type(current).model_validate(payload)
 
     return payload
+
+
+def _reset_stale_components_aggregation_validity(
+    current: Parameter[Any],
+    next_parameter: Parameter[Any],
+) -> Parameter[Any]:
+    if (
+        current.components != next_parameter.components
+        or current.aggregation != next_parameter.aggregation
+    ):
+        next_parameter.components_aggregation_valid = None
+    return next_parameter
 
 
 def _parse_segment(raw_segment: str) -> tuple[str, int | None]:

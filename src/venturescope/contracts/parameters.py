@@ -6,7 +6,7 @@ from datetime import date, datetime
 from enum import Enum
 from typing import Generic, TypeVar
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 
 class SourceType(str, Enum):
@@ -33,10 +33,25 @@ class GrowthPattern(str, Enum):
     FLAT = "FLAT"
 
 
+class ParameterAggregation(str, Enum):
+    SUM = "SUM"
+    AVERAGE = "AVERAGE"
+    WEIGHTED_AVERAGE = "WEIGHTED_AVERAGE"
+    MIN = "MIN"
+    MAX = "MAX"
+
+
 T = TypeVar("T")
+ComponentAttributeValue = str | int | float | bool
 
 
-class Parameter(BaseModel, Generic[T]):
+class AtomicParameter(BaseModel, Generic[T]):
+    """Parameter metadata without nested components.
+
+    Used inside one-level component breakdowns so components can carry
+    provenance without making Parameter recursively composite.
+    """
+
     value: T | None = None
     unit: str | None = None
     currency: str | None = None
@@ -70,9 +85,36 @@ class Parameter(BaseModel, Generic[T]):
         return value
 
 
+class ParameterComponent(BaseModel):
+    key: str
+    label: AtomicParameter[str] = Field(default_factory=lambda: AtomicParameter[str]())
+    category: AtomicParameter[str] = Field(default_factory=lambda: AtomicParameter[str]())
+    value: AtomicParameter[float] = Field(default_factory=lambda: AtomicParameter[float]())
+    attributes: dict[str, AtomicParameter[ComponentAttributeValue]] = Field(default_factory=dict)
+    notes: str | None = None
+
+    @field_validator("key")
+    @classmethod
+    def validate_key(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("component key must not be empty")
+        return normalized
+
+
+class Parameter(AtomicParameter[T], Generic[T]):
+    aggregation: ParameterAggregation | None = None
+    components_aggregation_valid: bool | None = None
+    components: list[ParameterComponent] = Field(default_factory=list)
+
+
 __all__ = [
+    "AtomicParameter",
+    "ComponentAttributeValue",
     "GrowthPattern",
     "Parameter",
+    "ParameterAggregation",
+    "ParameterComponent",
     "ParameterStatus",
     "SourceType",
 ]

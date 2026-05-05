@@ -19,6 +19,8 @@ This module owns the future domain contracts:
 - `BusinessDocument` as the gradually filled business document.
 - `BusinessSchema` as a temporary compatibility alias.
 - `Parameter` and related provenance/status/source primitives.
+- `AtomicParameter`, `ParameterComponent`, and one-level parameter component
+  decomposition for aggregate values.
 - `ComputedMetrics` and `CalculationContext`.
 - `FieldPatch`, `BusinessSchemaPatch`, `SchemaPatchResult`.
 - `ProfileSpec` and field policy models.
@@ -34,6 +36,17 @@ This module owns the future domain contracts:
   through patch/updater APIs.
 - Do not make profile-specific Pydantic document classes for MVP. Profiles are
   masks/policies over one superset document.
+- Do not make `Parameter` recursively composite. Component breakdowns are one
+  level only: `Parameter.components` contains `ParameterComponent`, whose fields
+  use `AtomicParameter`.
+- `Parameter.value` remains the canonical aggregate value consumed by
+  calculators. Components explain or support the aggregate; they do not replace
+  `value`.
+- Patch paths should target whole parameters or document-level fields, not
+  parameter subfields such as `.value`, `.confidence`, or component internals.
+- If `components` or `aggregation` changes, patching resets
+  `components_aggregation_valid` to `None`; recalculation/verification may mark
+  it `True` or `False` in a later patch.
 
 ## MIGRATION RULES
 
@@ -49,7 +62,7 @@ This module owns the future domain contracts:
 Focused changes here should run:
 
 ```bash
-poetry run pytest tests/test_schema.py tests/test_merge.py tests/test_extractor.py -q
+poetry run pytest tests/test_contracts.py tests/test_schema.py tests/test_merge.py tests/test_extractor.py -q
 ```
 
 If graph behavior is touched, also run:

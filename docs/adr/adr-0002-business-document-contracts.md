@@ -218,6 +218,47 @@ effective_period_end: date | None = None
 period_label: str | None = None
 ```
 
+`Parameter` also supports one-level decomposition for aggregate values such as
+initial CAPEX, monthly OPEX, or revenue assumptions.
+
+The canonical aggregate remains in `Parameter.value`. Optional components are
+attached to the same parameter:
+
+```python
+class ParameterComponent(BaseModel):
+    key: str
+    label: AtomicParameter[str]
+    category: AtomicParameter[str]
+    value: AtomicParameter[float]
+    attributes: dict[str, AtomicParameter[str | int | float | bool]]
+    notes: str | None = None
+
+
+class Parameter(AtomicParameter[T], Generic[T]):
+    aggregation: ParameterAggregation | None = None
+    components_aggregation_valid: bool | None = None
+    components: list[ParameterComponent] = []
+```
+
+Components use `AtomicParameter`, not `Parameter`, so each component value can
+carry source, confidence, dates, unit, currency, and notes without allowing
+recursive component trees.
+
+`components_aggregation_valid` records whether the aggregate `Parameter.value`
+has been checked against the current components and aggregation. `True` means
+consistent, `False` means checked and inconsistent, and `None` means unchecked,
+not applicable, or stale.
+
+The patch updater invalidates this flag by resetting it to `None` when
+components or aggregation change. Verification/recalculation can then write a
+follow-up patch that marks the current decomposition valid or invalid.
+
+If an agent first captures a parameter as a single value and later decomposes it,
+it patches the same whole parameter path with the aggregate plus components. For
+example, `core.capex_initial.value` stays the calculator-facing total while
+`core.capex_initial.components` can explain renovation, equipment, furniture, and
+other line items.
+
 Currency uses normalized ISO 4217 uppercase codes, for example `USD`, `EUR`, and
 `RSD`.
 

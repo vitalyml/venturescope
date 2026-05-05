@@ -8,8 +8,11 @@ from venturescope.contracts.core import CoreSchema
 from venturescope.contracts.customer_dynamics import CustomerDynamics
 from venturescope.contracts.ownership import SchemaActor
 from venturescope.contracts.parameters import (
+    AtomicParameter,
     GrowthPattern,
     Parameter,
+    ParameterAggregation,
+    ParameterComponent,
     ParameterStatus,
     SourceType,
 )
@@ -40,7 +43,10 @@ __all__ = [
     "FieldPatch",
     "FieldPolicy",
     "GrowthPattern",
+    "AtomicParameter",
     "Parameter",
+    "ParameterAggregation",
+    "ParameterComponent",
     "ParameterStatus",
     "ProfileSpec",
     "RevenueStream",

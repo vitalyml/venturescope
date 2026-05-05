@@ -243,6 +243,83 @@ effective_period_end: date | None = None
 period_label: str | None = None
 ```
 
+Add one-level decomposition support:
+
+```python
+class AtomicParameter(BaseModel, Generic[T]):
+    value: T | None = None
+    unit: str | None = None
+    currency: str | None = None
+    source: SourceType | None = None
+    source_ref: str | None = None
+    confidence: float | None = None
+    status: ParameterStatus = ParameterStatus.MISSING
+    collected_at_iteration: int | None = None
+    is_high_impact: bool = False
+    updated_at: datetime | None = None
+    effective_period_start: date | None = None
+    effective_period_end: date | None = None
+    period_label: str | None = None
+    notes: str | None = None
+
+
+class ParameterComponent(BaseModel):
+    key: str
+    label: AtomicParameter[str]
+    category: AtomicParameter[str]
+    value: AtomicParameter[float]
+    attributes: dict[str, AtomicParameter[str | int | float | bool]]
+    notes: str | None = None
+
+
+class Parameter(AtomicParameter[T], Generic[T]):
+    aggregation: ParameterAggregation | None = None
+    components_aggregation_valid: bool | None = None
+    components: list[ParameterComponent] = []
+```
+
+`Parameter.value` remains the canonical aggregate value consumed by calculators.
+When `components` is non-empty, the parameter is decomposed for explanation,
+acquisition, or later recalculation. Components deliberately use
+`AtomicParameter`, not `Parameter`, so decomposition is one level only.
+
+`components_aggregation_valid` records whether `Parameter.value` has been
+checked against the current `components` under the current `aggregation`:
+
+- `True`: checked and consistent,
+- `False`: checked and inconsistent,
+- `None`: not checked, not applicable, or stale.
+
+Patch application resets `components_aggregation_valid` to `None` whenever the
+parameter's `components` or `aggregation` changes. A later patch can mark it
+valid or invalid after recalculation/verification.
+
+Example:
+
+```json
+{
+  "value": 54000,
+  "unit": "money",
+  "currency": "EUR",
+  "source": "CALCULATED",
+  "aggregation": "SUM",
+  "components_aggregation_valid": true,
+  "components": [
+    {
+      "key": "renovation",
+      "label": {"value": "Renovation", "source": "USER"},
+      "value": {
+        "value": 30000,
+        "unit": "money",
+        "currency": "EUR",
+        "source": "USER",
+        "confidence": 0.8
+      }
+    }
+  ]
+}
+```
+
 ### Confidence
 
 Validate confidence remains in `[0.0, 1.0]`.

@@ -63,7 +63,8 @@ User browser
 | Change DB schema | `db/models.py`, `alembic/` |
 | Change business document contract | `src/venturescope/contracts/IMPLEMENTATION.md`, `docs/adr/adr-0002-business-document-contracts.md` |
 | Change extraction logic or prompts | `extraction/` |
-| Change schema fields or profiles | `schema/`, `schema/profiles/` |
+| Change schema fields | `contracts/` first; `schema/` is a compatibility re-export layer |
+| Change profile JSON | `schema/profiles/` |
 | Change routing / classifier | `router/` |
 | Change LLM behaviour | `llm/` |
 | Add config variable | `config.py`, `.env.example` |
@@ -78,8 +79,8 @@ User browser
 | `build_graph` / `run_turn` | `conversation/graph.py` | LangGraph state machine and invocation wrapper |
 | `ConversationState` | `conversation/state.py` | Checkpointer-owned runtime state |
 | `Conversation`, `Message`, `SchemaSnapshot` | `db/models.py` | SQL ORM for product-facing records |
-| `BusinessSchema` | `schema/business.py` | Top-level financial schema with `completeness()` |
-| `BusinessDocument` | `src/venturescope/contracts/business.py` | Shared business document contract; `BusinessSchema` remains a compatibility alias during migration |
+| `BusinessDocument` | `src/venturescope/contracts/business.py` | Canonical shared business document contract |
+| `BusinessSchema` | `schema/business.py` | Compatibility alias for `BusinessDocument` during migration |
 | `BusinessSchemaExtractor` | `extraction/extractor.py` | Structured LLM extraction + deep-merge + validation |
 | `SchemaDialogRouter` | `conversation/router_adapter.py` | Wraps `router/` into `ConversationRouter` protocol |
 | `Settings` / `get_settings` | `config.py` | Single configuration source |
@@ -199,22 +200,30 @@ Current direction:
 - Conversation runtime state stays in LangGraph/conversation state, not in the
   business document.
 - Modules propose field patches; they do not mutate the document directly.
+- `Parameter[T]` is the canonical business claim wrapper: `value` is the
+  calculator-facing aggregate, with provenance, confidence, source, status,
+  dates, unit, currency, and notes.
+- Aggregate parameters may use one-level decomposition:
+  `Parameter.components: list[ParameterComponent]`. Components use
+  `AtomicParameter`, not `Parameter`, so recursive component trees are not
+  allowed.
+- `Parameter.components_aggregation_valid` records whether the aggregate
+  `value` has been checked against current `components` and `aggregation`;
+  patching resets it to `None` when components or aggregation change.
+- Patch paths target whole parameters or document-level fields, not parameter
+  subfields such as `.value`, `.confidence`, or component internals.
 
-### `schema/` — current business data model
+### `schema/` — compatibility exports and profile JSON
 
-Pydantic models defining the financial schema collected during conversations.
-This is the current implementation location, but it is scheduled to become a
-compatibility re-export layer for `contracts/`.
+Temporary compatibility layer for legacy imports. Real Pydantic model
+definitions live in `contracts/`; `schema/` re-exports them while internal
+imports migrate. Profile JSON files still live in `schema/profiles/`.
 
 | File | Role |
 |---|---|
-| `business.py` | `BusinessSchema` — top-level model with `core`, `revenue_streams`, `customer_dynamics`, `computed`. `completeness()` counts filled `Parameter` fields. |
-| `core.py` | `CoreSchema` — founding capital, team size, operating costs, capex. |
-| `revenue.py` | `RevenueStream` — price per unit, units per month, variable cost. |
-| `customer_dynamics.py` | `CustomerDynamics` — churn rate, acquisition cost. |
-| `computed.py` | `ComputedMetrics` — derived metrics; never written by extraction (merge skips this key). |
-| `base.py` | `Parameter[T]` — wrapper for schema fields with `value`, `unit`, `status` (`MISSING`/`PROVIDED`/`ESTIMATED`). |
-| `profiles/` | JSON files, one per business profile. Each file has `name`, `display_name`, `critical_parameters` (dot-path list), `suggested_question_order`, `terminology`. |
+| `business.py` | Re-exports `BusinessDocument` and `BusinessSchema` alias. |
+| `core.py`, `revenue.py`, `customer_dynamics.py`, `computed.py`, `base.py` | Re-export compatibility modules for contract models. |
+| `profiles/` | Legacy JSON files, one per business profile. Each file has `name`, `display_name`, `critical_parameters` / `required_parameters`, `suggested_question_order` / `question_order`, and `terminology`. |
 
 `ConversationState.FIELD_TO_PATH` maps question field names (e.g. `"price_per_unit"`) to `BusinessSchema` dot-paths (e.g. `"revenue_streams[0].price_per_unit"`).
 

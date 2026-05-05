@@ -7,8 +7,11 @@ from venturescope.contracts.computed import CalculationContext, ComputedMetrics
 from venturescope.contracts.core import CoreSchema
 from venturescope.contracts.customer_dynamics import CustomerDynamics
 from venturescope.contracts.parameters import (
+    AtomicParameter,
     GrowthPattern,
     Parameter,
+    ParameterAggregation,
+    ParameterComponent,
     ParameterStatus,
     SourceType,
 )
@@ -22,7 +25,10 @@ __all__ = [
     "CoreSchema",
     "CustomerDynamics",
     "GrowthPattern",
+    "AtomicParameter",
     "Parameter",
+    "ParameterAggregation",
+    "ParameterComponent",
     "ParameterStatus",
     "RevenueStream",
     "SourceType",

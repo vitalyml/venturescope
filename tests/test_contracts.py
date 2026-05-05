@@ -6,12 +6,15 @@ import pytest
 from pydantic import ValidationError
 
 from venturescope.contracts import (
+    AtomicParameter,
     BusinessDocument,
     BusinessSchema,
     BusinessSchemaPatch,
     CalculationContext,
     FieldPatch,
     Parameter,
+    ParameterAggregation,
+    ParameterComponent,
     SchemaActor,
     SourceType,
     apply_schema_patch,
@@ -55,6 +58,193 @@ def test_parameter_rejects_invalid_currency(currency: str) -> None:
 def test_parameter_confidence_still_validates() -> None:
     with pytest.raises(ValidationError):
         Parameter(confidence=1.5)
+
+
+def test_parameter_can_store_one_level_components() -> None:
+    parameter = Parameter[float](
+        value=54_000,
+        unit="money",
+        currency="EUR",
+        source=SourceType.CALCULATED,
+        confidence=0.74,
+        aggregation=ParameterAggregation.SUM,
+        components_aggregation_valid=True,
+        components=[
+            ParameterComponent(
+                key="renovation",
+                label=AtomicParameter[str](
+                    value="Renovation",
+                    source=SourceType.USER,
+                    confidence=0.95,
+                ),
+                value=AtomicParameter[float](
+                    value=30_000,
+                    unit="money",
+                    currency="EUR",
+                    source=SourceType.USER,
+                    confidence=0.8,
+                ),
+            ),
+            ParameterComponent(
+                key="coffee_machine",
+                label=AtomicParameter[str](value="Coffee machine", source=SourceType.USER),
+                value=AtomicParameter[float](
+                    value=12_000,
+                    unit="money",
+                    currency="EUR",
+                    source=SourceType.WEB,
+                    source_ref="vendor_quote:coffee_machine",
+                    confidence=0.72,
+                ),
+                attributes={
+                    "vendor": AtomicParameter[str | int | float | bool](
+                        value="La Marzocco",
+                        source=SourceType.WEB,
+                        confidence=0.7,
+                    )
+                },
+            ),
+        ],
+    )
+
+    assert parameter.value == 54_000
+    assert parameter.aggregation == ParameterAggregation.SUM
+    assert parameter.components_aggregation_valid is True
+    assert parameter.components[0].value.value == 30_000
+    assert parameter.components[0].value.source == SourceType.USER
+    assert parameter.components[1].attributes["vendor"].value == "La Marzocco"
+    assert not hasattr(parameter.components[0].value, "components")
+
+
+def test_acquisition_patch_can_decompose_capex_parameter() -> None:
+    document = BusinessDocument.empty()
+    patch = BusinessSchemaPatch(
+        actor=SchemaActor.ACQUISITION,
+        changes=[
+            FieldPatch(
+                path="core.capex_initial",
+                payload={
+                    "value": 54_000,
+                    "unit": "money",
+                    "currency": "EUR",
+                    "source": "CALCULATED",
+                    "confidence": 0.74,
+                    "status": "CALCULATED",
+                    "aggregation": "SUM",
+                    "components": [
+                        {
+                            "key": "renovation",
+                            "label": {
+                                "value": "Renovation",
+                                "source": "USER",
+                                "confidence": 0.95,
+                            },
+                            "value": {
+                                "value": 30_000,
+                                "unit": "money",
+                                "currency": "EUR",
+                                "source": "USER",
+                                "confidence": 0.8,
+                            },
+                        },
+                        {
+                            "key": "furniture",
+                            "label": {"value": "Furniture", "source": "USER"},
+                            "value": {
+                                "value": 12_000,
+                                "unit": "money",
+                                "currency": "EUR",
+                                "source": "DEFAULT",
+                                "confidence": 0.55,
+                            },
+                        },
+                    ],
+                },
+            )
+        ],
+    )
+
+    result = apply_schema_patch(document, patch)
+
+    assert result.accepted
+    capex = result.new_document.core.capex_initial
+    assert capex.value == 54_000
+    assert capex.status == "CALCULATED"
+    assert capex.aggregation == ParameterAggregation.SUM
+    assert [component.key for component in capex.components] == ["renovation", "furniture"]
+    assert capex.components[0].label.value == "Renovation"
+    assert capex.components[0].value.value == 30_000
+    assert capex.components[0].value.confidence == 0.8
+    assert result.new_document.schema_revision == 1
+    assert result.new_document.input_revision == 1
+
+
+def test_patch_resets_component_aggregation_validity_when_components_change() -> None:
+    document = BusinessDocument.empty()
+    document.core.capex_initial = Parameter[float](
+        value=42_000,
+        unit="money",
+        currency="EUR",
+        source=SourceType.CALCULATED,
+        aggregation=ParameterAggregation.SUM,
+        components_aggregation_valid=True,
+        components=[
+            ParameterComponent(
+                key="renovation",
+                value=AtomicParameter[float](value=30_000, unit="money", currency="EUR"),
+            )
+        ],
+    )
+    payload = document.core.capex_initial.model_dump(mode="python")
+    payload["value"] = 54_000
+    payload["components"].append(
+        {
+            "key": "furniture",
+            "value": {"value": 12_000, "unit": "money", "currency": "EUR"},
+        }
+    )
+    payload["components_aggregation_valid"] = True
+    patch = BusinessSchemaPatch(
+        actor=SchemaActor.ACQUISITION,
+        changes=[FieldPatch(path="core.capex_initial", payload=payload)],
+    )
+
+    result = apply_schema_patch(document, patch)
+
+    assert result.accepted
+    assert result.new_document.core.capex_initial.components_aggregation_valid is None
+
+
+def test_patch_can_mark_component_aggregation_valid_after_components_are_stable() -> None:
+    document = BusinessDocument.empty()
+    document.core.capex_initial = Parameter[float](
+        value=42_000,
+        unit="money",
+        currency="EUR",
+        source=SourceType.CALCULATED,
+        aggregation=ParameterAggregation.SUM,
+        components=[
+            ParameterComponent(
+                key="renovation",
+                value=AtomicParameter[float](value=30_000, unit="money", currency="EUR"),
+            ),
+            ParameterComponent(
+                key="furniture",
+                value=AtomicParameter[float](value=12_000, unit="money", currency="EUR"),
+            ),
+        ],
+    )
+    payload = document.core.capex_initial.model_dump(mode="python")
+    payload["components_aggregation_valid"] = True
+    patch = BusinessSchemaPatch(
+        actor=SchemaActor.ACQUISITION,
+        changes=[FieldPatch(path="core.capex_initial", payload=payload)],
+    )
+
+    result = apply_schema_patch(document, patch)
+
+    assert result.accepted
+    assert result.new_document.core.capex_initial.components_aggregation_valid is True
 
 
 def test_profile_name_sync_from_legacy_field() -> None:
