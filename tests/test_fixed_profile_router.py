@@ -5,10 +5,10 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterator
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
+from venturescope import config as app_config
 from venturescope.config import get_settings
 from venturescope.conversation.checkpointer import (
     build_checkpointer,
@@ -24,8 +24,10 @@ from venturescope.conversation.router_adapter import (
 )
 from venturescope.db.engine import SessionLocal, get_engine
 from venturescope.db.models import Base, Conversation
-from venturescope.extraction import BusinessSchemaExtractor
 from venturescope.llm.fake_client import FakeLLMClient
+from venturescope.planner import agent as planner_agent
+from venturescope.planner.config import get_planner_settings
+from venturescope.planner.schema import PlannerDecision
 
 
 def test_fixed_router_shape() -> None:
@@ -116,15 +118,34 @@ def _wipe_conversation(conversation_id: uuid.UUID) -> None:
             session.commit()
 
 
-def test_fixed_router_skips_confirmation_in_manager() -> None:
+def test_fixed_router_skips_confirmation_in_manager(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VENTURESCOPE_FAKE_LLM", "1")
+    app_config.get_settings.cache_clear()
+    get_planner_settings.cache_clear()
+    planner_agent._llm.cache_clear()
+    monkeypatch.setattr(
+        planner_agent,
+        "_llm",
+        lambda: FakeLLMClient(
+            structured_responses=[
+                PlannerDecision(
+                    action="ask_user",
+                    target_field="core.region",
+                    user_question="Which region or country are you focused on?",
+                    reasoning="user-only field",
+                ),
+            ]
+        ),
+    )
+
     settings = get_settings()
     pool = build_checkpointer_pool(settings)
     checkpointer = build_checkpointer(pool)
-    fake_llm = FakeLLMClient()
-    extractor = BusinessSchemaExtractor(fake_llm)
-    router: Any = FixedProfileRouter("generic")
-    graph = build_graph(fake_llm, router, extractor, checkpointer)
-    manager = ConversationManager(SessionLocal, graph, pool, fake_llm, router, extractor)
+    router = FixedProfileRouter("generic")
+    graph = build_graph(router, checkpointer)
+    manager = ConversationManager(SessionLocal, graph, pool, router)
 
     conversation_id: uuid.UUID | None = None
     try:

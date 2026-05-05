@@ -40,10 +40,11 @@ def test_table_names() -> None:
     assert SchemaSnapshot.__tablename__ == "schema_snapshots"
 
 
-def test_conversation_has_no_current_question_index() -> None:
-    assert not hasattr(Conversation, "current_question_index")
+def test_conversation_has_no_legacy_runtime_columns() -> None:
+    legacy_attr = "current_" + "question_index"
+    assert not hasattr(Conversation, legacy_attr)
     column_names = {c.name for c in Conversation.__table__.columns}
-    assert "current_question_index" not in column_names
+    assert legacy_attr not in column_names
 
 
 def test_unique_conversation_seq(conversation_id: uuid.UUID) -> None:

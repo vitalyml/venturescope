@@ -1,7 +1,11 @@
+from __future__ import annotations
+
 from datetime import date
-from typing import Literal, TypedDict
+from typing import Any, Literal, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from venturescope.schema.base import SourceType
 
 FieldSource = Literal["web", "user", "either"]
 Action = Literal["search", "reflect", "ask_user", "finish"]
@@ -24,41 +28,13 @@ class BusinessIdea(BaseModel):
 
 
 class FieldEvidence(BaseModel):
-    value: float
+    value: str | float | int
     unit: str | None = None
+    source: SourceType = SourceType.USER
     source_url: str | None = None
     source_date: date | None = None
     confidence: Confidence = "medium"
     note: str | None = None
-
-
-class BusinessPlan(BaseModel):
-    """Raw inputs the ReAct loop fills. Derived metrics are computed downstream."""
-
-    unit_price: FieldEvidence | None = Field(default=None, json_schema_extra={"source": "web"})
-    cogs_per_unit: FieldEvidence | None = Field(default=None, json_schema_extra={"source": "web"})
-    expected_monthly_volume: FieldEvidence | None = Field(
-        default=None, json_schema_extra={"source": "web"}
-    )
-    monthly_fixed_costs: FieldEvidence | None = Field(
-        default=None, json_schema_extra={"source": "web"}
-    )
-    initial_capex: FieldEvidence | None = Field(
-        default=None, json_schema_extra={"source": "either"}
-    )
-
-    def missing(self) -> list[str]:
-        return [name for name in self.model_fields if getattr(self, name) is None]
-
-    @classmethod
-    def field_source(cls, name: str) -> FieldSource:
-        info = cls.model_fields[name]
-        extra = info.json_schema_extra or {}
-        return extra.get("source", "web") if isinstance(extra, dict) else "web"  # type: ignore[return-value]
-
-    @classmethod
-    def all_fields(cls) -> list[str]:
-        return list(cls.model_fields.keys())
 
 
 class Attempt(BaseModel):
@@ -96,7 +72,11 @@ class SearchResult(BaseModel):
 class PlannerDecision(BaseModel):
     action: Action
     target_field: str | None = Field(
-        default=None, description="One of BusinessPlan field names; required for search/ask_user"
+        default=None,
+        description=(
+            "BusinessSchema dotted path (e.g. 'revenue_streams[0].price_per_unit'); "
+            "required for search/ask_user"
+        ),
     )
     search_query: str | None = Field(default=None, description="Required when action=search")
     user_question: str | None = Field(default=None, description="Required when action=ask_user")
@@ -104,9 +84,16 @@ class PlannerDecision(BaseModel):
         default="",
         description="One sentence on why this action — diagnostic only, safe to leave empty",
     )
+    suggested_answers: list[str] = Field(
+        default_factory=list,
+        max_length=6,
+        description=(
+            "Optional clickable suggestions for ask_user actions; planner may emit empty list"
+        ),
+    )
 
     @model_validator(mode="after")
-    def _check_required(self) -> "PlannerDecision":
+    def _check_required(self) -> PlannerDecision:
         if self.action == "search":
             if not self.search_query or not self.target_field:
                 raise ValueError("action=search requires both search_query and target_field")
@@ -118,7 +105,10 @@ class PlannerDecision(BaseModel):
 
 class State(TypedDict):
     idea: BusinessIdea
-    plan: BusinessPlan
+    schema: dict[str, Any]
+    profile_name: str
+    terminology: dict[str, str]
+    critical_parameters: list[str]
     decision: PlannerDecision | None
     last_observation: SearchResult | None
     last_user_answer: str | None
@@ -126,3 +116,22 @@ class State(TypedDict):
     attempts: dict[str, list[Attempt]]
     iterations: int
     status: Status
+
+
+class PlannerState(BaseModel):
+    """Pydantic mirror of the State TypedDict for serializer registration."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    idea: BusinessIdea
+    schema_: dict[str, Any] = Field(default_factory=dict, alias="schema")
+    profile_name: str = ""
+    terminology: dict[str, str] = Field(default_factory=dict)
+    critical_parameters: list[str] = Field(default_factory=list)
+    decision: PlannerDecision | None = None
+    last_observation: SearchResult | None = None
+    last_user_answer: str | None = None
+    notes: list[str] = Field(default_factory=list)
+    attempts: dict[str, list[Attempt]] = Field(default_factory=dict)
+    iterations: int = 0
+    status: Status = "running"

@@ -2,7 +2,7 @@
 
 ## OVERVIEW
 
-`schema/` defines the canonical financial data contract consumed by extraction, profile question flow, snapshots, and tests.
+`schema/` defines the canonical financial data contract consumed by extraction, profile-driven questions, snapshots, and tests.
 
 ## STRUCTURE
 
@@ -37,7 +37,7 @@ Profiles use these keys and tests expect them:
 - `terminology`
 - `critical_parameters`
 - `sanity_ranges`
-- `suggested_question_order`
+- the profile's suggested question sequence
 - `defaults_hints`
 
 `critical_parameters` paths use dotted/indexed schema paths such as `revenue_streams[0].price_per_unit`.

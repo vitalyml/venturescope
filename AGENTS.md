@@ -14,16 +14,17 @@ VentureScope is a Poetry-managed Python 3.12 Streamlit app for explainable start
 .
 ├── src/venturescope/app.py          # Streamlit runtime entry point
 ├── src/venturescope/config.py       # cached Settings from .env + env vars
-├── src/venturescope/conversation/   # orchestration, graph, checkpointer setup
+├── src/venturescope/conversation/   # orchestration, outer graph, checkpointer setup
+├── src/venturescope/planner/        # nested subgraph for iterative extraction & search
 ├── src/venturescope/db/             # SQLAlchemy public-schema models/repos
-├── src/venturescope/extraction/     # prompt + structured extraction + merge
+├── src/venturescope/extraction/     # prompt utilities & core extractor (used by planner)
 ├── src/venturescope/llm/            # fake/real LLM client abstraction
 ├── src/venturescope/router/         # stub/fixed profile router abstraction
 ├── src/venturescope/schema/         # Pydantic BusinessSchema + profile JSON
 ├── alembic/                         # public-schema migrations only
 ├── infra/compose/                   # dev Postgres compose file
 ├── tests/e2e/                       # Playwright + live Streamlit/Postgres
-└── docs/adr/                        # state-ownership architecture decisions
+└── docs/adr/                        # architecture decision records
 ```
 
 ## WHERE TO LOOK
@@ -32,10 +33,12 @@ VentureScope is a Poetry-managed Python 3.12 Streamlit app for explainable start
 |---|---|---|
 | Run the app | `src/venturescope/app.py`, `Makefile` | `make run` starts Postgres first, then Streamlit. |
 | Add config | `src/venturescope/config.py`, `.env.example` | Use `VENTURESCOPE_` prefix except `OPENAI_API_KEY`. |
-| Change chat flow | `src/venturescope/conversation/graph.py` | Linear graph: classify → extract → stop → reply → advance. |
+| Change chat flow | `src/venturescope/conversation/graph.py` | Linear outer graph: route -> planner -> persist. |
+| Change planner behavior | `src/venturescope/planner/agent.py` | Nested subgraph logic: research -> propose -> ask. |
+| Add planner search | `src/venturescope/planner/search.py` | Extension point for search tools; currently `NoopSearch`. |
 | Change turn persistence | `src/venturescope/conversation/manager.py`, `src/venturescope/db/repositories.py` | Manager owns transaction choreography; repos are session-scoped helpers. |
 | Change DB schema | `src/venturescope/db/models.py`, `alembic/` | Alembic manages `public` only. |
-| Change extraction | `src/venturescope/extraction/` | Deep-merge sparse LLM output, then validate with `BusinessSchema`. |
+| Update extraction prompts | `src/venturescope/extraction/` | Planner-side extraction is now canonical; `extraction/` holds utilities. |
 | Change schema fields | `src/venturescope/schema/` | Update Pydantic models, profile JSON paths, tests together. |
 | Change routing | `src/venturescope/router/` | Current phase uses `stub` and `fixed:<profile>` only. |
 | LLM behavior | `src/venturescope/llm/` | `FakeLLMClient` enables deterministic tests and local fake mode. |

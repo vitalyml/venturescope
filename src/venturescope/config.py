@@ -15,6 +15,7 @@ from venturescope.schema.profiles import load_profile
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 _ROUTER_FIXED_RE = re.compile(r"^fixed:(?P<profile>[a-z0-9_-]+)$")
+_CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
 
 
 def _validate_router_spec(spec: str) -> str:
@@ -33,6 +34,15 @@ def _validate_router_spec(spec: str) -> str:
     return spec
 
 
+def _validate_currency_code(currency: str) -> str:
+    if not _CURRENCY_RE.match(currency):
+        raise ValueError(
+            "Invalid VENTURESCOPE_DEFAULT_CURRENCY value: "
+            f"{currency!r}. Expected a 3-letter uppercase currency code."
+        )
+    return currency
+
+
 class Settings(BaseModel):
     database_url: str
     openai_model: str = "gpt-4o-mini"
@@ -43,6 +53,9 @@ class Settings(BaseModel):
     langgraph_schema: str = "langgraph"
     openai_api_key: str | None = None
     router_spec: str = "agentic"
+    default_location: str = "Unknown"
+    default_currency: str = "USD"
+    default_language: str = "en"
 
     def require_openai_api_key(self) -> str:
         if self.fake_llm:
@@ -78,4 +91,7 @@ def get_settings() -> Settings:
         langgraph_schema=os.getenv("VENTURESCOPE_LANGGRAPH_SCHEMA", "langgraph"),
         openai_api_key=os.getenv("OPENAI_API_KEY"),
         router_spec=router_spec,
+        default_location=os.getenv("VENTURESCOPE_DEFAULT_LOCATION", "Unknown"),
+        default_currency=_validate_currency_code(os.getenv("VENTURESCOPE_DEFAULT_CURRENCY", "USD")),
+        default_language=os.getenv("VENTURESCOPE_DEFAULT_LANGUAGE", "en"),
     )

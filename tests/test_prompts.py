@@ -6,7 +6,6 @@ import re
 
 import pytest
 
-from venturescope.conversation.state import field_name_for_path
 from venturescope.extraction.models import ExtractionRequest
 from venturescope.extraction.prompts import PromptBuilder, build_question_text
 from venturescope.schema.profiles import load_profile
@@ -71,7 +70,7 @@ def test_questions_are_english() -> None:
     for profile_name in _PROFILE_NAMES:
         profile = load_profile(profile_name)
         for path in profile.get("suggested_question_order", []):
-            field_name = field_name_for_path(path) or path
+            field_name = path.rsplit(".", 1)[-1].split("[", 1)[0]
             rendered = build_question_text(profile, field_name)
             assert rendered
             assert not _CYRILLIC_RE.search(rendered)
@@ -82,7 +81,7 @@ def test_question_coverage_spans_all_profiles() -> None:
     for profile_name in _PROFILE_NAMES:
         profile = load_profile(profile_name)
         for path in profile.get("suggested_question_order", []):
-            field_name = field_name_for_path(path) or path
+            field_name = path.rsplit(".", 1)[-1].split("[", 1)[0]
             seen_fields.add(field_name)
             text = build_question_text(profile, field_name)
             assert text

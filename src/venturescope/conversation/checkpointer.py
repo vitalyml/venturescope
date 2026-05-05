@@ -65,6 +65,14 @@ def build_checkpointer(pool: CheckpointerPool) -> PostgresSaver:
             ("venturescope.conversation.router_adapter", "RoutingResult"),
             ("venturescope.router.models", "QuestionKind"),
             ("venturescope.router.models", "RouterResolution"),
+            ("venturescope.planner.schema", "BusinessIdea"),
+            ("venturescope.planner.schema", "FieldEvidence"),
+            ("venturescope.planner.schema", "PlannerDecision"),
+            ("venturescope.planner.schema", "Attempt"),
+            ("venturescope.planner.schema", "SearchHit"),
+            ("venturescope.planner.schema", "SearchResult"),
+            ("venturescope.planner.schema", "PlannerState"),
+            ("venturescope.schema.base", "ParameterStatus"),
         ]
     )
     return PostgresSaver(pool, serde=serde)

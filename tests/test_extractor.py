@@ -46,7 +46,7 @@ def test_extractor_merges_partial_and_revalidates() -> None:
     assert result.extraction_notes == "ok"
 
 
-def test_extractor_raises_extraction_error_when_merged_invalid() -> None:
+def test_extractor_raises_when_merged_invalid() -> None:
     prior = _empty_prior()
     partial = {"core": {"team_size": {"value": "not-a-number"}}}
     llm = FakeLLMClient(

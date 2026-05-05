@@ -29,8 +29,9 @@ conversation/
 ## STATE OWNERSHIP
 
 - `public` tables own product data: conversations, ordered messages, snapshots, idempotency, turn status.
-- `langgraph` tables own runtime state: detected profile, question index, prior schema, retry flags, routing metadata.
-- Graph invocation uses `thread_id = str(conversation_id)` for checkpoint continuity.
+- `langgraph` tables own runtime state: detected profile, prior schema, router metadata, and planner initialization flags.
+- Graph invocation uses `thread_id = str(conversation_id)` for the main conversation checkpoint.
+- The planner subgraph uses a namespaced `thread_id = f"{conversation_id}:planner"`.
 - Manager passes per-turn inputs only: `conversation_id`, `messages`, `last_user_message`.
 
 ## TURN LIFECYCLE
@@ -48,22 +49,23 @@ conversation/
 ## GRAPH SHAPE
 
 ```text
-classify_if_needed
-  -> extract_if_applicable
-  -> decide_stop
-  -> compose_reply
-  -> advance
+route_if_needed
+  -> planner_step
+  -> persist
   -> END
 ```
 
-- Soft extraction failures keep `prior_schema`, set retry state, and re-ask the same question.
-- Completion occurs when profile critical parameters are filled or question order is exhausted.
-- There is no fixed five-question cap.
+- `route_if_needed`: Handles profile detection or clarifying questions.
+- `planner_step`: Invokes the planner subgraph to extract data or ask the user for specific field info.
+- `persist`: Synchronizes the new schema into the conversation state for the next turn.
+
+- Soft extraction failures are handled within the planner subgraph and signaled via `PlannerStepResult`.
+- Completion occurs when the planner subgraph marks its status as `done` (usually when critical parameters are filled).
 
 ## ANTI-PATTERNS
 
 - Do not rebuild graph state from SQL message history.
-- Do not store `current_question_index` in `Conversation`.
+- Do not store legacy question-loop or extractor state in `Conversation` or `ConversationState`.
 - Do not let repositories create sessions; callers pass explicit `Session` objects.
 - Do not log raw user messages, prompts, or checkpoint payloads.
 - Do not skip `client_message_id` idempotency checks in UI or manager code.
