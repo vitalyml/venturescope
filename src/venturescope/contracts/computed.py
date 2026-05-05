@@ -2,21 +2,15 @@
 
 from __future__ import annotations
 
-from datetime import date
+from pydantic import BaseModel
 
-from pydantic import BaseModel, Field
-
-
-class CalculationContext(BaseModel):
-    calculator_version: str
-    input_revision: int
-    fx_rate_date: date | None = None
-    fx_rate_refs: list[str] = Field(default_factory=list)
-    warnings: list[str] = Field(default_factory=list)
+from venturescope.contracts.calculation_context import CalculationContext
+from venturescope.contracts.computed_subscription import SubscriptionRecurringComputed
 
 
 class ComputedMetrics(BaseModel):
     calculation_context: CalculationContext | None = None
+    subscription_recurring: SubscriptionRecurringComputed | None = None
     monthly_revenue_projection: list[float] | None = None
     monthly_costs_projection: list[float] | None = None
     monthly_net_cash_projection: list[float] | None = None
@@ -27,4 +21,4 @@ class ComputedMetrics(BaseModel):
     payback_period_months: float | None = None
 
 
-__all__ = ["CalculationContext", "ComputedMetrics"]
+__all__ = ["CalculationContext", "ComputedMetrics", "SubscriptionRecurringComputed"]

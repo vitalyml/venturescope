@@ -4,6 +4,17 @@ from __future__ import annotations
 
 from venturescope.contracts.business import BusinessDocument, BusinessSchema
 from venturescope.contracts.computed import CalculationContext, ComputedMetrics
+from venturescope.contracts.computed_subscription import (
+    CalculatorRunStatus,
+    MonteCarloMetricSummary,
+    SubscriptionRecurringComputed,
+    SubscriptionRecurringInputUsed,
+    SubscriptionRecurringMonteCarloSummary,
+    SubscriptionRecurringMonthlyRow,
+    SubscriptionRecurringSummary,
+    SubscriptionRecurringTiming,
+    SubscriptionRecurringTornadoRow,
+)
 from venturescope.contracts.core import CoreSchema
 from venturescope.contracts.customer_dynamics import CustomerDynamics
 from venturescope.contracts.parameters import (
@@ -21,6 +32,7 @@ __all__ = [
     "BusinessDocument",
     "BusinessSchema",
     "CalculationContext",
+    "CalculatorRunStatus",
     "ComputedMetrics",
     "CoreSchema",
     "CustomerDynamics",
@@ -32,4 +44,12 @@ __all__ = [
     "ParameterStatus",
     "RevenueStream",
     "SourceType",
+    "MonteCarloMetricSummary",
+    "SubscriptionRecurringComputed",
+    "SubscriptionRecurringInputUsed",
+    "SubscriptionRecurringMonthlyRow",
+    "SubscriptionRecurringMonteCarloSummary",
+    "SubscriptionRecurringSummary",
+    "SubscriptionRecurringTiming",
+    "SubscriptionRecurringTornadoRow",
 ]

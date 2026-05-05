@@ -11,6 +11,7 @@ from venturescope.contracts import (
     BusinessSchema,
     BusinessSchemaPatch,
     CalculationContext,
+    CalculatorRunStatus,
     FieldPatch,
     Parameter,
     ParameterAggregation,
@@ -18,6 +19,11 @@ from venturescope.contracts import (
     ParameterStatus,
     SchemaActor,
     SourceType,
+    SubscriptionRecurringComputed,
+    SubscriptionRecurringInputUsed,
+    SubscriptionRecurringMonteCarloSummary,
+    SubscriptionRecurringMonthlyRow,
+    SubscriptionRecurringTornadoRow,
     UncertaintyRangeSource,
     apply_schema_patch,
     build_uncertainty_range,
@@ -472,6 +478,114 @@ def test_calculator_patch_sets_context_without_incrementing_input_revision() -> 
     assert result.new_document.computed.calculation_context.input_revision == 7
     assert result.new_document.schema_revision == 8
     assert result.new_document.input_revision == 7
+
+
+def test_subscription_recurring_computed_models_store_bounded_result() -> None:
+    computed = SubscriptionRecurringComputed(
+        status=CalculatorRunStatus.SUCCESS,
+        calculation_context=CalculationContext(
+            calculator_version="subscription_recurring:v1",
+            input_revision=3,
+            projection_months=12,
+            monte_carlo_runs=1000,
+            random_seed=42,
+        ),
+        inputs_used=[
+            SubscriptionRecurringInputUsed(
+                path="revenue_streams[0].price_per_unit",
+                value=49.0,
+                unit="money/month",
+                currency="USD",
+                source="USER",
+                confidence=0.9,
+                status="FOUND",
+                has_components=False,
+                range_source=UncertaintyRangeSource.CONFIDENCE_POLICY,
+            )
+        ],
+        monthly_rows=[
+            SubscriptionRecurringMonthlyRow(
+                month=1,
+                subscribers_start=100.0,
+                new_paid=20.0,
+                new_organic=5.0,
+                churned=4.0,
+                net_adds=21.0,
+                subscribers_end=121.0,
+                mrr_end=5929.0,
+                recognized_revenue=5414.5,
+                variable_cost=1082.9,
+                fixed_opex=3000.0,
+                total_cost=4082.9,
+                tax=0.0,
+                net_cash_flow=1331.6,
+                cash_balance=101331.6,
+                burn_multiple=None,
+            )
+        ],
+        tornado=[
+            SubscriptionRecurringTornadoRow(
+                input_path="customer_dynamics.monthly_churn_rate",
+                metric_name="ending_cash",
+                base_value=101331.6,
+                low_input_value=0.03,
+                high_input_value=0.07,
+                low_metric_value=110000.0,
+                high_metric_value=90000.0,
+                delta_abs=20000.0,
+                range_source=UncertaintyRangeSource.CONFIDENCE_POLICY,
+            )
+        ],
+        monte_carlo=SubscriptionRecurringMonteCarloSummary(
+            runs=1000,
+            random_seed=42,
+            probability_cashout_within_projection=0.12,
+            probability_cashout_before_target=None,
+            target_runway_months=None,
+        ),
+    )
+
+    assert computed.summary.ltv.status == ParameterStatus.MISSING
+    assert computed.calculation_context is not None
+    assert computed.monthly_rows[0].cash_balance == 101331.6
+    assert computed.tornado[0].range_source == UncertaintyRangeSource.CONFIDENCE_POLICY
+    assert computed.monte_carlo is not None
+    assert computed.monte_carlo.runs == 1000
+
+
+def test_calculator_patch_can_store_subscription_recurring_computed_result() -> None:
+    document = BusinessDocument.empty()
+    document.input_revision = 3
+    document.schema_revision = 3
+    patch = BusinessSchemaPatch(
+        actor=SchemaActor.CALCULATOR,
+        changes=[
+            FieldPatch(
+                path="computed.subscription_recurring",
+                payload=SubscriptionRecurringComputed(
+                    status=CalculatorRunStatus.BLOCKED,
+                    calculation_context=CalculationContext(
+                        calculator_version="subscription_recurring:v1",
+                        input_revision=3,
+                        projection_months=12,
+                    ),
+                    errors=["Missing required input: core.founding_capital"],
+                ).model_dump(mode="python"),
+            )
+        ],
+    )
+
+    result = apply_schema_patch(document, patch)
+
+    assert result.accepted
+    assert result.new_document.computed is not None
+    assert result.new_document.computed.subscription_recurring is not None
+    assert result.new_document.computed.subscription_recurring.status == CalculatorRunStatus.BLOCKED
+    assert result.new_document.computed.subscription_recurring.errors == [
+        "Missing required input: core.founding_capital"
+    ]
+    assert result.new_document.schema_revision == 4
+    assert result.new_document.input_revision == 3
 
 
 def test_forbidden_actor_path_rejects_whole_patch() -> None:

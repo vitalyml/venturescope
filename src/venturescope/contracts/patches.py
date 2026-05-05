@@ -9,7 +9,9 @@ from typing import Any
 from pydantic import BaseModel, Field, ValidationError
 
 from venturescope.contracts.business import BusinessDocument
-from venturescope.contracts.computed import CalculationContext, ComputedMetrics
+from venturescope.contracts.calculation_context import CalculationContext
+from venturescope.contracts.computed import ComputedMetrics
+from venturescope.contracts.computed_subscription import SubscriptionRecurringComputed
 from venturescope.contracts.customer_dynamics import CustomerDynamics
 from venturescope.contracts.ownership import (
     SchemaActor,
@@ -184,6 +186,11 @@ def _coerce_payload(current: Any, payload: Any, *, field_name: str) -> Any:
         if payload is None or isinstance(payload, CalculationContext):
             return payload
         return CalculationContext.model_validate(payload)
+
+    if field_name == "subscription_recurring":
+        if payload is None or isinstance(payload, SubscriptionRecurringComputed):
+            return payload
+        return SubscriptionRecurringComputed.model_validate(payload)
 
     if isinstance(current, BaseModel):
         if isinstance(payload, type(current)):

@@ -4,6 +4,17 @@ from __future__ import annotations
 
 from venturescope.contracts.business import BusinessDocument, BusinessSchema
 from venturescope.contracts.computed import CalculationContext, ComputedMetrics
+from venturescope.contracts.computed_subscription import (
+    CalculatorRunStatus,
+    MonteCarloMetricSummary,
+    SubscriptionRecurringComputed,
+    SubscriptionRecurringInputUsed,
+    SubscriptionRecurringMonteCarloSummary,
+    SubscriptionRecurringMonthlyRow,
+    SubscriptionRecurringSummary,
+    SubscriptionRecurringTiming,
+    SubscriptionRecurringTornadoRow,
+)
 from venturescope.contracts.core import CoreSchema
 from venturescope.contracts.customer_dynamics import CustomerDynamics
 from venturescope.contracts.ownership import SchemaActor
@@ -44,6 +55,7 @@ __all__ = [
     "BusinessSchema",
     "BusinessSchemaPatch",
     "CalculationContext",
+    "CalculatorRunStatus",
     "ComputedMetrics",
     "CoreSchema",
     "CustomerDynamics",
@@ -61,6 +73,14 @@ __all__ = [
     "SchemaActor",
     "SchemaPatchResult",
     "SourceType",
+    "MonteCarloMetricSummary",
+    "SubscriptionRecurringComputed",
+    "SubscriptionRecurringInputUsed",
+    "SubscriptionRecurringMonthlyRow",
+    "SubscriptionRecurringMonteCarloSummary",
+    "SubscriptionRecurringSummary",
+    "SubscriptionRecurringTiming",
+    "SubscriptionRecurringTornadoRow",
     "CONFIDENCE_WIDTH_BANDS",
     "UncertaintyRange",
     "UncertaintyRangeSource",
