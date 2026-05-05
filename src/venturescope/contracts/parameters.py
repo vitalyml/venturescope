@@ -18,12 +18,39 @@ class SourceType(str, Enum):
 
 
 class ParameterStatus(str, Enum):
+    """Collection/calculation state of a parameter.
+
+    These statuses are intentionally explicit because downstream agents use them
+    to decide whether a value can be used, must be clarified, or should be
+    hidden from numeric conclusions.
+    """
+
+    # No usable value exists yet.
     MISSING = "MISSING"
+
+    # A usable value was found or provided with acceptable confidence.
     FOUND = "FOUND"
+
+    # A value exists, but its confidence is low enough to require caution.
     FOUND_LOW_CONFIDENCE = "FOUND_LOW_CONFIDENCE"
+
+    # A non-user fallback was used. V1 calculators must not use this for
+    # high-impact inputs that directly affect numeric results.
     FALLBACK_DEFAULT = "FALLBACK_DEFAULT"
+
+    # The system has already asked the user/planner for this missing value.
     USER_ASKED = "USER_ASKED"
+
+    # The value was produced by deterministic system logic from other fields.
     CALCULATED = "CALCULATED"
+
+    # A metric cannot be computed from the current inputs, but would be relevant
+    # if the missing or invalid prerequisite became available.
+    UNAVAILABLE = "UNAVAILABLE"
+
+    # A metric is deliberately absent because it does not apply to this model or
+    # scenario, for example CAC payback when there is no paid acquisition.
+    NOT_APPLICABLE = "NOT_APPLICABLE"
 
 
 class GrowthPattern(str, Enum):

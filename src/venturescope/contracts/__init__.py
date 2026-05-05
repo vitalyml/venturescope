@@ -30,6 +30,14 @@ from venturescope.contracts.profiles import (
     load_profile_spec,
 )
 from venturescope.contracts.revenue import RevenueStream
+from venturescope.contracts.uncertainty import (
+    CONFIDENCE_WIDTH_BANDS,
+    UncertaintyRange,
+    UncertaintyRangeSource,
+    build_uncertainty_range,
+    combine_confidences,
+    confidence_to_relative_width,
+)
 
 __all__ = [
     "BusinessDocument",
@@ -53,7 +61,13 @@ __all__ = [
     "SchemaActor",
     "SchemaPatchResult",
     "SourceType",
+    "CONFIDENCE_WIDTH_BANDS",
+    "UncertaintyRange",
+    "UncertaintyRangeSource",
     "apply_schema_patch",
+    "build_uncertainty_range",
+    "combine_confidences",
+    "confidence_to_relative_width",
     "load_all_profile_specs",
     "load_profile_spec",
 ]

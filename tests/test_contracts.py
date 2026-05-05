@@ -15,9 +15,14 @@ from venturescope.contracts import (
     Parameter,
     ParameterAggregation,
     ParameterComponent,
+    ParameterStatus,
     SchemaActor,
     SourceType,
+    UncertaintyRangeSource,
     apply_schema_patch,
+    build_uncertainty_range,
+    combine_confidences,
+    confidence_to_relative_width,
     load_all_profile_specs,
     load_profile_spec,
 )
@@ -58,6 +63,11 @@ def test_parameter_rejects_invalid_currency(currency: str) -> None:
 def test_parameter_confidence_still_validates() -> None:
     with pytest.raises(ValidationError):
         Parameter(confidence=1.5)
+
+
+def test_parameter_statuses_include_unavailable_and_not_applicable() -> None:
+    assert Parameter(status=ParameterStatus.UNAVAILABLE).status == ParameterStatus.UNAVAILABLE
+    assert Parameter(status=ParameterStatus.NOT_APPLICABLE).status == ParameterStatus.NOT_APPLICABLE
 
 
 def test_parameter_can_store_one_level_components() -> None:
@@ -344,6 +354,75 @@ def test_acquisition_patch_sets_input_parameter_and_increments_input_revision() 
     assert founding_capital.source == SourceType.USER
     assert result.new_document.schema_revision == 1
     assert result.new_document.input_revision == 1
+
+
+@pytest.mark.parametrize(
+    ("confidence", "expected_width"),
+    [
+        (0.95, 0.10),
+        (0.80, 0.10),
+        (0.79, 0.25),
+        (0.60, 0.25),
+        (0.59, 0.50),
+        (0.40, 0.50),
+        (0.39, 1.00),
+        (0.00, 1.00),
+    ],
+)
+def test_confidence_to_relative_width_uses_explicit_policy_bands(
+    confidence: float,
+    expected_width: float,
+) -> None:
+    assert confidence_to_relative_width(confidence) == expected_width
+
+
+def test_missing_confidence_does_not_infer_uncertainty_range() -> None:
+    assert confidence_to_relative_width(None) is None
+    assert build_uncertainty_range(base=100.0, confidence=None) is None
+
+
+def test_valid_range_overrides_confidence_policy() -> None:
+    uncertainty_range = build_uncertainty_range(
+        base=100.0,
+        confidence=0.95,
+        valid_range=(20.0, 300.0),
+    )
+
+    assert uncertainty_range is not None
+    assert uncertainty_range.low == 20.0
+    assert uncertainty_range.base == 100.0
+    assert uncertainty_range.high == 300.0
+    assert uncertainty_range.source == UncertaintyRangeSource.VALID_RANGE
+    assert uncertainty_range.relative_width is None
+
+
+def test_confidence_policy_builds_low_base_high_range() -> None:
+    uncertainty_range = build_uncertainty_range(base=100.0, confidence=0.70)
+
+    assert uncertainty_range is not None
+    assert uncertainty_range.low == 75.0
+    assert uncertainty_range.base == 100.0
+    assert uncertainty_range.high == 125.0
+    assert uncertainty_range.source == UncertaintyRangeSource.CONFIDENCE_POLICY
+    assert uncertainty_range.relative_width == 0.25
+
+
+def test_uncertainty_range_can_apply_semantic_bounds() -> None:
+    uncertainty_range = build_uncertainty_range(
+        base=0.05,
+        confidence=0.20,
+        lower_bound=0.0,
+        upper_bound=1.0,
+    )
+
+    assert uncertainty_range is not None
+    assert uncertainty_range.low == 0.0
+    assert uncertainty_range.high == 0.10
+
+
+def test_combine_confidences_returns_weakest_available_input_confidence() -> None:
+    assert combine_confidences([0.95, 0.70, None, 0.80]) == 0.70
+    assert combine_confidences([None, None]) is None
 
 
 def test_acquisition_patch_creates_optional_customer_dynamics_section() -> None:
