@@ -2,6 +2,20 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## Python / Poetry setup
+
+System Python is 3.11; project requires 3.12. Poetry 2.4.0 is installed at `~/.local/bin/poetry` (not in PATH by default). Always prefix commands with `PATH="/usr/local/opt/python@3.12/bin:$PATH"` or add that to shell profile.
+
+```bash
+# Run any script
+PATH="/usr/local/opt/python@3.12/bin:$PATH" poetry run python <script>
+
+# Notebooks as .py scripts
+PATH="/usr/local/opt/python@3.12/bin:$PATH" MPLBACKEND=Agg poetry run python notebooks/contracts/fit_demo.py
+```
+
+If `poetry` is not found, use `~/.local/bin/poetry` explicitly. Python 3.12.2 is at `/usr/local/opt/python@3.12/bin/python3.12`.
+
 ## Commands
 
 ```bash
