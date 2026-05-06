@@ -55,9 +55,7 @@ class SubscriptionRecurringSummary(BaseModel):
     payback_period_months: Parameter[float] = Field(default_factory=lambda: Parameter[float]())
     runway_months: Parameter[float] = Field(default_factory=lambda: Parameter[float]())
     minimum_capital_required: Parameter[float] = Field(default_factory=lambda: Parameter[float]())
-    funding_gap_to_break_even: Parameter[float] = Field(
-        default_factory=lambda: Parameter[float]()
-    )
+    funding_gap_to_break_even: Parameter[float] = Field(default_factory=lambda: Parameter[float]())
     target_buffer_capital: Parameter[float] = Field(default_factory=lambda: Parameter[float]())
     median_burn_multiple: Parameter[float] = Field(default_factory=lambda: Parameter[float]())
 

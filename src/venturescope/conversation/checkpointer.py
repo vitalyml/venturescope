@@ -61,9 +61,18 @@ def ensure_schema(pool: CheckpointerPool, schema_name: str) -> None:
 def build_checkpointer(pool: CheckpointerPool) -> PostgresSaver:
     serde = JsonPlusSerializer(
         allowed_msgpack_modules=[
+            ("venturescope.conversation.router_adapter", "RouterAdapterSession"),
             ("venturescope.conversation.router_adapter", "RoutingResult"),
             ("venturescope.router.models", "QuestionKind"),
             ("venturescope.router.models", "RouterResolution"),
+            ("venturescope.planner.schema", "BusinessIdea"),
+            ("venturescope.planner.schema", "FieldEvidence"),
+            ("venturescope.planner.schema", "PlannerDecision"),
+            ("venturescope.planner.schema", "Attempt"),
+            ("venturescope.planner.schema", "SearchHit"),
+            ("venturescope.planner.schema", "SearchResult"),
+            ("venturescope.planner.schema", "PlannerState"),
+            ("venturescope.schema.base", "ParameterStatus"),
         ]
     )
     return PostgresSaver(pool, serde=serde)

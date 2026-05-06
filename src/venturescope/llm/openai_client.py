@@ -43,7 +43,7 @@ class OpenAIClient:
 
     def _get_openai_client(self) -> Any:
         if self._openai_client is None:
-            from openai import OpenAI  # type: ignore[attr-defined]  # type: ignore[attr-defined]
+            from openai import OpenAI  # type: ignore[attr-defined]
 
             self._openai_client = OpenAI(api_key=self._api_key, timeout=self._timeout)
         return self._openai_client

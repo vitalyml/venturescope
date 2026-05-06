@@ -414,7 +414,6 @@ def test_subscription_recurring_tornado_sorted_by_minimum_capital_required_first
     computed = _subscription_computed(result)
     # The first rows should be minimum_capital_required metric rows.
     min_cap_rows = [r for r in computed.tornado if r.metric_name == "minimum_capital_required"]
-    other_rows = [r for r in computed.tornado if r.metric_name != "minimum_capital_required"]
     assert len(min_cap_rows) > 0
     # All minimum_capital_required rows appear before any lower-priority row
     # with a higher delta (they're sorted: primary metric first, then delta desc).

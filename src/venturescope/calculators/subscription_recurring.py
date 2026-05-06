@@ -66,18 +66,18 @@ class _InputValue:
 class _Inputs:
     currency: str
     # V1 normalized names
-    price_per_unit: _InputValue          # monthly_arpu
-    subscribers_initial: _InputValue     # active_subscribers_initial
+    price_per_unit: _InputValue  # monthly_arpu
+    subscribers_initial: _InputValue  # active_subscribers_initial
     variable_cost_per_unit: _InputValue  # variable_cost_per_subscriber_month
-    churn_rate_monthly: _InputValue      # monthly_logo_churn_rate
+    churn_rate_monthly: _InputValue  # monthly_logo_churn_rate
     organic_new_subscribers: _InputValue | None  # organic_new_subscribers_per_month (flat)
-    cac: _InputValue | None              # cac_per_paid_subscriber
+    cac: _InputValue | None  # cac_per_paid_subscriber
     opex_salaries: _InputValue
     opex_rent_utilities: _InputValue
     opex_software_tools: _InputValue
-    opex_marketing: _InputValue          # monthly_marketing_spend
+    opex_marketing: _InputValue  # monthly_marketing_spend
     opex_other: _InputValue
-    founding_capital: _InputValue        # starting_capital
+    founding_capital: _InputValue  # starting_capital
     capex_initial: _InputValue
     launch_horizon_months: int
     effective_tax_rate: _InputValue | None

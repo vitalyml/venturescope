@@ -78,10 +78,14 @@ def pg_ready() -> Iterator[None]:
 @pytest.fixture(scope="session")
 def streamlit_server(pg_ready: None) -> Iterator[str]:  # noqa: ARG001
     env = _e2e_env()
-    env["VENTURESCOPE_FAKE_LLM"] = "1"
-    env["VENTURESCOPE_FAKE_ROUTER_CLIENT"] = "1"
+    env.setdefault("VENTURESCOPE_ROUTER", "fixed:generic")
+    env.setdefault("VENTURESCOPE_FAKE_LLM", "1")
+    env.setdefault("VENTURESCOPE_FAKE_ROUTER_CLIENT", "1")
+    env["PYTHONUNBUFFERED"] = "1"
 
     poetry_bin = shutil.which("poetry") or "poetry"
+    log_path = PROJECT_ROOT / ".e2e-streamlit.log"
+    log_handle = log_path.open("wb")
     proc = subprocess.Popen(  # noqa: S603
         [
             poetry_bin,
@@ -96,14 +100,17 @@ def streamlit_server(pg_ready: None) -> Iterator[str]:  # noqa: ARG001
         ],
         cwd=PROJECT_ROOT,
         env=env,
-        stdout=subprocess.PIPE,
+        stdout=log_handle,
         stderr=subprocess.STDOUT,
     )
 
     try:
         if not _wait_for_health(STREAMLIT_HEALTH_URL, timeout=30.0):
-            out_bytes = proc.stdout.read() if proc.stdout else b""
-            out = out_bytes.decode("utf-8", errors="replace")
+            log_handle.flush()
+            try:
+                out = log_path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                out = ""
             proc.terminate()
             proc.wait(timeout=10)
             raise RuntimeError(f"Streamlit failed to become healthy. Output:\n{out}")
@@ -115,6 +122,7 @@ def streamlit_server(pg_ready: None) -> Iterator[str]:  # noqa: ARG001
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=5)
+        log_handle.close()
 
 
 @pytest.fixture(scope="session")

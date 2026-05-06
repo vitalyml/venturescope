@@ -192,6 +192,12 @@ def continue_router_dialog(
             if isinstance(user_answer, str)
             else (getattr(user_answer, "text", "") or "")
         )
+        if not raw_answer_text and isinstance(user_answer, UserAnswer):
+            selected_option_id = user_answer.option_id or ""
+            raw_answer_text = next(
+                (option.label for option in pending_q.options if option.id == selected_option_id),
+                "",
+            )
         answer_step = _record_user_answer(session, user_answer)
         if answer_step is not None:
             return answer_step

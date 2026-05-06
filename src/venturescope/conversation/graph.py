@@ -1,10 +1,12 @@
-"""LangGraph conversation workflow for routing and schema extraction."""
+"""LangGraph conversation workflow built around the planner subgraph."""
 
 from __future__ import annotations
 
 import copy
+import re
 from collections.abc import Mapping
-from typing import Any, Protocol, cast
+from datetime import date
+from typing import Any, cast
 from uuid import UUID
 
 from langchain_core.runnables import RunnableConfig
@@ -12,35 +14,28 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from loguru import logger
 
-from venturescope.contracts.ownership import SchemaActor
-from venturescope.contracts.patches import BusinessSchemaPatch, FieldPatch, apply_schema_patch
-from venturescope.extraction.errors import ExtractionError
-from venturescope.extraction.models import ExtractionRequest, ExtractionResult
+from venturescope.config import get_settings
+from venturescope.contracts import (
+    BusinessDocument,
+    BusinessSchemaPatch,
+    FieldPatch,
+    SchemaActor,
+    apply_schema_patch,
+)
 from venturescope.extraction.prompts import PromptBuilder
 from venturescope.llm.client import LLMClient
-from venturescope.llm.fake_client import FakeLLMClient
+from venturescope.llm.factory import build_llm
+from venturescope.planner import build_planner_graph, run_planner_step
+from venturescope.planner.schema import BusinessIdea
 from venturescope.schema.profiles import load_profile
 
+from .intake import is_off_topic_message, off_topic_redirect_reply, pending_open_router_question
 from .router_adapter import ConversationRouter
-from .state import (
-    ConversationState,
-    field_name_for_path,
-    get_schema_path_value,
-    is_schema_path_filled,
-    question_to_schema_path,
-)
+from .state import ConversationState, Msg
 
 SOFT_NOTICE_PREFIX = "I couldn't fully parse that — let's try again. "
 
-
-class ExtractorProtocol(Protocol):
-    def extract(self, request: ExtractionRequest) -> ExtractionResult:
-        """Extract a merged BusinessSchema dictionary from free text."""
-
-        ...
-
-
-type CompiledConversationGraph = CompiledStateGraph[
+CompiledConversationGraph = CompiledStateGraph[
     ConversationState,
     None,
     ConversationState,
@@ -49,39 +44,45 @@ type CompiledConversationGraph = CompiledStateGraph[
 
 TURN_INPUT_KEYS = {"conversation_id", "messages", "last_user_message"}
 
-
-def is_profile_complete(profile: Mapping[str, Any], schema: Mapping[str, Any] | None) -> bool:
-    critical_parameters = profile.get("critical_parameters", [])
-    if not isinstance(critical_parameters, list):
-        return False
-
-    return all(
-        isinstance(path, str) and is_schema_path_filled(schema, path)
-        for path in critical_parameters
-    )
+_PATH_SEGMENT_RE = re.compile(r"^(?P<name>[a-zA-Z_]\w*)(?:\[(?P<index>\d+)\])?$")
 
 
 def build_graph(
-    llm: LLMClient,
     router: ConversationRouter,
-    extractor: ExtractorProtocol,
     checkpointer: Any,
+    llm: LLMClient | None = None,
 ) -> CompiledConversationGraph:
-    prompt_builder = PromptBuilder()
+    planner_graph = build_planner_graph(checkpointer)
+    llm_client = llm or build_llm(get_settings())
 
     def route_if_needed(state: ConversationState) -> dict[str, Any]:
         updates: dict[str, Any] = {
             "assistant_reply": None,
             "suggested_answers": [],
             "new_schema": copy.deepcopy(state.prior_schema),
-            "extraction_error": None,
-            "retry_current_question": False,
         }
 
         if state.detected_profile is not None:
             return updates
 
         if not state.last_user_message:
+            return updates
+
+        pending_question = pending_open_router_question(
+            state.router_session.model_dump(mode="python")
+            if state.router_session is not None
+            else None
+        )
+        should_guard_intake = state.router_session is None or pending_question is not None
+        if should_guard_intake and is_off_topic_message(
+            state.last_user_message, llm_client, question_text=pending_question
+        ):
+            updates.update(
+                {
+                    "assistant_reply": off_topic_redirect_reply(pending_question),
+                    "status": "active",
+                }
+            )
             return updates
 
         turn = router.advance(state.last_user_message, state.router_session)
@@ -111,125 +112,107 @@ def build_graph(
                 )
             return updates
 
-        profile = load_profile(routing_result.profile_name)
         logger.info(
             "router rationale: profile={} confidence={} rationale={}",
             routing_result.profile_name,
             routing_result.confidence,
             routing_result.rationale,
         )
+
+        idea = _build_business_idea(state)
         updates.update(
             {
                 "detected_profile": routing_result.profile_name,
                 "detected_profile_confidence": routing_result.confidence,
-                "profile_questions": list(profile.get("suggested_question_order", [])),
                 "router_session": None,
                 "router_rationale": routing_result.rationale,
                 "new_schema": _apply_router_profile_patch(
                     state.prior_schema,
                     routing_result.profile_name,
                 ),
+                "business_idea": idea,
+                "planner_initialized": False,
             }
         )
         return updates
 
-    def extract_if_applicable(state: ConversationState) -> dict[str, Any]:
-        prior_schema = copy.deepcopy(_active_schema(state))
+    def planner_step(state: ConversationState) -> dict[str, Any]:
+        if state.detected_profile is None:
+            return {}
+
+        profile = load_profile(state.detected_profile)
+
+        if not state.planner_initialized:
+            idea = state.business_idea
+            if idea is None:
+                raise RuntimeError(
+                    "planner bootstrap reached with no stored business_idea; "
+                    "route_if_needed must construct it at profile detection"
+                )
+            result = run_planner_step(
+                planner_graph,
+                conversation_id=state.conversation_id,
+                idea=idea,
+                profile=profile,
+                prior_schema=_active_schema(state),
+                user_message=None,
+                previous_target_field=state.planner_target_field,
+            )
+        else:
+            result = run_planner_step(
+                planner_graph,
+                conversation_id=state.conversation_id,
+                idea=None,
+                profile=None,
+                prior_schema=state.prior_schema,
+                user_message=state.last_user_message,
+                previous_target_field=state.planner_target_field,
+            )
+
         updates: dict[str, Any] = {
-            "new_schema": prior_schema,
-            "extraction_error": None,
-            "retry_current_question": False,
+            "new_schema": result.new_schema,
+            "planner_initialized": True,
+            "planner_target_field": result.target_field,
+            "suggested_answers": list(result.suggested_answers),
         }
 
-        if state.detected_profile is None or state.current_question_index <= 0:
-            return updates
-
-        previous_field = _previous_question_field(state)
-        if previous_field is None:
-            return updates
-
-        focus_path = question_to_schema_path(previous_field)
-        if focus_path is None:
-            return updates
-        focus_field = field_name_for_path(focus_path) or previous_field
-
-        try:
-            result = extractor.extract(
-                ExtractionRequest(
-                    idea_text=state.last_user_message or "",
-                    profile_name=state.detected_profile,
-                    focus_field=focus_field,
-                    prior_schema=prior_schema,
-                )
+        if result.finalized:
+            updates["status"] = "finalized"
+            updates["assistant_reply"] = _compose_finalized_reply(profile, result.new_schema)
+        elif result.aborted:
+            updates["status"] = "failed"
+            updates["assistant_reply"] = (
+                "I couldn't gather enough information to complete the analysis."
             )
-        except ExtractionError:
-            updates["extraction_error"] = "I couldn't fully parse your answer."
-            updates["new_schema"] = prior_schema
-            updates["retry_current_question"] = True
-            return updates
+        else:
+            short = _short_name(result.target_field) or result.target_field or ""
+            reply = result.question_text or PromptBuilder().build_question_text(
+                dict(profile),
+                short,
+            )
+            if result.soft_extraction_retry:
+                reply = f"{SOFT_NOTICE_PREFIX}{reply}"
+            updates["assistant_reply"] = reply
 
-        updates["new_schema"] = copy.deepcopy(result.partial_schema)
         return updates
 
-    def decide_stop(state: ConversationState) -> dict[str, Any]:
-        if state.detected_profile is None:
-            return {"status": state.status}
-
-        profile = load_profile(state.detected_profile)
-        schema = _active_schema(state)
-
-        should_finalize = is_profile_complete(profile, schema) or (
-            not state.retry_current_question
-            and state.current_question_index >= len(state.profile_questions)
-        )
-
-        return {"status": "finalized" if should_finalize else "active"}
-
-    def compose_reply(state: ConversationState) -> dict[str, Any]:
-        if state.detected_profile is None:
-            return {"assistant_reply": state.assistant_reply}
-
-        profile = load_profile(state.detected_profile)
-        display_name = _display_name(profile)
-
-        prompt_parts = _build_reply_prompt_parts(
-            state=state,
-            profile=profile,
-            display_name=display_name,
-            prompt_builder=prompt_builder,
-        )
-        reply = _compose_assistant_reply(llm=llm, prompt_parts=prompt_parts)
-
-        if state.extraction_error:
-            reply = f"{SOFT_NOTICE_PREFIX}{reply}"
-
-        return {"assistant_reply": reply}
-
-    def advance(state: ConversationState) -> dict[str, Any]:
-        next_index = state.current_question_index
-        if _question_was_asked(state) and not state.retry_current_question:
-            next_index += 1
-
+    def persist(state: ConversationState) -> dict[str, Any]:
+        active_schema = state.new_schema if state.new_schema is not None else state.prior_schema
         return {
-            "current_question_index": next_index,
-            "prior_schema": copy.deepcopy(_active_schema(state)),
+            "prior_schema": copy.deepcopy(active_schema or {}),
             "last_user_message": None,
             "messages": [],
         }
 
     workflow = StateGraph(ConversationState)
     workflow.add_node("route_if_needed", route_if_needed)
-    workflow.add_node("extract_if_applicable", extract_if_applicable)
-    workflow.add_node("decide_stop", decide_stop)
-    workflow.add_node("compose_reply", compose_reply)
-    workflow.add_node("advance", advance)
+    workflow.add_node("planner_step", planner_step)
+    workflow.add_node("persist", persist)
 
     workflow.add_edge(START, "route_if_needed")
-    workflow.add_edge("route_if_needed", "extract_if_applicable")
-    workflow.add_edge("extract_if_applicable", "decide_stop")
-    workflow.add_edge("decide_stop", "compose_reply")
-    workflow.add_edge("compose_reply", "advance")
-    workflow.add_edge("advance", END)
+    workflow.add_edge("route_if_needed", "planner_step")
+    workflow.add_edge("planner_step", "persist")
+    workflow.add_edge("persist", END)
 
     return workflow.compile(checkpointer=checkpointer)
 
@@ -267,15 +250,16 @@ def _coerce_state_input(
 def _active_schema(state: ConversationState) -> dict[str, Any]:
     if isinstance(state.new_schema, dict):
         return state.new_schema
-    return state.prior_schema
+    return state.prior_schema if isinstance(state.prior_schema, dict) else {}
 
 
 def _apply_router_profile_patch(
     prior_schema: Mapping[str, Any] | None,
     profile_name: str,
 ) -> dict[str, Any]:
+    base_schema = prior_schema or BusinessDocument.empty().model_dump(mode="python")
     result = apply_schema_patch(
-        prior_schema or {},
+        base_schema,
         BusinessSchemaPatch(
             actor=SchemaActor.ROUTER,
             changes=[FieldPatch(path="active_profile_name", payload=profile_name)],
@@ -287,127 +271,82 @@ def _apply_router_profile_patch(
     return result.new_document.model_dump(mode="python")
 
 
-def _previous_question_field(state: ConversationState) -> str | None:
-    previous_index = state.current_question_index - 1
-    if previous_index < 0 or previous_index >= len(state.profile_questions):
+def _build_business_idea(state: ConversationState) -> BusinessIdea:
+    settings = get_settings()
+    parts: list[str] = []
+    for msg in state.messages:
+        if isinstance(msg, Msg) and msg.role == "user" and msg.content:
+            parts.append(msg.content)
+    if state.last_user_message:
+        parts.append(state.last_user_message)
+    description = "\n\n".join(parts).strip() or "(no description provided)"
+    return BusinessIdea(
+        description=description,
+        location=settings.default_location,
+        currency=settings.default_currency,
+        language=settings.default_language,
+        today=date.today(),
+    )
+
+
+def _short_name(target_field: str | None) -> str | None:
+    """Return the last dotted segment of ``target_field`` with array indices stripped.
+
+    ``"revenue_streams[0].price_per_unit"`` → ``"price_per_unit"``.
+    """
+    if not target_field:
         return None
-    return state.profile_questions[previous_index]
+    last = target_field.split(".")[-1]
+    match = _PATH_SEGMENT_RE.match(last)
+    if match is None:
+        return last
+    return match.group("name")
 
 
-def _reply_question_index(state: ConversationState) -> int:
-    if state.retry_current_question and state.current_question_index > 0:
-        return state.current_question_index - 1
-    return state.current_question_index
+def _resolve_path(schema: Mapping[str, Any] | None, path: str) -> Any | None:
+    if not schema:
+        return None
+    current: Any = schema
+    for raw_segment in path.split("."):
+        match = _PATH_SEGMENT_RE.match(raw_segment)
+        if match is None:
+            return None
+        name = match.group("name")
+        index_text = match.group("index")
+        if not isinstance(current, Mapping):
+            return None
+        current = current.get(name)
+        if index_text is not None:
+            if not isinstance(current, list):
+                return None
+            idx = int(index_text)
+            if idx >= len(current):
+                return None
+            current = current[idx]
+    return current
 
 
-def _question_text_for_index(
-    *,
-    prompt_builder: PromptBuilder,
-    profile: Mapping[str, Any],
-    profile_questions: list[str],
-    question_index: int,
-) -> str:
-    if question_index < 0 or question_index >= len(profile_questions):
-        return "Please share any remaining details that matter for this business."
-
-    field_name = (
-        field_name_for_path(profile_questions[question_index]) or profile_questions[question_index]
-    )
-    return prompt_builder.build_question_text(dict(profile), field_name)
+def _label_for_path(profile: Mapping[str, Any], path: str) -> str:
+    short = _short_name(path) or path
+    terminology = profile.get("terminology", {})
+    if isinstance(terminology, Mapping):
+        term = terminology.get(short)
+        if isinstance(term, str) and term:
+            return term
+    return short.replace("_", " ")
 
 
-def _question_was_asked(state: ConversationState) -> bool:
-    if state.detected_profile is None or state.status == "finalized":
-        return False
-
-    reply_index = _reply_question_index(state)
-    return state.assistant_reply is not None and 0 <= reply_index < len(state.profile_questions)
-
-
-def _compose_assistant_reply(
-    *,
-    llm: LLMClient,
-    prompt_parts: tuple[str, str, str],
-) -> str:
-    system_prompt, user_prompt, fallback_reply = prompt_parts
-    if isinstance(llm, FakeLLMClient):
-        return fallback_reply
-    return llm.complete(system_prompt, user_prompt, temperature=0.2)
+def _render_value(value: Any) -> str:
+    if isinstance(value, Mapping) and "value" in value:
+        raw_value = value.get("value")
+        unit = value.get("unit")
+        if isinstance(unit, str) and unit:
+            return f"{raw_value} {unit}"
+        return str(raw_value)
+    return str(value)
 
 
-def _build_reply_prompt_parts(
-    *,
-    state: ConversationState,
-    profile: Mapping[str, Any],
-    display_name: str,
-    prompt_builder: PromptBuilder,
-) -> tuple[str, str, str]:
-    if state.status == "finalized":
-        summary = _build_finalized_reply(profile, _active_schema(state))
-        system_prompt = (
-            "You are VentureScope's conversation assistant. Return one concise English "
-            "assistant reply only. Keep the exact heading format `Profile:` and summarize "
-            "the collected parameters clearly."
-        )
-        user_prompt = (
-            f"Detected profile display name: {display_name}\n"
-            f"Collected summary to render:\n{summary}\n\n"
-            "Return the final assistant message in English."
-        )
-        return system_prompt, user_prompt, summary
-
-    if state.current_question_index == 0:
-        first_question = _question_text_for_index(
-            prompt_builder=prompt_builder,
-            profile=profile,
-            profile_questions=state.profile_questions,
-            question_index=0,
-        )
-        fallback_reply = (
-            f'Thanks for sharing. Your idea looks closest to the "{display_name}" '
-            f"profile. Let's clarify the details. {first_question}"
-        )
-        system_prompt = (
-            "You are VentureScope's conversation assistant. Write one English assistant "
-            "reply only. Acknowledge the classification and then ask the provided next "
-            "question verbatim."
-        )
-        acknowledgement = (
-            f'Your idea looks closest to the "{display_name}" profile. Let\'s clarify the details.'
-        )
-        user_prompt = (
-            f"Profile display name: {display_name}\n"
-            f"Classification acknowledgement: {acknowledgement}\n"
-        )
-        if state.router_rationale:
-            user_prompt += f"Router reasoning: {state.router_rationale}\n"
-        user_prompt += (
-            f"Question to ask verbatim: {first_question}\n\n"
-            "Return a natural English assistant message that includes both parts."
-        )
-        return system_prompt, user_prompt, fallback_reply
-
-    reply_index = _reply_question_index(state)
-    question_text = _question_text_for_index(
-        prompt_builder=prompt_builder,
-        profile=profile,
-        profile_questions=state.profile_questions,
-        question_index=reply_index,
-    )
-    system_prompt = (
-        "You are VentureScope's conversation assistant. Write one concise English "
-        "assistant reply only. Ask the provided next question verbatim and do not add any "
-        "extra framing."
-    )
-    user_prompt = (
-        f"Profile display name: {display_name}\n"
-        f"Question to ask verbatim: {question_text}\n\n"
-        "Return exactly the assistant question in English."
-    )
-    return system_prompt, user_prompt, question_text
-
-
-def _build_finalized_reply(profile: Mapping[str, Any], schema: Mapping[str, Any]) -> str:
+def _compose_finalized_reply(profile: Mapping[str, Any], schema: Mapping[str, Any] | None) -> str:
     display_name = _display_name(profile)
     critical_parameters = profile.get("critical_parameters", [])
     bullets: list[str] = []
@@ -416,7 +355,7 @@ def _build_finalized_reply(profile: Mapping[str, Any], schema: Mapping[str, Any]
         for raw_path in critical_parameters:
             if not isinstance(raw_path, str):
                 continue
-            value = get_schema_path_value(schema, raw_path)
+            value = _resolve_path(schema, raw_path)
             if value is None:
                 continue
             if isinstance(value, Mapping) and value.get("value") is None:
@@ -426,7 +365,27 @@ def _build_finalized_reply(profile: Mapping[str, Any], schema: Mapping[str, Any]
     if not bullets:
         bullets.append("- No structured parameters were collected.")
 
-    return f"Profile: {display_name}. Key parameters collected:\n" + "\n".join(bullets)
+    reply = f"Profile: {display_name}. Key parameters collected:\n" + "\n".join(bullets)
+    if _has_current_successful_subscription_calculation(schema):
+        reply += "\n\nFinancial model calculated. Report generation is not implemented yet."
+    return reply
+
+
+def _has_current_successful_subscription_calculation(schema: Mapping[str, Any] | None) -> bool:
+    if not schema:
+        return False
+    computed = schema.get("computed")
+    if not isinstance(computed, Mapping):
+        return False
+    subscription = computed.get("subscription_recurring")
+    if not isinstance(subscription, Mapping):
+        return False
+    if subscription.get("status") != "SUCCESS":
+        return False
+    context = subscription.get("calculation_context")
+    if not isinstance(context, Mapping):
+        return False
+    return context.get("input_revision") == schema.get("input_revision")
 
 
 def _build_unresolved_router_reply(
@@ -442,30 +401,6 @@ def _build_unresolved_router_reply(
     if reasoning:
         reply += f" {reasoning}"
     return reply
-
-
-def _label_for_path(profile: Mapping[str, Any], path: str) -> str:
-    field_name = field_name_for_path(path)
-    if field_name is None:
-        return path
-
-    terminology = profile.get("terminology", {})
-    if isinstance(terminology, Mapping):
-        term = terminology.get(field_name)
-        if isinstance(term, str):
-            return term
-
-    return field_name.replace("_", " ")
-
-
-def _render_value(value: Any) -> str:
-    if isinstance(value, Mapping) and "value" in value:
-        raw_value = value.get("value")
-        unit = value.get("unit")
-        if isinstance(unit, str) and unit:
-            return f"{raw_value} {unit}"
-        return str(raw_value)
-    return str(value)
 
 
 def _display_name(profile: Mapping[str, Any]) -> str:
@@ -485,6 +420,5 @@ __all__ = [
     "SOFT_NOTICE_PREFIX",
     "TURN_INPUT_KEYS",
     "build_graph",
-    "is_profile_complete",
     "run_turn",
 ]

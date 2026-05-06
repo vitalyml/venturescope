@@ -1,0 +1,164 @@
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any
+from uuid import UUID
+
+from langgraph.types import Command
+
+from .agent import build_planner_graph, compile_graph, initial_state
+from .schema import (
+    Attempt,
+    BusinessIdea,
+    FieldEvidence,
+    PlannerDecision,
+    PlannerState,
+    SearchResult,
+    State,
+)
+
+
+def planner_thread_id(conversation_id: UUID) -> str:
+    """Namespaced LangGraph thread id for the planner subgraph."""
+    return f"{conversation_id}:planner"
+
+
+@dataclass(frozen=True)
+class PlannerStepResult:
+    """Result of one outer-turn planner invocation."""
+
+    new_schema: dict[str, Any]
+    question_text: str | None = None
+    suggested_answers: list[str] = field(default_factory=list)
+    target_field: str | None = None
+    finalized: bool = False
+    aborted: bool = False
+    soft_extraction_retry: bool = False
+
+
+def _extract_interrupt_payload(result: Mapping[str, Any]) -> dict[str, Any] | None:
+    interrupts = result.get("__interrupt__")
+    if not interrupts:
+        return None
+    first = interrupts[0] if isinstance(interrupts, list | tuple) else interrupts
+    value = getattr(first, "value", None)
+    if isinstance(value, Mapping):
+        return dict(value)
+    if isinstance(first, Mapping):
+        return dict(first)
+    return None
+
+
+def _last_attempt_outcome(
+    attempts: Mapping[str, Any] | None, target_field: str | None
+) -> str | None:
+    if not attempts or not target_field:
+        return None
+    bucket = attempts.get(target_field)
+    if not bucket:
+        return None
+    last = bucket[-1]
+    outcome = getattr(last, "outcome", None)
+    if outcome is None and isinstance(last, Mapping):
+        outcome = last.get("outcome")
+    if outcome is None:
+        return None
+    return str(outcome)
+
+
+def run_planner_step(
+    graph: Any,
+    *,
+    conversation_id: UUID,
+    idea: BusinessIdea | None,
+    profile: Mapping[str, Any] | None,
+    prior_schema: dict[str, Any] | None,
+    user_message: str | None,
+    previous_target_field: str | None,
+) -> PlannerStepResult:
+    """Drive one outer-turn step of the planner subgraph.
+
+    First call after profile detection: pass ``idea`` and ``profile``; optional
+    ``prior_schema`` is used as the bootstrap BusinessDocument. Subsequent calls pass
+    ``user_message`` (the user's reply to the prior ask_user interrupt) and
+    leave ``idea``/``profile`` as ``None``.
+    """
+    config: dict[str, Any] = {"configurable": {"thread_id": planner_thread_id(conversation_id)}}
+
+    if idea is not None:
+        bootstrap_state = initial_state(idea, profile, prior_schema=prior_schema)
+        result = graph.invoke(bootstrap_state, config=config)
+    elif user_message is not None:
+        result = graph.invoke(Command(resume=user_message), config=config)
+    else:
+        snapshot = graph.get_state(config)
+        result = dict(snapshot.values) if snapshot is not None else {}
+
+    if not isinstance(result, dict):
+        result = dict(result)
+
+    interrupt_payload = _extract_interrupt_payload(result)
+    snapshot = graph.get_state(config)
+    snapshot_values: Mapping[str, Any] = (
+        snapshot.values if snapshot is not None and snapshot.values else {}
+    )
+
+    new_schema: dict[str, Any] = result.get("schema") or snapshot_values.get("schema") or {}
+    attempts = result.get("attempts") or snapshot_values.get("attempts") or {}
+    status = result.get("status") or snapshot_values.get("status") or "running"
+
+    question_text: str | None = None
+    suggested_answers: list[str] = []
+    target_field: str | None = None
+    finalized = False
+    aborted = False
+
+    if interrupt_payload is not None:
+        question_text = interrupt_payload.get("question")
+        target_field = interrupt_payload.get("field")
+        raw_suggestions = interrupt_payload.get("suggested_answers") or []
+        suggested_answers = [str(s) for s in raw_suggestions]
+    else:
+        if status == "done":
+            finalized = True
+        elif status == "aborted":
+            aborted = True
+
+    soft_extraction_retry = False
+    if (
+        target_field is not None
+        and previous_target_field is not None
+        and target_field == previous_target_field
+    ):
+        last_outcome = _last_attempt_outcome(attempts, target_field)
+        if last_outcome in {"low_confidence", "no_data"}:
+            soft_extraction_retry = True
+
+    return PlannerStepResult(
+        new_schema=new_schema,
+        question_text=question_text,
+        suggested_answers=suggested_answers,
+        target_field=target_field,
+        finalized=finalized,
+        aborted=aborted,
+        soft_extraction_retry=soft_extraction_retry,
+    )
+
+
+__all__ = [
+    "build_planner_graph",
+    "compile_graph",
+    "initial_state",
+    "planner_thread_id",
+    "run_planner_step",
+    "PlannerStepResult",
+    "BusinessIdea",
+    "PlannerDecision",
+    "FieldEvidence",
+    "Attempt",
+    "PlannerState",
+    "SearchResult",
+    "State",
+    "Command",
+]
