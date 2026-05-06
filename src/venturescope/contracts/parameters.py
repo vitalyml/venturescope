@@ -58,6 +58,7 @@ class GrowthPattern(str, Enum):
     EXPONENTIAL = "EXPONENTIAL"
     S_CURVE = "S_CURVE"
     FLAT = "FLAT"
+    PAID_ACQUISITION = "PAID_ACQUISITION"
 
 
 class ParameterAggregation(str, Enum):

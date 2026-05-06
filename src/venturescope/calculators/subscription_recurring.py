@@ -13,6 +13,7 @@ from venturescope.contracts import (
     CalculationContext,
     CalculatorRunStatus,
     FieldPatch,
+    GrowthPattern,
     MonteCarloMetricSummary,
     Parameter,
     ParameterStatus,
@@ -48,10 +49,11 @@ class _InputValue:
 @dataclass(frozen=True, slots=True)
 class _Inputs:
     currency: str
+    growth_pattern: GrowthPattern
     price_per_unit: _InputValue
     subscribers_initial: _InputValue
     variable_cost_per_unit: _InputValue
-    growth_rate_monthly: _InputValue
+    growth_rate_monthly: _InputValue | None
     churn_rate_monthly: _InputValue
     cac: _InputValue | None
     opex_salaries: _InputValue
@@ -198,6 +200,13 @@ def _collect_inputs(
 
     stream = document.revenue_streams[0]
     customer_dynamics = document.customer_dynamics
+
+    growth_pattern = (
+        stream.growth_pattern.value
+        if stream.growth_pattern.value is not None
+        else GrowthPattern.EXPONENTIAL
+    )
+
     required = [
         _required_float(
             "revenue_streams[0].price_per_unit",
@@ -215,11 +224,6 @@ def _collect_inputs(
             stream.variable_cost_per_unit,
             errors=errors,
             is_money=True,
-        ),
-        _required_float(
-            "revenue_streams[0].growth_rate_monthly",
-            stream.growth_rate_monthly,
-            errors=errors,
         ),
         _required_float(
             "core.opex_salaries_monthly",
@@ -279,19 +283,17 @@ def _collect_inputs(
     price_per_unit = required[0]
     subscribers_initial = required[1]
     variable_cost_per_unit = required[2]
-    growth_rate_monthly = required[3]
-    opex_salaries = required[4]
-    opex_rent_utilities = required[5]
-    opex_software_tools = required[6]
-    opex_marketing = required[7]
-    opex_other = required[8]
-    founding_capital = required[9]
-    capex_initial = required[10]
+    opex_salaries = required[3]
+    opex_rent_utilities = required[4]
+    opex_software_tools = required[5]
+    opex_marketing = required[6]
+    opex_other = required[7]
+    founding_capital = required[8]
+    capex_initial = required[9]
 
     assert price_per_unit is not None
     assert subscribers_initial is not None
     assert variable_cost_per_unit is not None
-    assert growth_rate_monthly is not None
     assert opex_salaries is not None
     assert opex_rent_utilities is not None
     assert opex_software_tools is not None
@@ -300,10 +302,21 @@ def _collect_inputs(
     assert founding_capital is not None
     assert capex_initial is not None
 
+    growth_rate_monthly: _InputValue | None = None
+    if growth_pattern != GrowthPattern.PAID_ACQUISITION:
+        growth_rate_monthly = _required_float(
+            "revenue_streams[0].growth_rate_monthly",
+            stream.growth_rate_monthly,
+            errors=errors,
+        )
+        if growth_rate_monthly is None:
+            return None
+
     _validate_positive(price_per_unit, errors)
     _validate_non_negative(subscribers_initial, errors)
     _validate_non_negative(variable_cost_per_unit, errors)
-    _validate_non_negative(growth_rate_monthly, errors)
+    if growth_rate_monthly is not None:
+        _validate_non_negative(growth_rate_monthly, errors)
     _validate_non_negative(opex_salaries, errors)
     _validate_non_negative(opex_rent_utilities, errors)
     _validate_non_negative(opex_software_tools, errors)
@@ -391,7 +404,6 @@ def _collect_inputs(
         price_per_unit,
         subscribers_initial,
         variable_cost_per_unit,
-        growth_rate_monthly,
         churn_rate_monthly,
         opex_salaries,
         opex_rent_utilities,
@@ -401,6 +413,8 @@ def _collect_inputs(
         founding_capital,
         capex_initial,
     ]
+    if growth_rate_monthly is not None:
+        used_parameters.append(growth_rate_monthly)
     if cac is not None:
         used_parameters.append(cac)
     if effective_tax_rate is not None:
@@ -410,6 +424,7 @@ def _collect_inputs(
 
     return _Inputs(
         currency=currency,
+        growth_pattern=growth_pattern,
         price_per_unit=price_per_unit,
         subscribers_initial=subscribers_initial,
         variable_cost_per_unit=variable_cost_per_unit,
@@ -636,14 +651,21 @@ def _build_monthly_rows(
     )
 
     for month in range(1, projection_months + 1):
+        churned = subscribers_start * inputs.churn_rate_monthly.value
         new_paid = (
             inputs.opex_marketing.value / inputs.cac.value
             if inputs.cac is not None and inputs.cac.value > 0
             else 0.0
         )
-        new_organic = subscribers_start * inputs.growth_rate_monthly.value
-        churned = subscribers_start * inputs.churn_rate_monthly.value
-        net_adds = new_paid + new_organic - churned
+
+        if inputs.growth_pattern == GrowthPattern.PAID_ACQUISITION:
+            net_adds = new_paid - churned
+            new_organic = 0.0
+        else:
+            assert inputs.growth_rate_monthly is not None
+            new_organic = subscribers_start * inputs.growth_rate_monthly.value
+            net_adds = new_paid + new_organic - churned
+
         subscribers_end = max(0.0, subscribers_start + net_adds)
         average_subscribers = (subscribers_start + subscribers_end) / 2.0
 
@@ -1031,7 +1053,6 @@ def _analysis_inputs(inputs: _Inputs) -> list[_InputValue]:
         inputs.price_per_unit,
         inputs.subscribers_initial,
         inputs.variable_cost_per_unit,
-        inputs.growth_rate_monthly,
         inputs.churn_rate_monthly,
         inputs.opex_salaries,
         inputs.opex_rent_utilities,
@@ -1041,6 +1062,8 @@ def _analysis_inputs(inputs: _Inputs) -> list[_InputValue]:
         inputs.founding_capital,
         inputs.capex_initial,
     ]
+    if inputs.growth_rate_monthly is not None:
+        values.append(inputs.growth_rate_monthly)
     if inputs.cac is not None:
         values.append(inputs.cac)
     if inputs.effective_tax_rate is not None:

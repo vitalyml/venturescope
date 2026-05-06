@@ -6,6 +6,7 @@ from venturescope.calculators import calculate_subscription_recurring
 from venturescope.contracts import (
     AtomicParameter,
     BusinessDocument,
+    GrowthPattern,
     Parameter,
     ParameterComponent,
     ParameterStatus,
@@ -81,6 +82,39 @@ def test_subscription_recurring_base_case_populates_computed_result() -> None:
     ]
     assert result.computed.break_even_month == 1
     assert result.computed.ltv == 800.0
+
+
+def test_subscription_recurring_paid_acquisition_does_not_require_growth_rate() -> None:
+    document = _document()
+    stream = document.revenue_streams[0]
+    stream.growth_pattern = Parameter[GrowthPattern](
+        value=GrowthPattern.PAID_ACQUISITION,
+        source=SourceType.USER,
+        confidence=0.8,
+        status=ParameterStatus.FOUND,
+    )
+    stream.growth_rate_monthly = Parameter[float]()
+
+    result = calculate_subscription_recurring(
+        document,
+        projection_months=1,
+        monte_carlo_runs=0,
+        random_seed=42,
+    )
+
+    computed = _subscription_computed(result)
+    assert computed.status == "SUCCESS"
+    first_row = computed.monthly_rows[0]
+    assert first_row.new_paid == 10.0
+    assert first_row.new_organic == 0.0
+    assert first_row.churned == 5.0
+    assert first_row.subscribers_end == 105.0
+    assert "revenue_streams[0].growth_rate_monthly" not in {
+        input_used.path for input_used in computed.inputs_used
+    }
+    assert "revenue_streams[0].growth_rate_monthly" not in {
+        row.input_path for row in computed.tornado
+    }
 
 
 def test_subscription_recurring_blocks_missing_required_input() -> None:
