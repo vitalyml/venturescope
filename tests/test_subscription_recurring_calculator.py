@@ -6,7 +6,6 @@ from venturescope.calculators import calculate_subscription_recurring
 from venturescope.contracts import (
     AtomicParameter,
     BusinessDocument,
-    GrowthPattern,
     Parameter,
     ParameterComponent,
     ParameterStatus,
@@ -64,6 +63,13 @@ def test_subscription_recurring_base_case_populates_computed_result() -> None:
     assert computed.summary.runway_months.notes == (
         "Cash does not run out within the projection horizon."
     )
+
+    # V1 survival metrics.
+    assert computed.summary.minimum_capital_required.value == pytest.approx(10000.0)
+    assert computed.summary.funding_gap_to_break_even.value == pytest.approx(0.0)
+    assert computed.summary.target_buffer_capital.value == pytest.approx(21100.0)  # 10000 + 3*3700
+    assert computed.summary.cash_out_month.status == ParameterStatus.UNAVAILABLE
+
     price_input = next(
         input_used
         for input_used in computed.inputs_used
@@ -82,18 +88,13 @@ def test_subscription_recurring_base_case_populates_computed_result() -> None:
     ]
     assert result.computed.break_even_month == 1
     assert result.computed.ltv == 800.0
+    assert result.computed.minimum_capital_required == pytest.approx(10000.0)
+    assert result.computed.funding_gap_to_break_even == pytest.approx(0.0)
 
 
-def test_subscription_recurring_paid_acquisition_does_not_require_growth_rate() -> None:
+def test_subscription_recurring_no_organic_adds_uses_paid_only() -> None:
     document = _document()
-    stream = document.revenue_streams[0]
-    stream.growth_pattern = Parameter[GrowthPattern](
-        value=GrowthPattern.PAID_ACQUISITION,
-        source=SourceType.USER,
-        confidence=0.8,
-        status=ParameterStatus.FOUND,
-    )
-    stream.growth_rate_monthly = Parameter[float]()
+    document.revenue_streams[0].organic_new_subscribers_per_month = Parameter[float]()
 
     result = calculate_subscription_recurring(
         document,
@@ -107,14 +108,7 @@ def test_subscription_recurring_paid_acquisition_does_not_require_growth_rate() 
     first_row = computed.monthly_rows[0]
     assert first_row.new_paid == 10.0
     assert first_row.new_organic == 0.0
-    assert first_row.churned == 5.0
     assert first_row.subscribers_end == 105.0
-    assert "revenue_streams[0].growth_rate_monthly" not in {
-        input_used.path for input_used in computed.inputs_used
-    }
-    assert "revenue_streams[0].growth_rate_monthly" not in {
-        row.input_path for row in computed.tornado
-    }
 
 
 def test_subscription_recurring_blocks_missing_required_input() -> None:
@@ -202,6 +196,82 @@ def test_subscription_recurring_blocks_mixed_currencies() -> None:
     computed = _subscription_computed(result)
     assert computed.status == "BLOCKED"
     assert "money inputs use mixed currencies: EUR, USD." in computed.errors
+
+
+def test_subscription_recurring_blocks_multiple_revenue_streams() -> None:
+    from venturescope.contracts import RevenueStream
+
+    document = _document()
+    document.revenue_streams.append(RevenueStream())
+
+    result = calculate_subscription_recurring(
+        document,
+        projection_months=3,
+        monte_carlo_runs=0,
+        random_seed=42,
+    )
+
+    computed = _subscription_computed(result)
+    assert computed.status == "BLOCKED"
+    assert any("single revenue stream" in e for e in computed.errors)
+
+
+def test_subscription_recurring_blocks_launch_horizon_with_existing_subscribers() -> None:
+    document = _document()
+    document.core.launch_horizon_months = Parameter[int](
+        value=3,
+        unit="month",
+        source=SourceType.USER,
+        confidence=0.9,
+        status=ParameterStatus.FOUND,
+    )
+
+    result = calculate_subscription_recurring(
+        document,
+        projection_months=12,
+        monte_carlo_runs=0,
+        random_seed=42,
+    )
+
+    computed = _subscription_computed(result)
+    assert computed.status == "BLOCKED"
+    assert any("launch_horizon_months" in e and "ambiguous" in e for e in computed.errors)
+
+
+def test_subscription_recurring_launch_horizon_pre_launch_months_have_no_revenue() -> None:
+    document = _document()
+    document.revenue_streams[0].units_per_month_initial = _number(0.0, unit="subscribers")
+    document.core.launch_horizon_months = Parameter[int](
+        value=2,
+        unit="month",
+        source=SourceType.USER,
+        confidence=0.9,
+        status=ParameterStatus.FOUND,
+    )
+
+    result = calculate_subscription_recurring(
+        document,
+        projection_months=4,
+        monte_carlo_runs=0,
+        random_seed=42,
+    )
+
+    computed = _subscription_computed(result)
+    assert computed.status == "SUCCESS"
+    assert len(computed.monthly_rows) == 4
+
+    # Pre-launch months have no revenue or subscribers.
+    for month_idx in [0, 1]:
+        row = computed.monthly_rows[month_idx]
+        assert row.recognized_revenue == 0.0
+        assert row.subscribers_end == 0.0
+        assert row.net_cash_flow < 0  # OPEX still burns
+
+    # First operating month starts from active_subscribers_initial=0 + new adds.
+    third_row = computed.monthly_rows[2]
+    assert third_row.subscribers_start == 0.0
+    assert third_row.new_paid == 10.0  # marketing 1000 / cac 100
+    assert third_row.new_organic == 10.0
 
 
 def test_subscription_recurring_can_derive_churn_from_retention() -> None:
@@ -331,6 +401,48 @@ def test_subscription_recurring_tornado_valid_range_overrides_confidence_policy(
     assert row.range_source == UncertaintyRangeSource.VALID_RANGE
 
 
+def test_subscription_recurring_tornado_sorted_by_minimum_capital_required_first() -> None:
+    document = _document()
+
+    result = calculate_subscription_recurring(
+        document,
+        projection_months=6,
+        monte_carlo_runs=0,
+        random_seed=42,
+    )
+
+    computed = _subscription_computed(result)
+    # The first rows should be minimum_capital_required metric rows.
+    min_cap_rows = [r for r in computed.tornado if r.metric_name == "minimum_capital_required"]
+    other_rows = [r for r in computed.tornado if r.metric_name != "minimum_capital_required"]
+    assert len(min_cap_rows) > 0
+    # All minimum_capital_required rows appear before any lower-priority row
+    # with a higher delta (they're sorted: primary metric first, then delta desc).
+    first_other_index = next(
+        i for i, r in enumerate(computed.tornado) if r.metric_name != "minimum_capital_required"
+    )
+    last_primary_index = max(
+        i for i, r in enumerate(computed.tornado) if r.metric_name == "minimum_capital_required"
+    )
+    assert last_primary_index < first_other_index
+
+
+def test_subscription_recurring_tornado_does_not_vary_founding_capital_or_marketing() -> None:
+    document = _document()
+
+    result = calculate_subscription_recurring(
+        document,
+        projection_months=3,
+        monte_carlo_runs=0,
+        random_seed=42,
+    )
+
+    computed = _subscription_computed(result)
+    varied_paths = {row.input_path for row in computed.tornado}
+    assert "core.founding_capital" not in varied_paths
+    assert "core.opex_marketing_monthly" not in varied_paths
+
+
 def test_subscription_recurring_monte_carlo_is_reproducible_with_seed() -> None:
     document = _document()
     document.core.target_runway_months = Parameter[int](
@@ -368,8 +480,10 @@ def test_subscription_recurring_monte_carlo_is_reproducible_with_seed() -> None:
         "ending_cash",
         "runway_months",
         "break_even_month",
+        "minimum_capital_required",
         "ltv_to_cac_ratio",
     }
+    assert len(first_mc.parameters_varied) > 0
 
 
 def test_subscription_recurring_blocks_price_per_unit_zero() -> None:
@@ -427,6 +541,7 @@ def test_subscription_recurring_marks_unit_economics_unavailable_with_negative_g
 def test_subscription_recurring_calculates_runway_interpolation() -> None:
     document = _document()
     document.revenue_streams[0].units_per_month_initial = _number(10.0, unit="subscribers")
+    document.revenue_streams[0].organic_new_subscribers_per_month = Parameter[float]()
     document.core.founding_capital = _money(1000.0, unit="money")
 
     result = calculate_subscription_recurring(
@@ -442,7 +557,7 @@ def test_subscription_recurring_calculates_runway_interpolation() -> None:
     assert 0 < computed.summary.runway_months.value < 1
     assert computed.summary.runway_months.notes is None
     assert result.computed is not None
-    assert result.computed.runway_months == pytest.approx(1000 / 3090, rel=1e-3)
+    assert result.computed.runway_months == pytest.approx(1000 / 3110, rel=1e-3)
 
 
 def test_subscription_recurring_blocks_target_runway_beyond_projection() -> None:
@@ -467,13 +582,110 @@ def test_subscription_recurring_blocks_target_runway_beyond_projection() -> None
     assert "core.target_runway_months cannot exceed projection_months." in computed.errors
 
 
+def test_subscription_recurring_minimum_capital_required_when_cash_dips_negative() -> None:
+    # Low capital scenario: cash dips negative in early months.
+    document = _document()
+    document.revenue_streams[0].units_per_month_initial = _number(0.0, unit="subscribers")
+    document.core.founding_capital = _money(100.0, unit="money")  # very low capital
+
+    result = calculate_subscription_recurring(
+        document,
+        projection_months=6,
+        monte_carlo_runs=0,
+        random_seed=42,
+    )
+
+    computed = _subscription_computed(result)
+    assert computed.status == "SUCCESS"
+    min_cap = computed.summary.minimum_capital_required.value
+    assert min_cap is not None
+    assert min_cap > 100.0  # more than starting capital needed
+
+
+def test_subscription_recurring_cash_out_month_set_when_cash_goes_negative() -> None:
+    document = _document()
+    document.revenue_streams[0].units_per_month_initial = _number(0.0, unit="subscribers")
+    document.core.founding_capital = _money(100.0, unit="money")
+
+    result = calculate_subscription_recurring(
+        document,
+        projection_months=6,
+        monte_carlo_runs=0,
+        random_seed=42,
+    )
+
+    computed = _subscription_computed(result)
+    assert computed.status == "SUCCESS"
+    assert computed.summary.cash_out_month.value is not None
+    assert computed.summary.cash_out_month.value == 1  # cash-out in first month
+
+
+def test_subscription_recurring_structural_warnings_always_present() -> None:
+    document = _document()
+
+    result = calculate_subscription_recurring(
+        document,
+        projection_months=3,
+        monte_carlo_runs=0,
+        random_seed=42,
+    )
+
+    computed = _subscription_computed(result)
+    assert computed.status == "SUCCESS"
+    warning_text = " ".join(computed.warnings)
+    assert "flat monthly spend" in warning_text
+    assert "Cohort retention not modeled" in warning_text
+    assert "Annual/prepaid billing not modeled" in warning_text
+    assert "CAC modeled as constant" in warning_text  # because paid acquisition is active
+
+
+def test_subscription_recurring_growth_rate_monthly_ignored_with_warning() -> None:
+    document = _document()
+    document.revenue_streams[0].growth_rate_monthly = _rate(0.20)
+
+    result = calculate_subscription_recurring(
+        document,
+        projection_months=1,
+        monte_carlo_runs=0,
+        random_seed=42,
+    )
+
+    computed = _subscription_computed(result)
+    assert computed.status == "SUCCESS"
+    assert any("growth_rate_monthly is ignored" in w for w in computed.warnings)
+    # Growth rate is NOT applied; organic adds come from organic_new_subscribers_per_month only.
+    assert computed.monthly_rows[0].new_organic == 10.0  # from organic_new_subscribers fixture
+
+
+def test_subscription_recurring_ltv_to_cac_warning_at_threshold_3() -> None:
+    # Set CAC high enough to bring LTV:CAC below 3.
+    document = _document()
+    assert document.customer_dynamics is not None
+    # LTV = 40 / 0.05 = 800; CAC = 300 → LTV:CAC = 2.67 < 3
+    document.customer_dynamics.acquisition_cost_per_customer = _money(
+        300.0, unit="money/subscriber"
+    )
+
+    result = calculate_subscription_recurring(
+        document,
+        projection_months=3,
+        monte_carlo_runs=0,
+        random_seed=42,
+    )
+
+    computed = _subscription_computed(result)
+    assert computed.status == "SUCCESS"
+    assert computed.summary.ltv_to_cac_ratio.value == pytest.approx(800 / 300, rel=1e-3)
+    assert any("3:1" in w for w in computed.warnings)
+
+
 def _document() -> BusinessDocument:
     document = BusinessDocument.empty()
     stream = document.revenue_streams[0]
     stream.price_per_unit = _money(50.0, unit="money/month")
     stream.units_per_month_initial = _number(100.0, unit="subscribers")
     stream.variable_cost_per_unit = _money(10.0, unit="money/subscriber")
-    stream.growth_rate_monthly = _rate(0.10)
+    stream.organic_new_subscribers_per_month = _number(10.0, unit="subscribers/month")
 
     assert document.customer_dynamics is not None
     document.customer_dynamics.monthly_churn_rate = _rate(0.05)

@@ -19,6 +19,8 @@ class ComputedMetrics(BaseModel):
     ltv: float | None = None
     ltv_to_cac_ratio: float | None = None
     payback_period_months: float | None = None
+    minimum_capital_required: float | None = None
+    funding_gap_to_break_even: float | None = None
 
 
 __all__ = ["CalculationContext", "ComputedMetrics", "SubscriptionRecurringComputed"]

@@ -16,6 +16,9 @@ class RevenueStream(BaseModel):
         default_factory=lambda: Parameter[GrowthPattern]()
     )
     growth_rate_monthly: Parameter[float] = Field(default_factory=lambda: Parameter[float]())
+    organic_new_subscribers_per_month: Parameter[float] = Field(
+        default_factory=lambda: Parameter[float]()
+    )
     variable_cost_per_unit: Parameter[float] = Field(default_factory=lambda: Parameter[float]())
 
 

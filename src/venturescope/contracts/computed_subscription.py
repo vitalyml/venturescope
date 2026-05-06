@@ -51,8 +51,14 @@ class SubscriptionRecurringSummary(BaseModel):
     ltv_to_cac_ratio: Parameter[float] = Field(default_factory=lambda: Parameter[float]())
     cac_payback_months: Parameter[float] = Field(default_factory=lambda: Parameter[float]())
     break_even_month: Parameter[int] = Field(default_factory=lambda: Parameter[int]())
+    cash_out_month: Parameter[int] = Field(default_factory=lambda: Parameter[int]())
     payback_period_months: Parameter[float] = Field(default_factory=lambda: Parameter[float]())
     runway_months: Parameter[float] = Field(default_factory=lambda: Parameter[float]())
+    minimum_capital_required: Parameter[float] = Field(default_factory=lambda: Parameter[float]())
+    funding_gap_to_break_even: Parameter[float] = Field(
+        default_factory=lambda: Parameter[float]()
+    )
+    target_buffer_capital: Parameter[float] = Field(default_factory=lambda: Parameter[float]())
     median_burn_multiple: Parameter[float] = Field(default_factory=lambda: Parameter[float]())
 
 
@@ -102,6 +108,7 @@ class SubscriptionRecurringMonteCarloSummary(BaseModel):
     probability_cashout_before_target: float | None = None
     probability_break_even_before_cashout: float | None = None
     target_runway_months: int | None = None
+    parameters_varied: list[str] = Field(default_factory=list)
     metrics: list[MonteCarloMetricSummary] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 

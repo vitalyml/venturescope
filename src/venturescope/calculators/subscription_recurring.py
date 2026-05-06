@@ -1,4 +1,15 @@
-"""Deterministic base-case calculator for subscription-recurring businesses."""
+"""Simple Subscription V1 calculator for subscription-recurring businesses.
+
+Implements the cash-survival-first monthly-equivalent model described in
+SIMPLE_SUBSCRIPTION_V1.md. Key constraints:
+- Single revenue stream only (blocks if multiple streams present).
+- Flat organic adds (not percentage growth rate).
+- launch_horizon_months pre-revenue months before first operating month.
+- Paid acquisition via marketing_spend / CAC.
+- New survival metrics: minimum_capital_required, funding_gap_to_break_even,
+  target_buffer_capital, cash_out_month.
+- Tornado ranked by minimum_capital_required impact; CAC varied, marketing fixed.
+"""
 
 from __future__ import annotations
 
@@ -13,7 +24,6 @@ from venturescope.contracts import (
     CalculationContext,
     CalculatorRunStatus,
     FieldPatch,
-    GrowthPattern,
     MonteCarloMetricSummary,
     Parameter,
     ParameterStatus,
@@ -32,9 +42,15 @@ from venturescope.contracts import (
 )
 from venturescope.contracts.uncertainty import UncertaintyRange
 
-CALCULATOR_VERSION = "subscription_recurring:v1"
+CALCULATOR_VERSION = "subscription_recurring:simple_v1"
 MAX_PROJECTION_MONTHS = 60
 CHURN_RETENTION_TOLERANCE = 1e-6
+
+_LTV_TO_CAC_CRITICAL_THRESHOLD = 3.0
+_GROSS_MARGIN_MIN_PCT = 0.20
+_CHURN_MONTHLY_MAX = 0.15
+_CAC_PAYBACK_MAX_MONTHS = 24.0
+_TARGET_BUFFER_MONTHS = 3
 
 T = TypeVar("T")
 
@@ -49,20 +65,21 @@ class _InputValue:
 @dataclass(frozen=True, slots=True)
 class _Inputs:
     currency: str
-    growth_pattern: GrowthPattern
-    price_per_unit: _InputValue
-    subscribers_initial: _InputValue
-    variable_cost_per_unit: _InputValue
-    growth_rate_monthly: _InputValue | None
-    churn_rate_monthly: _InputValue
-    cac: _InputValue | None
+    # V1 normalized names
+    price_per_unit: _InputValue          # monthly_arpu
+    subscribers_initial: _InputValue     # active_subscribers_initial
+    variable_cost_per_unit: _InputValue  # variable_cost_per_subscriber_month
+    churn_rate_monthly: _InputValue      # monthly_logo_churn_rate
+    organic_new_subscribers: _InputValue | None  # organic_new_subscribers_per_month (flat)
+    cac: _InputValue | None              # cac_per_paid_subscriber
     opex_salaries: _InputValue
     opex_rent_utilities: _InputValue
     opex_software_tools: _InputValue
-    opex_marketing: _InputValue
+    opex_marketing: _InputValue          # monthly_marketing_spend
     opex_other: _InputValue
-    founding_capital: _InputValue
+    founding_capital: _InputValue        # starting_capital
     capex_initial: _InputValue
+    launch_horizon_months: int
     effective_tax_rate: _InputValue | None
     target_runway_months: _InputValue | None
     used_parameters: list[_InputValue]
@@ -73,6 +90,8 @@ class _MetricSnapshot:
     ending_cash: float | None
     runway_months: float | None
     break_even_month: float | None
+    cash_out_month: float | None
+    minimum_capital_required: float | None
     ltv_to_cac_ratio: float | None
 
 
@@ -83,13 +102,6 @@ def calculate_subscription_recurring(
     monte_carlo_runs: int,
     random_seed: int,
 ) -> BusinessDocument:
-    """Calculate deterministic subscription-recurring projections.
-
-    `monte_carlo_runs` and `random_seed` are accepted and recorded now so the
-    public API does not change when stochastic analysis is added in the next
-    implementation step.
-    """
-
     started_at = perf_counter()
     errors: list[str] = []
     warnings: list[str] = []
@@ -119,11 +131,7 @@ def calculate_subscription_recurring(
         )
         return _apply_computed(document, computed)
 
-    if len(document.revenue_streams) > 1:
-        warnings.append(
-            "subscription_recurring V1 calculated revenue_streams[0] only; "
-            "additional revenue streams were ignored."
-        )
+    _add_structural_warnings(inputs, warnings)
 
     base_started_at = perf_counter()
     rows = _build_monthly_rows(inputs, projection_months)
@@ -144,6 +152,14 @@ def calculate_subscription_recurring(
     )
     monte_carlo_elapsed_ms = _elapsed_ms(monte_carlo_started_at)
 
+    if monte_carlo is not None and monte_carlo.probability_cashout_within_projection is not None:
+        if monte_carlo.probability_cashout_within_projection > 0.5:
+            warnings.append(
+                f"High cash-out risk: "
+                f"{monte_carlo.probability_cashout_within_projection:.0%} of simulations "
+                "ran out of cash within the projection horizon."
+            )
+
     computed = SubscriptionRecurringComputed(
         status=CalculatorRunStatus.SUCCESS,
         calculation_context=CalculationContext(
@@ -152,7 +168,6 @@ def calculate_subscription_recurring(
             projection_months=projection_months,
             monte_carlo_runs=monte_carlo_runs,
             random_seed=random_seed,
-            # TODO: fetch FX rates by API when mixed-currency support is implemented.
             fx_rate_refs=[],
             warnings=warnings,
         ),
@@ -194,6 +209,15 @@ def _collect_inputs(
     errors: list[str],
     warnings: list[str],
 ) -> _Inputs | None:
+    # V1 blocks if multiple revenue streams are present.
+    if len(document.revenue_streams) > 1:
+        errors.append(
+            "Simple Subscription V1 requires a single revenue stream. "
+            "Multiple revenue streams are present; select a primary stream "
+            "or reduce to one stream."
+        )
+        return None
+
     if document.customer_dynamics is None:
         errors.append("customer_dynamics is required for subscription_recurring calculation.")
         return None
@@ -201,11 +225,12 @@ def _collect_inputs(
     stream = document.revenue_streams[0]
     customer_dynamics = document.customer_dynamics
 
-    growth_pattern = (
-        stream.growth_pattern.value
-        if stream.growth_pattern.value is not None
-        else GrowthPattern.EXPONENTIAL
-    )
+    # Warn if caller is still using the deprecated percentage-based growth rate.
+    if stream.growth_rate_monthly.value is not None and float(stream.growth_rate_monthly.value) > 0:
+        warnings.append(
+            "revenue_streams[0].growth_rate_monthly is ignored in Simple Subscription V1; "
+            "use revenue_streams[0].organic_new_subscribers_per_month for flat organic adds."
+        )
 
     required = [
         _required_float(
@@ -302,21 +327,9 @@ def _collect_inputs(
     assert founding_capital is not None
     assert capex_initial is not None
 
-    growth_rate_monthly: _InputValue | None = None
-    if growth_pattern != GrowthPattern.PAID_ACQUISITION:
-        growth_rate_monthly = _required_float(
-            "revenue_streams[0].growth_rate_monthly",
-            stream.growth_rate_monthly,
-            errors=errors,
-        )
-        if growth_rate_monthly is None:
-            return None
-
     _validate_positive(price_per_unit, errors)
     _validate_non_negative(subscribers_initial, errors)
     _validate_non_negative(variable_cost_per_unit, errors)
-    if growth_rate_monthly is not None:
-        _validate_non_negative(growth_rate_monthly, errors)
     _validate_non_negative(opex_salaries, errors)
     _validate_non_negative(opex_rent_utilities, errors)
     _validate_non_negative(opex_software_tools, errors)
@@ -329,6 +342,16 @@ def _collect_inputs(
     if churn_rate_monthly is not None:
         _validate_fraction(churn_rate_monthly, errors)
 
+    # Organic flat adds (optional, replaces percentage growth_rate_monthly in V1).
+    organic_new_subscribers = _optional_float(
+        "revenue_streams[0].organic_new_subscribers_per_month",
+        stream.organic_new_subscribers_per_month,
+        errors=errors,
+    )
+    if organic_new_subscribers is not None:
+        _validate_non_negative(organic_new_subscribers, errors)
+
+    # Paid acquisition: CAC required when marketing_spend > 0.
     cac: _InputValue | None = None
     if opex_marketing.value > 0:
         cac = _required_float(
@@ -381,6 +404,16 @@ def _collect_inputs(
         if target_runway_months.value > projection_months:
             errors.append("core.target_runway_months cannot exceed projection_months.")
 
+    # launch_horizon_months: defaults to 0 if not set.
+    lh_value = document.core.launch_horizon_months.value
+    if lh_value is None:
+        launch_horizon_months = 0
+    elif int(lh_value) < 0:
+        errors.append("core.launch_horizon_months must be non-negative.")
+        return None
+    else:
+        launch_horizon_months = int(lh_value)
+
     currency = _single_currency(
         [
             price_per_unit,
@@ -400,7 +433,16 @@ def _collect_inputs(
     if errors or churn_rate_monthly is None or currency is None:
         return None
 
-    used_parameters = [
+    # V1 blocking: launch_horizon > 0 with current paid subscribers is ambiguous.
+    if launch_horizon_months > 0 and subscribers_initial.value > 0:
+        errors.append(
+            "launch_horizon_months > 0 combined with units_per_month_initial > 0 is ambiguous. "
+            "Either set launch_horizon_months = 0 (business already launched), or set "
+            "units_per_month_initial to the expected number of paid subscribers at launch."
+        )
+        return None
+
+    used_parameters: list[_InputValue] = [
         price_per_unit,
         subscribers_initial,
         variable_cost_per_unit,
@@ -413,8 +455,8 @@ def _collect_inputs(
         founding_capital,
         capex_initial,
     ]
-    if growth_rate_monthly is not None:
-        used_parameters.append(growth_rate_monthly)
+    if organic_new_subscribers is not None:
+        used_parameters.append(organic_new_subscribers)
     if cac is not None:
         used_parameters.append(cac)
     if effective_tax_rate is not None:
@@ -424,12 +466,11 @@ def _collect_inputs(
 
     return _Inputs(
         currency=currency,
-        growth_pattern=growth_pattern,
         price_per_unit=price_per_unit,
         subscribers_initial=subscribers_initial,
         variable_cost_per_unit=variable_cost_per_unit,
-        growth_rate_monthly=growth_rate_monthly,
         churn_rate_monthly=churn_rate_monthly,
+        organic_new_subscribers=organic_new_subscribers,
         cac=cac,
         opex_salaries=opex_salaries,
         opex_rent_utilities=opex_rent_utilities,
@@ -438,6 +479,7 @@ def _collect_inputs(
         opex_other=opex_other,
         founding_capital=founding_capital,
         capex_initial=capex_initial,
+        launch_horizon_months=launch_horizon_months,
         effective_tax_rate=effective_tax_rate,
         target_runway_months=target_runway_months,
         used_parameters=used_parameters,
@@ -639,9 +681,8 @@ def _build_monthly_rows(
     projection_months: int,
 ) -> list[SubscriptionRecurringMonthlyRow]:
     rows: list[SubscriptionRecurringMonthlyRow] = []
-    subscribers_start = inputs.subscribers_initial.value
-    cash_balance = inputs.founding_capital.value - inputs.capex_initial.value
-    previous_mrr_end = subscribers_start * inputs.price_per_unit.value
+    opening_cash = inputs.founding_capital.value - inputs.capex_initial.value
+    cash_balance = opening_cash
     fixed_opex = (
         inputs.opex_salaries.value
         + inputs.opex_rent_utilities.value
@@ -649,68 +690,97 @@ def _build_monthly_rows(
         + inputs.opex_marketing.value
         + inputs.opex_other.value
     )
+    previous_mrr_end = 0.0
+    operating_started = False
+    current_op_subscribers = 0.0
 
     for month in range(1, projection_months + 1):
-        churned = subscribers_start * inputs.churn_rate_monthly.value
-        new_paid = (
-            inputs.opex_marketing.value / inputs.cac.value
-            if inputs.cac is not None and inputs.cac.value > 0
-            else 0.0
-        )
+        is_pre_launch = month <= inputs.launch_horizon_months
 
-        if inputs.growth_pattern == GrowthPattern.PAID_ACQUISITION:
-            net_adds = new_paid - churned
-            new_organic = 0.0
-        else:
-            assert inputs.growth_rate_monthly is not None
-            new_organic = subscribers_start * inputs.growth_rate_monthly.value
-            net_adds = new_paid + new_organic - churned
-
-        subscribers_end = max(0.0, subscribers_start + net_adds)
-        average_subscribers = (subscribers_start + subscribers_end) / 2.0
-
-        mrr_end = subscribers_end * inputs.price_per_unit.value
-        # TODO: V1 recognizes subscription revenue in the same month as cash collection.
-        # Add annual prepaid/discount/deferred-revenue handling in a later version.
-        recognized_revenue = average_subscribers * inputs.price_per_unit.value
-        variable_cost = average_subscribers * inputs.variable_cost_per_unit.value
-        taxable_profit = recognized_revenue - variable_cost - fixed_opex
-        tax = (
-            max(0.0, taxable_profit) * inputs.effective_tax_rate.value
-            if inputs.effective_tax_rate is not None
-            else 0.0
-        )
-        total_cost = variable_cost + fixed_opex + tax
-        net_cash_flow = recognized_revenue - total_cost
-        cash_balance += net_cash_flow
-        burn_multiple = _burn_multiple(
-            net_cash_flow=net_cash_flow,
-            mrr_end=mrr_end,
-            previous_mrr_end=previous_mrr_end,
-        )
-
-        rows.append(
-            SubscriptionRecurringMonthlyRow(
-                month=month,
-                subscribers_start=subscribers_start,
-                new_paid=new_paid,
-                new_organic=new_organic,
-                churned=churned,
-                net_adds=net_adds,
-                subscribers_end=subscribers_end,
-                mrr_end=mrr_end,
-                recognized_revenue=recognized_revenue,
-                variable_cost=variable_cost,
-                fixed_opex=fixed_opex,
-                total_cost=total_cost,
-                tax=tax,
-                net_cash_flow=net_cash_flow,
-                cash_balance=cash_balance,
-                burn_multiple=burn_multiple,
+        if is_pre_launch:
+            net_cash_flow = -fixed_opex
+            cash_balance += net_cash_flow
+            rows.append(
+                SubscriptionRecurringMonthlyRow(
+                    month=month,
+                    subscribers_start=0.0,
+                    new_paid=0.0,
+                    new_organic=0.0,
+                    churned=0.0,
+                    net_adds=0.0,
+                    subscribers_end=0.0,
+                    mrr_end=0.0,
+                    recognized_revenue=0.0,
+                    variable_cost=0.0,
+                    fixed_opex=fixed_opex,
+                    total_cost=fixed_opex,
+                    tax=0.0,
+                    net_cash_flow=net_cash_flow,
+                    cash_balance=cash_balance,
+                    burn_multiple=None,
+                )
             )
-        )
-        subscribers_start = subscribers_end
-        previous_mrr_end = mrr_end
+        else:
+            if not operating_started:
+                subscribers_start = inputs.subscribers_initial.value
+                operating_started = True
+            else:
+                subscribers_start = current_op_subscribers
+
+            new_paid = (
+                inputs.opex_marketing.value / inputs.cac.value
+                if inputs.cac is not None and inputs.cac.value > 0
+                else 0.0
+            )
+            new_organic = (
+                inputs.organic_new_subscribers.value
+                if inputs.organic_new_subscribers is not None
+                else 0.0
+            )
+            churned = subscribers_start * inputs.churn_rate_monthly.value
+            net_adds = new_paid + new_organic - churned
+            subscribers_end = max(0.0, subscribers_start + net_adds)
+            average_subscribers = (subscribers_start + subscribers_end) / 2.0
+
+            mrr_end = subscribers_end * inputs.price_per_unit.value
+            recognized_revenue = average_subscribers * inputs.price_per_unit.value
+            variable_cost = average_subscribers * inputs.variable_cost_per_unit.value
+            taxable_profit = recognized_revenue - variable_cost - fixed_opex
+            tax = (
+                max(0.0, taxable_profit) * inputs.effective_tax_rate.value
+                if inputs.effective_tax_rate is not None
+                else 0.0
+            )
+            total_cost = variable_cost + fixed_opex + tax
+            net_cash_flow = recognized_revenue - total_cost
+            cash_balance += net_cash_flow
+            burn_multiple = _burn_multiple(
+                net_cash_flow=net_cash_flow,
+                mrr_end=mrr_end,
+                previous_mrr_end=previous_mrr_end,
+            )
+            rows.append(
+                SubscriptionRecurringMonthlyRow(
+                    month=month,
+                    subscribers_start=subscribers_start,
+                    new_paid=new_paid,
+                    new_organic=new_organic,
+                    churned=churned,
+                    net_adds=net_adds,
+                    subscribers_end=subscribers_end,
+                    mrr_end=mrr_end,
+                    recognized_revenue=recognized_revenue,
+                    variable_cost=variable_cost,
+                    fixed_opex=fixed_opex,
+                    total_cost=total_cost,
+                    tax=tax,
+                    net_cash_flow=net_cash_flow,
+                    cash_balance=cash_balance,
+                    burn_multiple=burn_multiple,
+                )
+            )
+            current_op_subscribers = subscribers_end
+            previous_mrr_end = mrr_end
 
     return rows
 
@@ -720,6 +790,14 @@ def _build_summary(
     rows: list[SubscriptionRecurringMonthlyRow],
 ) -> SubscriptionRecurringSummary:
     last_row = rows[-1]
+    opening_cash = inputs.founding_capital.value - inputs.capex_initial.value
+    fixed_opex_monthly = (
+        inputs.opex_salaries.value
+        + inputs.opex_rent_utilities.value
+        + inputs.opex_software_tools.value
+        + inputs.opex_marketing.value
+        + inputs.opex_other.value
+    )
     gross_margin_per_subscriber = inputs.price_per_unit.value - inputs.variable_cost_per_unit.value
     gross_margin_pct = (
         gross_margin_per_subscriber / inputs.price_per_unit.value
@@ -729,6 +807,27 @@ def _build_summary(
     summary_confidence = combine_confidences(
         input_value.parameter.confidence for input_value in inputs.used_parameters
     )
+
+    # Survival metrics.
+    min_projected_cash = min(row.cash_balance for row in rows)
+    if min_projected_cash < 0:
+        min_cap_required = inputs.founding_capital.value + abs(min_projected_cash)
+    else:
+        min_cap_required = inputs.founding_capital.value
+
+    target_buffer = min_cap_required + _TARGET_BUFFER_MONTHS * fixed_opex_monthly
+
+    be_month = _break_even_month(rows)
+    if be_month is not None:
+        cash_through_be = [opening_cash] + [
+            row.cash_balance for row in rows if row.month <= be_month
+        ]
+        min_cash_through_be = min(cash_through_be)
+        funding_gap = max(0.0, -min_cash_through_be)
+    else:
+        funding_gap = None
+
+    cash_out_m = next((row.month for row in rows if row.cash_balance < 0), None)
 
     summary = SubscriptionRecurringSummary(
         ending_subscribers=_calculated_parameter(
@@ -755,19 +854,41 @@ def _build_summary(
             confidence=summary_confidence,
         ),
         break_even_month=_calculated_parameter(
-            _break_even_month(rows),
+            be_month,
             unit="month",
             confidence=summary_confidence,
         ),
+        cash_out_month=_cash_out_month_parameter(cash_out_m, summary_confidence),
         payback_period_months=_calculated_parameter(
-            _payback_period_months(
-                rows,
-                initial_cash_after_capex=inputs.founding_capital.value - inputs.capex_initial.value,
-            ),
+            _payback_period_months(rows, initial_cash=opening_cash),
             unit="month",
             confidence=summary_confidence,
         ),
         runway_months=_runway_months_parameter(_runway_months(rows), summary_confidence),
+        minimum_capital_required=_calculated_parameter(
+            min_cap_required,
+            unit="money",
+            currency=inputs.currency,
+            confidence=summary_confidence,
+        ),
+        funding_gap_to_break_even=(
+            _calculated_parameter(
+                funding_gap,
+                unit="money",
+                currency=inputs.currency,
+                confidence=summary_confidence,
+            )
+            if funding_gap is not None
+            else _unavailable_parameter(
+                "Operating break-even not reached within projection horizon."
+            )
+        ),
+        target_buffer_capital=_calculated_parameter(
+            target_buffer,
+            unit="money",
+            currency=inputs.currency,
+            confidence=summary_confidence,
+        ),
         median_burn_multiple=_calculated_parameter(
             _median(row.burn_multiple for row in rows),
             unit="ratio",
@@ -821,6 +942,97 @@ def _build_summary(
     return summary
 
 
+def _add_structural_warnings(inputs: _Inputs, warnings: list[str]) -> None:
+    """V1 model-limitation warnings required by the spec."""
+    warnings.append(
+        "OPEX is modeled as flat monthly spend; hiring ramps and step costs are not modeled."
+    )
+    warnings.append(
+        "Cohort retention not modeled; blended monthly churn rate applied to all subscribers."
+    )
+    warnings.append(
+        "Annual/prepaid billing not modeled; all subscription revenue recognized monthly."
+    )
+    if inputs.cac is not None and inputs.cac.value > 0:
+        warnings.append(
+            "CAC modeled as constant over projection horizon; channel saturation not modeled."
+        )
+    if inputs.capex_initial.value > 0:
+        warnings.append("CAPEX modeled as upfront payment in month 0; CAPEX schedule not modeled.")
+    if inputs.effective_tax_rate is not None:
+        warnings.append("Tax timing simplified; actual tax timing may vary.")
+
+
+def _add_sanity_warnings(
+    summary: SubscriptionRecurringSummary,
+    inputs: _Inputs,
+    warnings: list[str],
+) -> None:
+    gm = summary.gross_margin_pct.value
+    if gm is not None and gm < _GROSS_MARGIN_MIN_PCT:
+        warnings.append(
+            f"Gross margin is {gm:.1%}, below the {_GROSS_MARGIN_MIN_PCT:.0%} sanity threshold "
+            "for subscription businesses."
+        )
+
+    if inputs.churn_rate_monthly.value > _CHURN_MONTHLY_MAX:
+        warnings.append(
+            f"Monthly churn rate {inputs.churn_rate_monthly.value:.1%} exceeds "
+            f"the {_CHURN_MONTHLY_MAX:.0%} sanity threshold."
+        )
+
+    # Critical flag: LTV:CAC < 3 (V1 threshold per spec).
+    ltv_cac = summary.ltv_to_cac_ratio.value
+    if ltv_cac is not None and ltv_cac < _LTV_TO_CAC_CRITICAL_THRESHOLD:
+        warnings.append(
+            f"LTV:CAC ratio {ltv_cac:.2f} is below the {_LTV_TO_CAC_CRITICAL_THRESHOLD:.0f}:1 "
+            "recommended threshold for sustainable subscription growth."
+        )
+
+    # Critical flag: CAC payback > subscriber lifetime.
+    payback = summary.cac_payback_months.value
+    if payback is not None and inputs.cac is not None and inputs.churn_rate_monthly.value > 0:
+        lifetime = 1.0 / inputs.churn_rate_monthly.value
+        if payback > lifetime:
+            warnings.append(
+                f"CAC payback ({payback:.1f} months) exceeds subscriber lifetime "
+                f"({lifetime:.1f} months). CAC cannot be recovered before subscriber churns."
+            )
+    elif payback is not None and payback > _CAC_PAYBACK_MAX_MONTHS:
+        warnings.append(
+            f"CAC payback {payback:.1f} months exceeds "
+            f"the {_CAC_PAYBACK_MAX_MONTHS:.0f}-month sanity threshold."
+        )
+
+    # Critical flag: cash-out before break-even.
+    cash_out = summary.cash_out_month.value
+    break_even = summary.break_even_month.value
+    if cash_out is not None and break_even is not None and cash_out < break_even:
+        warnings.append(
+            f"Operating break-even is month {break_even}, "
+            f"but projected cash-out is month {cash_out}."
+        )
+    elif break_even is None and cash_out is not None:
+        warnings.append(
+            f"Operating break-even not reached before projected cash-out in month {cash_out}."
+        )
+
+    # Critical flag: minimum capital required exceeds starting capital.
+    min_cap = summary.minimum_capital_required.value
+    if min_cap is not None and min_cap > inputs.founding_capital.value:
+        warnings.append(
+            f"Minimum capital required ({min_cap:,.0f} {inputs.currency}) exceeds "
+            f"current starting capital ({inputs.founding_capital.value:,.0f} {inputs.currency}). "
+            "Additional funding needed to avoid cash-out."
+        )
+
+    if summary.break_even_month.status == ParameterStatus.UNAVAILABLE:
+        warnings.append("Operating break-even was not reached within the projection horizon.")
+
+    if summary.runway_months.status == ParameterStatus.UNAVAILABLE:
+        warnings.append("Cash does not run out within the projection horizon.")
+
+
 def _build_tornado(
     inputs: _Inputs,
     projection_months: int,
@@ -857,11 +1069,14 @@ def _build_tornado(
             )
         )
 
-    return sorted(
-        rows,
-        key=lambda row: row.delta_abs if row.delta_abs is not None else -1,
-        reverse=True,
-    )
+    # Sort by minimum_capital_required delta first (primary ranking metric per spec),
+    # then by delta_abs for all other metrics.
+    def sort_key(row: SubscriptionRecurringTornadoRow) -> tuple[int, float]:
+        is_primary = 1 if row.metric_name == "minimum_capital_required" else 0
+        delta = row.delta_abs if row.delta_abs is not None else -1.0
+        return (is_primary, delta)
+
+    return sorted(rows, key=sort_key, reverse=True)
 
 
 def _tornado_rows_for_input(
@@ -873,6 +1088,14 @@ def _tornado_rows_for_input(
     high: _MetricSnapshot,
 ) -> list[SubscriptionRecurringTornadoRow]:
     return [
+        _tornado_row(
+            input_value=input_value,
+            uncertainty_range=uncertainty_range,
+            metric_name="minimum_capital_required",
+            base_value=base.minimum_capital_required,
+            low_metric_value=low.minimum_capital_required,
+            high_metric_value=high.minimum_capital_required,
+        ),
         _tornado_row(
             input_value=input_value,
             uncertainty_range=uncertainty_range,
@@ -941,6 +1164,7 @@ def _build_monte_carlo(
     ending_cash_values: list[float | None] = []
     runway_values: list[float | None] = []
     break_even_values: list[float | None] = []
+    min_cap_values: list[float | None] = []
     ltv_to_cac_values: list[float | None] = []
     cashout_count = 0
     cashout_before_target_count = 0
@@ -968,6 +1192,7 @@ def _build_monte_carlo(
         ending_cash_values.append(snapshot.ending_cash)
         runway_values.append(snapshot.runway_months)
         break_even_values.append(snapshot.break_even_month)
+        min_cap_values.append(snapshot.minimum_capital_required)
         ltv_to_cac_values.append(snapshot.ltv_to_cac_ratio)
 
         cashout_month = snapshot.runway_months
@@ -984,6 +1209,13 @@ def _build_monte_carlo(
         mc_warnings.append(
             "Target runway was not provided; probability_cashout_before_target was not calculated."
         )
+    if monte_carlo_runs < 1000:
+        mc_warnings.append(
+            f"Only {monte_carlo_runs} Monte Carlo runs; "
+            "p05/p95 tails may be unstable. Use 1000+ for reliable results."
+        )
+
+    parameters_varied = [iv.path for iv, _ in ranged_inputs]
 
     return SubscriptionRecurringMonteCarloSummary(
         runs=monte_carlo_runs,
@@ -996,10 +1228,12 @@ def _build_monte_carlo(
         ),
         probability_break_even_before_cashout=break_even_before_cashout_count / monte_carlo_runs,
         target_runway_months=target_runway_months,
+        parameters_varied=parameters_varied,
         metrics=[
             _monte_carlo_metric("ending_cash", ending_cash_values),
             _monte_carlo_metric("runway_months", runway_values),
             _monte_carlo_metric("break_even_month", break_even_values),
+            _monte_carlo_metric("minimum_capital_required", min_cap_values),
             _monte_carlo_metric("ltv_to_cac_ratio", ltv_to_cac_values),
         ],
         warnings=mc_warnings,
@@ -1015,6 +1249,12 @@ def _metric_snapshot(summary: SubscriptionRecurringSummary) -> _MetricSnapshot:
             if summary.break_even_month.value is not None
             else None
         ),
+        cash_out_month=(
+            float(summary.cash_out_month.value)
+            if summary.cash_out_month.value is not None
+            else None
+        ),
+        minimum_capital_required=summary.minimum_capital_required.value,
         ltv_to_cac_ratio=summary.ltv_to_cac_ratio.value,
     )
 
@@ -1049,21 +1289,23 @@ def _percentile(sorted_values: list[float], probability: float) -> float | None:
 
 
 def _analysis_inputs(inputs: _Inputs) -> list[_InputValue]:
+    """Inputs varied in tornado and Monte Carlo.
+
+    Per V1 spec:
+    - Always vary: price_per_unit, variable_cost_per_unit, churn, CAC.
+    - Optionally vary: opex_* (except marketing), capex, effective_tax_rate.
+    - Never vary: founding_capital, opex_marketing (management choices).
+    """
     values = [
         inputs.price_per_unit,
-        inputs.subscribers_initial,
         inputs.variable_cost_per_unit,
         inputs.churn_rate_monthly,
         inputs.opex_salaries,
         inputs.opex_rent_utilities,
         inputs.opex_software_tools,
-        inputs.opex_marketing,
         inputs.opex_other,
-        inputs.founding_capital,
         inputs.capex_initial,
     ]
-    if inputs.growth_rate_monthly is not None:
-        values.append(inputs.growth_rate_monthly)
     if inputs.cac is not None:
         values.append(inputs.cac)
     if inputs.effective_tax_rate is not None:
@@ -1093,8 +1335,6 @@ def _bounds_for_path(path: str) -> tuple[float | None, float | None]:
         "core.effective_tax_rate",
     }:
         return 0.0, 1.0
-    if path == "revenue_streams[0].growth_rate_monthly":
-        return 0.0, None
     return 0.0, None
 
 
@@ -1119,7 +1359,7 @@ def _input_field_name(path: str) -> str | None:
         "revenue_streams[0].price_per_unit": "price_per_unit",
         "revenue_streams[0].units_per_month_initial": "subscribers_initial",
         "revenue_streams[0].variable_cost_per_unit": "variable_cost_per_unit",
-        "revenue_streams[0].growth_rate_monthly": "growth_rate_monthly",
+        "revenue_streams[0].organic_new_subscribers_per_month": "organic_new_subscribers",
         "customer_dynamics.monthly_churn_rate": "churn_rate_monthly",
         "customer_dynamics.acquisition_cost_per_customer": "cac",
         "core.opex_salaries_monthly": "opex_salaries",
@@ -1157,48 +1397,17 @@ def _runway_months_parameter(
     return _calculated_parameter(runway, unit="month", confidence=confidence)
 
 
-_GROSS_MARGIN_MIN_PCT = 0.20
-_CHURN_MONTHLY_MAX = 0.15
-_LTV_TO_CAC_MIN = 1.0
-_CAC_PAYBACK_MAX_MONTHS = 24.0
-
-
-def _add_sanity_warnings(
-    summary: SubscriptionRecurringSummary,
-    inputs: _Inputs,
-    warnings: list[str],
-) -> None:
-    gm = summary.gross_margin_pct.value
-    if gm is not None and gm < _GROSS_MARGIN_MIN_PCT:
-        warnings.append(
-            f"Gross margin is {gm:.1%}, below the {_GROSS_MARGIN_MIN_PCT:.0%} sanity threshold "
-            "for subscription businesses."
+def _cash_out_month_parameter(
+    cash_out_month: int | None,
+    confidence: float | None,
+) -> Parameter[int]:
+    if cash_out_month is None:
+        return Parameter[int](
+            status=ParameterStatus.UNAVAILABLE,
+            unit="month",
+            notes="Cash does not run out within the projection horizon.",
         )
-
-    if inputs.churn_rate_monthly.value > _CHURN_MONTHLY_MAX:
-        warnings.append(
-            f"Monthly churn rate {inputs.churn_rate_monthly.value:.1%} exceeds "
-            f"the {_CHURN_MONTHLY_MAX:.0%} sanity threshold."
-        )
-
-    ltv_cac = summary.ltv_to_cac_ratio.value
-    if ltv_cac is not None and ltv_cac < _LTV_TO_CAC_MIN:
-        warnings.append(
-            f"LTV:CAC ratio {ltv_cac:.2f} is below the {_LTV_TO_CAC_MIN:.1f}:1 sanity threshold."
-        )
-
-    payback = summary.cac_payback_months.value
-    if payback is not None and payback > _CAC_PAYBACK_MAX_MONTHS:
-        warnings.append(
-            f"CAC payback {payback:.1f} months exceeds "
-            f"the {_CAC_PAYBACK_MAX_MONTHS:.0f}-month sanity threshold."
-        )
-
-    if summary.break_even_month.status == ParameterStatus.UNAVAILABLE:
-        warnings.append("Operating break-even was not reached within the projection horizon.")
-
-    if summary.runway_months.status == ParameterStatus.UNAVAILABLE:
-        warnings.append("Cash does not run out within the projection horizon.")
+    return _calculated_parameter(cash_out_month, unit="month", confidence=confidence)
 
 
 def _calculated_parameter(
@@ -1229,8 +1438,9 @@ def _not_applicable_parameter(notes: str) -> Parameter[float]:
 
 
 def _break_even_month(rows: list[SubscriptionRecurringMonthlyRow]) -> int | None:
+    """First month where monthly operating net cash flow >= 0."""
     for row in rows:
-        if row.net_cash_flow > 0:
+        if row.net_cash_flow >= 0:
             return row.month
     return None
 
@@ -1238,17 +1448,15 @@ def _break_even_month(rows: list[SubscriptionRecurringMonthlyRow]) -> int | None
 def _payback_period_months(
     rows: list[SubscriptionRecurringMonthlyRow],
     *,
-    initial_cash_after_capex: float,
+    initial_cash: float,
 ) -> float | None:
     previous_month = 0
-    previous_cash = initial_cash_after_capex
+    previous_cash = initial_cash
     for row in rows:
-        if row.cash_balance >= initial_cash_after_capex:
+        if row.cash_balance >= initial_cash:
             if row.cash_balance == previous_cash:
                 return float(row.month)
-            month_fraction = (initial_cash_after_capex - previous_cash) / (
-                row.cash_balance - previous_cash
-            )
+            month_fraction = (initial_cash - previous_cash) / (row.cash_balance - previous_cash)
             return previous_month + month_fraction
         previous_month = row.month
         previous_cash = row.cash_balance
@@ -1383,6 +1591,14 @@ def _compatibility_patches(computed: SubscriptionRecurringComputed) -> list[Fiel
         FieldPatch(
             path="computed.payback_period_months",
             payload=summary.payback_period_months.value,
+        ),
+        FieldPatch(
+            path="computed.minimum_capital_required",
+            payload=summary.minimum_capital_required.value,
+        ),
+        FieldPatch(
+            path="computed.funding_gap_to_break_even",
+            payload=summary.funding_gap_to_break_even.value,
         ),
     ]
 
