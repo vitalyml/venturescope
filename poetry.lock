@@ -1593,6 +1593,36 @@ orjson = ["orjson"]
 test = ["anyio", "coverage", "ipykernel (>=6.14)", "msgpack", "mypy ; platform_python_implementation != \"PyPy\"", "paramiko ; sys_platform == \"win32\"", "pre-commit", "pytest", "pytest-cov", "pytest-jupyter[client] (>=0.6.2)", "pytest-timeout"]
 
 [[package]]
+name = "jupyter-collaboration"
+version = "4.3.0"
+description = "JupyterLab/Jupyter Notebook 7+ Real Time Collaboration extension (metapackage)"
+optional = false
+python-versions = ">=3.8"
+groups = ["dev"]
+files = [
+    {file = "jupyter_collaboration-4.3.0-py3-none-any.whl", hash = "sha256:6dd3d7129e95a04e11f1fd22915f167023bebd4badc4cf1b71f73fb2690f5648"},
+    {file = "jupyter_collaboration-4.3.0.tar.gz", hash = "sha256:6ef03664fdda0fddf47d2904db29a659c8ef4d2f307080b89cdef72e7e7b24c9"},
+]
+
+[package.dependencies]
+jupyter-collaboration-ui = ">=2.3.0,<3"
+jupyter-docprovider = ">=2.3.0,<3"
+jupyter-server-ydoc = ">=2.3.0,<3"
+jupyterlab = ">=4.4.0,<5.0.0"
+
+[[package]]
+name = "jupyter-collaboration-ui"
+version = "2.3.0"
+description = "JupyterLab/Jupyter Notebook 7+ extension providing user interface integration for real time collaboration"
+optional = false
+python-versions = ">=3.8"
+groups = ["dev"]
+files = [
+    {file = "jupyter_collaboration_ui-2.3.0-py3-none-any.whl", hash = "sha256:e8b9f026615e9ed448b1518bb74f044e15519ad5282976fa54c002f2572139c0"},
+    {file = "jupyter_collaboration_ui-2.3.0.tar.gz", hash = "sha256:835e818614eb39645f2f583a57b2246d8d1ecff4ffd2d481ab4a6f6b2c45b997"},
+]
+
+[[package]]
 name = "jupyter-console"
 version = "6.6.3"
 description = "Jupyter terminal console"
@@ -1636,6 +1666,18 @@ traitlets = ">=5.3"
 [package.extras]
 docs = ["intersphinx-registry", "myst-parser", "pydata-sphinx-theme", "sphinx-autodoc-typehints", "sphinxcontrib-spelling", "traitlets"]
 test = ["ipykernel", "pre-commit", "pytest (<9)", "pytest-cov", "pytest-timeout"]
+
+[[package]]
+name = "jupyter-docprovider"
+version = "2.3.0"
+description = "JupyterLab/Jupyter Notebook 7+ extension integrating collaborative shared models."
+optional = false
+python-versions = ">=3.8"
+groups = ["dev"]
+files = [
+    {file = "jupyter_docprovider-2.3.0-py3-none-any.whl", hash = "sha256:44f9a8bfa47f069154e111b869f71c0e4297f201c56fa15ff308fe4b64c50f43"},
+    {file = "jupyter_docprovider-2.3.0.tar.gz", hash = "sha256:c09808e15e93f2ea4ff194a18c7a8c8f83d81049fa91b09de24b09adeac9d572"},
+]
 
 [[package]]
 name = "jupyter-events"
@@ -1716,6 +1758,26 @@ docs = ["ipykernel", "jinja2", "jupyter-client", "myst-parser", "nbformat", "pro
 test = ["flaky", "ipykernel", "pre-commit", "pytest (>=7.0,<9)", "pytest-console-scripts", "pytest-jupyter[server] (>=0.7)", "pytest-timeout", "requests"]
 
 [[package]]
+name = "jupyter-server-fileid"
+version = "0.9.3"
+description = "Jupyter Server extension providing an implementation of the File ID service."
+optional = false
+python-versions = ">=3.7"
+groups = ["dev"]
+files = [
+    {file = "jupyter_server_fileid-0.9.3-py3-none-any.whl", hash = "sha256:f73c01c19f90005d3fff93607b91b4955ba4e1dccdde9bfe8026646f94053791"},
+    {file = "jupyter_server_fileid-0.9.3.tar.gz", hash = "sha256:521608bb87f606a8637fcbdce2f3d24a8b3cc89d2eef61751cb40e468d4e54be"},
+]
+
+[package.dependencies]
+jupyter-events = ">=0.5.0"
+jupyter-server = ">=1.15,<3"
+
+[package.extras]
+cli = ["click"]
+test = ["jupyter-server[test] (>=1.15,<3)", "pytest", "pytest-cov", "pytest-jupyter"]
+
+[[package]]
 name = "jupyter-server-terminals"
 version = "0.5.4"
 description = "A Jupyter Server Extension Providing Terminals."
@@ -1734,6 +1796,46 @@ terminado = ">=0.8.3"
 [package.extras]
 docs = ["jinja2", "jupyter-server", "mistune (<4.0)", "myst-parser", "nbformat", "packaging", "pydata-sphinx-theme", "sphinxcontrib-github-alt", "sphinxcontrib-openapi", "sphinxcontrib-spelling", "sphinxemoji", "tornado"]
 test = ["jupyter-server (>=2.0.0)", "pytest (>=7.0)", "pytest-jupyter[server] (>=0.5.3)", "pytest-timeout"]
+
+[[package]]
+name = "jupyter-server-ydoc"
+version = "2.3.0"
+description = "jupyter-server extension integrating collaborative shared models."
+optional = false
+python-versions = ">=3.10"
+groups = ["dev"]
+files = [
+    {file = "jupyter_server_ydoc-2.3.0-py3-none-any.whl", hash = "sha256:888c4092592585f80d34f81e093aee4ce1b9d2e2601efb9e65eb5bdd23893a79"},
+    {file = "jupyter_server_ydoc-2.3.0.tar.gz", hash = "sha256:36f311491e9f289f461fcdf26afb9b72cdf0eac3ceed0c0cbc8ec43afc8efebc"},
+]
+
+[package.dependencies]
+jsonschema = ">=4.18.0"
+jupyter-events = ">=0.11.0"
+jupyter-server = ">=2.15.0,<3.0.0"
+jupyter-server-fileid = ">=0.7.0,<1"
+jupyter-ydoc = ">=3.4.0,<4.0.0"
+pycrdt = "*"
+pycrdt-websocket = ">=0.16.0,<0.17.0"
+
+[package.extras]
+test = ["anyio", "coverage", "dirty-equals", "httpx-ws (>=0.5.2)", "importlib-metadata (>=4.8.3) ; python_version < \"3.10\"", "jupyter-server-fileid[test]", "jupyter-server[test] (>=2.15.0)", "pytest (>=7.0)", "pytest-cov"]
+
+[[package]]
+name = "jupyter-ydoc"
+version = "3.4.1"
+description = "Document structures for collaborative editing using Ypy"
+optional = false
+python-versions = ">=3.10"
+groups = ["dev"]
+files = [
+    {file = "jupyter_ydoc-3.4.1-py3-none-any.whl", hash = "sha256:848e5a9f37403846b7554b87d71495a38b6249579af64b1bde8de650b2e49d65"},
+    {file = "jupyter_ydoc-3.4.1.tar.gz", hash = "sha256:fb31f0e7033b8a5bf8920334e2b3dd9bdaba3052de3164de28e14525fd0bc4d8"},
+]
+
+[package.dependencies]
+anyio = ">=4.12.1,<5.0.0"
+pycrdt = ">=0.10.1,<0.13.0"
 
 [[package]]
 name = "jupyterlab"
@@ -3762,6 +3864,133 @@ files = [
 ]
 
 [[package]]
+name = "pycrdt"
+version = "0.12.50"
+description = "Python bindings for Yrs"
+optional = false
+python-versions = ">=3.10"
+groups = ["dev"]
+files = [
+    {file = "pycrdt-0.12.50-cp310-cp310-macosx_10_12_x86_64.macosx_11_0_arm64.macosx_10_12_universal2.whl", hash = "sha256:a3cd1a003682ec5f65d3730e124ec1e68c0b631116bc899c031a7122d5329958"},
+    {file = "pycrdt-0.12.50-cp310-cp310-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:cddf25a7536ca6556e233c181e01b86f882faf05b93c86144c7788c9fcc8a4f4"},
+    {file = "pycrdt-0.12.50-cp310-cp310-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:261c7a494220533a7c3f7116311ed933d3a6bb958e3d3e8e6774931b5ab2adeb"},
+    {file = "pycrdt-0.12.50-cp310-cp310-manylinux_2_17_ppc64le.manylinux2014_ppc64le.whl", hash = "sha256:6a4e20594154f9d5201a617075368cdb3032ab93c53a4bc543d6d2df74b23d3a"},
+    {file = "pycrdt-0.12.50-cp310-cp310-manylinux_2_17_s390x.manylinux2014_s390x.whl", hash = "sha256:8001e4823e66e1fcb43e00f1b9a3cbc7871b8d929480bd3cbe4b3fd6380ba7db"},
+    {file = "pycrdt-0.12.50-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:2ada5c8166fcc82e66c3191db795ba4fac66a15ea069bd45d9a1df9e04672d84"},
+    {file = "pycrdt-0.12.50-cp310-cp310-manylinux_2_5_i686.manylinux1_i686.whl", hash = "sha256:7f883e0344b37aa91b99d866d603c8b552926a8b5d5a94aa68ccbb55bf8b196d"},
+    {file = "pycrdt-0.12.50-cp310-cp310-musllinux_1_2_aarch64.whl", hash = "sha256:8f8dbf0dfa6b72680dac829239487cc26f3920c2e213dc42f19f66f8b35fe56b"},
+    {file = "pycrdt-0.12.50-cp310-cp310-musllinux_1_2_armv7l.whl", hash = "sha256:685c3924eb76f9faeb48668638ddaf77599d2cb888c804364047169d3265534c"},
+    {file = "pycrdt-0.12.50-cp310-cp310-musllinux_1_2_i686.whl", hash = "sha256:d80fe5ec397786240a876989231ad56d4a1c35ae5287db80822f62cf33d66570"},
+    {file = "pycrdt-0.12.50-cp310-cp310-musllinux_1_2_x86_64.whl", hash = "sha256:5c35254329ed660f2c7c228b619a1f3ccc8fbde1d64fe79a1becb7455026d8c5"},
+    {file = "pycrdt-0.12.50-cp310-cp310-win32.whl", hash = "sha256:0dbfe014fbb02b404601e4184c01552efc98e3f61715eec2a0f36223d998ef56"},
+    {file = "pycrdt-0.12.50-cp310-cp310-win_amd64.whl", hash = "sha256:2ecac455ebdef2e4d121a30e097aabad363cf89db0dac9a3f24c6fb1c9357450"},
+    {file = "pycrdt-0.12.50-cp311-cp311-macosx_10_12_x86_64.macosx_11_0_arm64.macosx_10_12_universal2.whl", hash = "sha256:9d41960e6ab80a93d292a030f553c6e8f3fc85ccd81f24b113e878b085a167d3"},
+    {file = "pycrdt-0.12.50-cp311-cp311-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:00b48a14366cedf6fb6e1af28be0458a587ceb32e40390279824ce70f8d3f52a"},
+    {file = "pycrdt-0.12.50-cp311-cp311-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:b573da85ba81c70dde187ea198f09dfd435119aeb8600d309943abba3134fc66"},
+    {file = "pycrdt-0.12.50-cp311-cp311-manylinux_2_17_ppc64le.manylinux2014_ppc64le.whl", hash = "sha256:d815d6994b3f0b3bdbf3ca5029410f468e9449928e096c2182082f2d03b76b5f"},
+    {file = "pycrdt-0.12.50-cp311-cp311-manylinux_2_17_s390x.manylinux2014_s390x.whl", hash = "sha256:b50261a81cc23e4d3e1e399ba04bb9b8ae4fabc18e0701496401d05640df5ddc"},
+    {file = "pycrdt-0.12.50-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:25177bfacbf8158a8abe60d6fd5cc194c366efa7cf5558e65370b9c47da8a92d"},
+    {file = "pycrdt-0.12.50-cp311-cp311-manylinux_2_5_i686.manylinux1_i686.whl", hash = "sha256:0138599fb19d037cc9ae6b83f0e45dba8dd29912a7a4b8407610542f977bc3e4"},
+    {file = "pycrdt-0.12.50-cp311-cp311-musllinux_1_2_aarch64.whl", hash = "sha256:d0e31eb6482b17201ea5e54211c2407e326f1905cce2adfbe305f77cd855a6c1"},
+    {file = "pycrdt-0.12.50-cp311-cp311-musllinux_1_2_armv7l.whl", hash = "sha256:6bb25fbde8afb87afe054c5e44e48b0e38390f75e3476c01b64ca45a45178cfe"},
+    {file = "pycrdt-0.12.50-cp311-cp311-musllinux_1_2_i686.whl", hash = "sha256:7f52c237d0489a0eda123a75ce42cfca9e5340f92054313cbde7c2dd4a8ac393"},
+    {file = "pycrdt-0.12.50-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:9092fa73ddb8443072f0281d59297a6b499653629537cc6e597de5bd4fb3d7b7"},
+    {file = "pycrdt-0.12.50-cp311-cp311-win32.whl", hash = "sha256:c3b04f134f603f5098394bc5956212c3b9f51a78fc75392770587051f69f80c3"},
+    {file = "pycrdt-0.12.50-cp311-cp311-win_amd64.whl", hash = "sha256:d36d0e6c156e89640e0476b5a88d3567c9738a147b4b33598d42c0e3bce33c9b"},
+    {file = "pycrdt-0.12.50-cp312-cp312-macosx_10_12_x86_64.macosx_11_0_arm64.macosx_10_12_universal2.whl", hash = "sha256:8d98bc412b2627c1b6a36c4cddbda56e31486d858be56c7bd406863a74427788"},
+    {file = "pycrdt-0.12.50-cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:34c8777445948856a72e51b9c8d296029bec9f9a41f307bafd2b85bd17f6d280"},
+    {file = "pycrdt-0.12.50-cp312-cp312-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:d8a4934b4401c747c6b8bdb9eef791c76b8346487c9abc054290ce68ccb4c17d"},
+    {file = "pycrdt-0.12.50-cp312-cp312-manylinux_2_17_ppc64le.manylinux2014_ppc64le.whl", hash = "sha256:bc53c0673b8d8211caa9d28861059669c973ff937f3d59a07fb2bbbdec9602b1"},
+    {file = "pycrdt-0.12.50-cp312-cp312-manylinux_2_17_s390x.manylinux2014_s390x.whl", hash = "sha256:a98bab9d72687b0efcb1e46d9e38858ab9166209b2b1ebfe91e8d1610ccbb8fb"},
+    {file = "pycrdt-0.12.50-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:ecd1437dbd2add5f6f113df5c6d8dfdea26256b3c2128a344679d7cd5930a08c"},
+    {file = "pycrdt-0.12.50-cp312-cp312-manylinux_2_5_i686.manylinux1_i686.whl", hash = "sha256:732ee0ac87d98eb114abde407d8108d91963814fa8f5c2b5fd81d46c7a39ecd9"},
+    {file = "pycrdt-0.12.50-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:8db93d578fcac1c49f777e4556909a07239ea24bd77cf6fb6160d4419fe53322"},
+    {file = "pycrdt-0.12.50-cp312-cp312-musllinux_1_2_armv7l.whl", hash = "sha256:a4feba6a0e062ac6eb79359456452c5f6b130292b63ccedef75bf0522883dfbc"},
+    {file = "pycrdt-0.12.50-cp312-cp312-musllinux_1_2_i686.whl", hash = "sha256:645ea2f2eb5a7f1227b52f815589e15dafcd7d9f11d4236f426cb1cc4ae14a02"},
+    {file = "pycrdt-0.12.50-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:378c27e6ba86bbc43a690d9cb73eac875624bd7daa18965edb38bbda1b797f0a"},
+    {file = "pycrdt-0.12.50-cp312-cp312-win32.whl", hash = "sha256:3449b4c0252d6a063cd2b78e2b937ab2a82a4e2e12815a96b0fc483dcb234952"},
+    {file = "pycrdt-0.12.50-cp312-cp312-win_amd64.whl", hash = "sha256:e985b0cc4e68608d5a72c3b886a9b923128c86e6bde3d251c699f9730fcde00c"},
+    {file = "pycrdt-0.12.50-cp313-cp313-macosx_10_12_x86_64.macosx_11_0_arm64.macosx_10_12_universal2.whl", hash = "sha256:f75c95335cacc459dbb3c4e55afbd231f8befd333c617ffad1bbe348018021de"},
+    {file = "pycrdt-0.12.50-cp313-cp313-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:3842dff93946c1b46ea8c508f7d79f07f0a8c54fe8f8e83e6cbb1f9f35a62899"},
+    {file = "pycrdt-0.12.50-cp313-cp313-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:fba48534acb7ba22a975c38ff531178d25a01c29d5d4ec2ecfe1c45754cde181"},
+    {file = "pycrdt-0.12.50-cp313-cp313-manylinux_2_17_ppc64le.manylinux2014_ppc64le.whl", hash = "sha256:a5ca809926c3e08965b201b277c26d319c47078ba4b22178976f0455b351155b"},
+    {file = "pycrdt-0.12.50-cp313-cp313-manylinux_2_17_s390x.manylinux2014_s390x.whl", hash = "sha256:bffe6a7e6a59ea1c74a53a0ffa2fee27ff54e454cff333ef952922535c7c8ffa"},
+    {file = "pycrdt-0.12.50-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:688d8cb017a729719be8f9ecf488daba24781c05a1635f725ca257aa9a90acfd"},
+    {file = "pycrdt-0.12.50-cp313-cp313-manylinux_2_5_i686.manylinux1_i686.whl", hash = "sha256:71f9dfc24636dc9789246dae4c8db39f5b9b419c1a1f6f53b782ae22e8febbef"},
+    {file = "pycrdt-0.12.50-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:a33635da609afe467e4ae644766416454535161ec7e1427294a59ed8a5e80015"},
+    {file = "pycrdt-0.12.50-cp313-cp313-musllinux_1_2_armv7l.whl", hash = "sha256:f48c78ef3710c033d07d5de326362826eda8fa941859f06c146007d6122b3bb4"},
+    {file = "pycrdt-0.12.50-cp313-cp313-musllinux_1_2_i686.whl", hash = "sha256:c714c1582b804bd296f9b8530353bfab54386a145164e9693443e38b23392d69"},
+    {file = "pycrdt-0.12.50-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:d88a146090d9d6fc64687574c6014b26be1673b8b54b450fca23f115068c2852"},
+    {file = "pycrdt-0.12.50-cp313-cp313-win32.whl", hash = "sha256:a149f0f080f19b1c9a5614885e134ebbe159ee8add9fce96b81fcb3ea261df94"},
+    {file = "pycrdt-0.12.50-cp313-cp313-win_amd64.whl", hash = "sha256:96db3bff011f0f85e2c95ad3337abf9553dc08d2cafb2bba6ee4b30b53a585d0"},
+    {file = "pycrdt-0.12.50-cp314-cp314-macosx_10_12_x86_64.macosx_11_0_arm64.macosx_10_12_universal2.whl", hash = "sha256:382cf259b848db979f2cc8f37c8b1c20c46de8df10142383e8502c8eb40589ba"},
+    {file = "pycrdt-0.12.50-cp314-cp314-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:022450e769b8ec37027504602f3dcfc4171d0d27ebe0f04c28d9eb5a3641fdff"},
+    {file = "pycrdt-0.12.50-cp314-cp314-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:41c5470f1fe5426e81986664e786508935d00050f061a5eb341af596c67c0bc7"},
+    {file = "pycrdt-0.12.50-cp314-cp314-manylinux_2_17_ppc64le.manylinux2014_ppc64le.whl", hash = "sha256:bccb80466c7bcaafa1591cdd44b4f4302993324dd09b16a1c4b05f6153a0a458"},
+    {file = "pycrdt-0.12.50-cp314-cp314-manylinux_2_17_s390x.manylinux2014_s390x.whl", hash = "sha256:b7b2061ad56d4305fce05ddfa269a662e1137997494f74f3f0633052f8beccd4"},
+    {file = "pycrdt-0.12.50-cp314-cp314-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:0b1d6a3aa808e3996cec15c2ec7d1613c39d872627eb1953877d21720e91b002"},
+    {file = "pycrdt-0.12.50-cp314-cp314-manylinux_2_5_i686.manylinux1_i686.whl", hash = "sha256:8ba83048dc394e8c0d0edf5fdee073eba5d566f372bd3cc24dc8f0f4c24a36d4"},
+    {file = "pycrdt-0.12.50-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:8fbf1f7b6c8200193b602ed3307b526a9cf3db7acb63191632f77d071fb595ec"},
+    {file = "pycrdt-0.12.50-cp314-cp314-musllinux_1_2_armv7l.whl", hash = "sha256:6776ad64c8a6b270683cdecd1327289587160228401af454f570a9d971eec9a3"},
+    {file = "pycrdt-0.12.50-cp314-cp314-musllinux_1_2_i686.whl", hash = "sha256:f4218a1e568f9b33fd676adc1d3a92fdf4c1c5b6ec3c885f227db7b7fb680b3b"},
+    {file = "pycrdt-0.12.50-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:cde948e70e3e246638e5cd8b0156c714961fba41cd44374e7c5066e797e8ec3f"},
+    {file = "pycrdt-0.12.50-cp314-cp314-win32.whl", hash = "sha256:1d42d7f29c1e8459cd80aefd37595e8c7062817f48c59c5e5568401527718d19"},
+    {file = "pycrdt-0.12.50-cp314-cp314-win_amd64.whl", hash = "sha256:a4d294295120e33fef32d51e1a7a92eab444d20c07d5bde55a5a75afe58a5d41"},
+    {file = "pycrdt-0.12.50-pp311-pypy311_pp73-macosx_10_12_x86_64.macosx_11_0_arm64.macosx_10_12_universal2.whl", hash = "sha256:aa575fad392c9ff720e72c0913c7593c5d335b00042a05f5e9cdbae4b0829528"},
+    {file = "pycrdt-0.12.50-pp311-pypy311_pp73-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:ca866d507ef40865a006ba1ed819045ebc7bd1a9a129941ebf734d4a18e1f5ea"},
+    {file = "pycrdt-0.12.50-pp311-pypy311_pp73-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:e76f3e0967313b0d09d73d7586cf0db6df5c009401e492e731fc038f0e036ab1"},
+    {file = "pycrdt-0.12.50-pp311-pypy311_pp73-manylinux_2_17_ppc64le.manylinux2014_ppc64le.whl", hash = "sha256:a309ed4e74a0a6764d7a8fb79d9af7c06745ad1f0ad07484a25c1cf5a81f67e0"},
+    {file = "pycrdt-0.12.50-pp311-pypy311_pp73-manylinux_2_17_s390x.manylinux2014_s390x.whl", hash = "sha256:449cf171bd4a2bc5415ae02afc45d51e264b8bcc0d6f270a20ee721c99df1134"},
+    {file = "pycrdt-0.12.50-pp311-pypy311_pp73-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:ba65c465f408a04310e1806a77483c268fa8cd1584f1bf9bfa0af848de60c0af"},
+    {file = "pycrdt-0.12.50-pp311-pypy311_pp73-manylinux_2_5_i686.manylinux1_i686.whl", hash = "sha256:457198116da4ebeb367fc8298fdeecc353bfa3c68370c16db63cb7b695afe22f"},
+    {file = "pycrdt-0.12.50.tar.gz", hash = "sha256:506d4bc00d7d566de4018dca52998ab7cf97c787363bc59440d3a3bb3336d1a0"},
+]
+
+[package.dependencies]
+anyio = ">=4.4.0,<5.0.0"
+
+[[package]]
+name = "pycrdt-store"
+version = "0.1.3"
+description = "Persistent storage for pycrdt"
+optional = false
+python-versions = ">=3.9"
+groups = ["dev"]
+files = [
+    {file = "pycrdt_store-0.1.3-py3-none-any.whl", hash = "sha256:2e74afc856c162706d178d23d57fd3706accbe79d849e73dd413646a7025afba"},
+    {file = "pycrdt_store-0.1.3.tar.gz", hash = "sha256:12a0e263b2c07eb18bbe7203c828b88ba953cb93094ad37d22aeb6c619df2ef0"},
+]
+
+[package.dependencies]
+anyio = ">=3.6.2,<5"
+pycrdt = ">=0.12.13,<0.13.0"
+sqlite-anyio = ">=0.2.3,<0.3.0"
+
+[package.extras]
+docs = ["mkdocs", "mkdocs-material", "mkdocstrings-python"]
+test = ["mypy", "pre-commit", "pytest", "pytest-rerunfailures", "trio (>=0.25.0)"]
+
+[[package]]
+name = "pycrdt-websocket"
+version = "0.16.0"
+description = "WebSocket connector for pycrdt"
+optional = false
+python-versions = ">=3.9"
+groups = ["dev"]
+files = [
+    {file = "pycrdt_websocket-0.16.0-py3-none-any.whl", hash = "sha256:4b9ffe47c40867b7e637922680e93471fd801b6e8d6c9f6aa688fd2a17351141"},
+    {file = "pycrdt_websocket-0.16.0.tar.gz", hash = "sha256:89d4d830f41028c55cc9877635f73f94f49131ca73ffac7353d0be421150d0fd"},
+]
+
+[package.dependencies]
+anyio = ">=3.6.2,<5"
+pycrdt = ">=0.12.16,<0.13.0"
+pycrdt-store = ">=0.1.0,<0.2.0"
+
+[package.extras]
+django = ["channels"]
+
+[[package]]
 name = "pydantic"
 version = "2.13.3"
 description = "Data validation using Python type hints"
@@ -5018,6 +5247,22 @@ pymysql = ["pymysql"]
 sqlcipher = ["sqlcipher3_binary"]
 
 [[package]]
+name = "sqlite-anyio"
+version = "0.2.8"
+description = "Asynchronous client for SQLite using AnyIO"
+optional = false
+python-versions = ">=3.10"
+groups = ["dev"]
+files = [
+    {file = "sqlite_anyio-0.2.8-py3-none-any.whl", hash = "sha256:bbdfefb144aed2633d2618ee1508edd3abe67a00389379360949da4671640d86"},
+    {file = "sqlite_anyio-0.2.8.tar.gz", hash = "sha256:d68b51a18c01a7dfa9cedbc319871ce77ab3ed0822518fb32810bb465b52d761"},
+]
+
+[package.dependencies]
+anyio = ">=4.0,<5.0"
+typing-extensions = ">=4.15.0"
+
+[[package]]
 name = "stack-data"
 version = "0.6.3"
 description = "Extract data from python stack frames and tracebacks for informative displays"
@@ -5966,4 +6211,4 @@ cffi = ["cffi (>=1.17,<2.0) ; platform_python_implementation != \"PyPy\" and pyt
 [metadata]
 lock-version = "2.1"
 python-versions = "^3.12"
-content-hash = "0fc7c2954c8ae204aeadbe0bd0d83c7cdcaf43a8b774b8fa4437c05f39eedc80"
+content-hash = "09257daef10d0a2d10d33388c27f5ad79dd25efc2397846084e08adf8bd32f0d"

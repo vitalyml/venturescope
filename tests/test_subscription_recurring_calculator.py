@@ -638,24 +638,6 @@ def test_subscription_recurring_structural_warnings_always_present() -> None:
     assert "CAC modeled as constant" in warning_text  # because paid acquisition is active
 
 
-def test_subscription_recurring_growth_rate_monthly_ignored_with_warning() -> None:
-    document = _document()
-    document.revenue_streams[0].growth_rate_monthly = _rate(0.20)
-
-    result = calculate_subscription_recurring(
-        document,
-        projection_months=1,
-        monte_carlo_runs=0,
-        random_seed=42,
-    )
-
-    computed = _subscription_computed(result)
-    assert computed.status == "SUCCESS"
-    assert any("growth_rate_monthly is ignored" in w for w in computed.warnings)
-    # Growth rate is NOT applied; organic adds come from organic_new_subscribers_per_month only.
-    assert computed.monthly_rows[0].new_organic == 10.0  # from organic_new_subscribers fixture
-
-
 def test_subscription_recurring_ltv_to_cac_warning_at_threshold_3() -> None:
     # Set CAC high enough to bring LTV:CAC below 3.
     document = _document()

@@ -53,14 +53,6 @@ class ParameterStatus(str, Enum):
     NOT_APPLICABLE = "NOT_APPLICABLE"
 
 
-class GrowthPattern(str, Enum):
-    LINEAR = "LINEAR"
-    EXPONENTIAL = "EXPONENTIAL"
-    S_CURVE = "S_CURVE"
-    FLAT = "FLAT"
-    PAID_ACQUISITION = "PAID_ACQUISITION"
-
-
 class ParameterAggregation(str, Enum):
     SUM = "SUM"
     AVERAGE = "AVERAGE"
@@ -139,7 +131,6 @@ class Parameter(AtomicParameter[T], Generic[T]):
 __all__ = [
     "AtomicParameter",
     "ComponentAttributeValue",
-    "GrowthPattern",
     "Parameter",
     "ParameterAggregation",
     "ParameterComponent",

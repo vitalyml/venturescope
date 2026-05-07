@@ -225,13 +225,6 @@ def _collect_inputs(
     stream = document.revenue_streams[0]
     customer_dynamics = document.customer_dynamics
 
-    # Warn if caller is still using the deprecated percentage-based growth rate.
-    if stream.growth_rate_monthly.value is not None and float(stream.growth_rate_monthly.value) > 0:
-        warnings.append(
-            "revenue_streams[0].growth_rate_monthly is ignored in Simple Subscription V1; "
-            "use revenue_streams[0].organic_new_subscribers_per_month for flat organic adds."
-        )
-
     required = [
         _required_float(
             "revenue_streams[0].price_per_unit",
@@ -342,7 +335,7 @@ def _collect_inputs(
     if churn_rate_monthly is not None:
         _validate_fraction(churn_rate_monthly, errors)
 
-    # Organic flat adds (optional, replaces percentage growth_rate_monthly in V1).
+    # Organic flat adds per month (optional; 0 = pure paid acquisition).
     organic_new_subscribers = _optional_float(
         "revenue_streams[0].organic_new_subscribers_per_month",
         stream.organic_new_subscribers_per_month,

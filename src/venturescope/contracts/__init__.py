@@ -20,7 +20,6 @@ from venturescope.contracts.customer_dynamics import CustomerDynamics
 from venturescope.contracts.ownership import SchemaActor
 from venturescope.contracts.parameters import (
     AtomicParameter,
-    GrowthPattern,
     Parameter,
     ParameterAggregation,
     ParameterComponent,
@@ -62,7 +61,6 @@ __all__ = [
     "FieldImpact",
     "FieldPatch",
     "FieldPolicy",
-    "GrowthPattern",
     "AtomicParameter",
     "Parameter",
     "ParameterAggregation",

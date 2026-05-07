@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from venturescope.contracts.parameters import (
     AtomicParameter,
-    GrowthPattern,
     Parameter,
     ParameterAggregation,
     ParameterComponent,
@@ -14,7 +13,6 @@ from venturescope.contracts.parameters import (
 
 __all__ = [
     "AtomicParameter",
-    "GrowthPattern",
     "Parameter",
     "ParameterAggregation",
     "ParameterComponent",

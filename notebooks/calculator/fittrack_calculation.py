@@ -275,12 +275,6 @@ print(f"Steady-state subscribers ≈ {5_000 / (28.0 * 0.08):,.0f}  (once launche
 
 
 # %%
-# V1: growth_pattern and growth_rate_monthly remain in contract but are not set.
-expected_missing_paths = {
-    "revenue_streams[0].growth_rate_monthly",
-    "revenue_streams[0].growth_pattern",
-}
-
 input_parameters = [
     (path, param)
     for path, param in iter_parameters("", document)
@@ -289,8 +283,7 @@ input_parameters = [
 missing = [
     {"path": path, "status": param.status.value, "value": param.value}
     for path, param in input_parameters
-    if (param.status == ParameterStatus.MISSING or param.value is None)
-    and path not in expected_missing_paths
+    if param.status == ParameterStatus.MISSING or param.value is None
 ]
 
 component_paths = {
@@ -324,7 +317,6 @@ assert not missing, missing
 assert not component_issues, component_issues
 
 print(f"Input parameters checked: {len(input_parameters)}")
-print(f"Expected optional/deprecated fields skipped: {sorted(expected_missing_paths)}")
 print("Component aggregates verified")
 display(pd.DataFrame(component_rows))
 

@@ -39,6 +39,7 @@ pytest-playwright = "^0.7.2"
 jupytext = "^1.19.1"
 nbstripout = "^0.9.1"
 nbdime = "^4.0.4"
+jupyter-collaboration = "^4.3.0"
 
 [tool.poetry.scripts]
 venturescope = "venturescope.app:main"
@@ -57,7 +58,7 @@ select = ["E", "F", "I", "UP", "B"]
 python_version = "3.12"
 warn_unused_configs = true
 ignore_missing_imports = true
-exclude = ["src/examples/"]
+exclude = ["src/examples/", "notebooks/"]
 
 [tool.pytest.ini_options]
 addopts = "--ignore=tests/e2e"

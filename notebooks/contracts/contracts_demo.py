@@ -46,7 +46,7 @@ print('imports OK')
 # %% [markdown]
 # ## 1. Parameter — жизненный цикл значения
 #
-# `Parameter[T]` оборачивает любое бизнес-значение.  
+# `Parameter[T]` оборачивает любое бизнес-значение.
 # Ключевые поля: `value`, `status`, `source`, `confidence`, `currency`.
 
 # %%
@@ -84,8 +84,8 @@ pd.DataFrame([
 # %% [markdown]
 # ## 2. Компонентный параметр
 #
-# `Parameter.components` — список `ParameterComponent`, каждый с `AtomicParameter[float]`.  
-# Используется для непрозрачных агрегатов (зарплаты, CAPEX).  
+# `Parameter.components` — список `ParameterComponent`, каждый с `AtomicParameter[float]`.
+# Используется для непрозрачных агрегатов (зарплаты, CAPEX).
 # `components_aggregation_valid` сбрасывается в `None` при каждом изменении компонентов через патч.
 
 # %%
@@ -164,7 +164,7 @@ for name, field in BusinessDocument.model_fields.items():
 # %% [markdown]
 # ## 4. Политика записи (actor ownership)
 #
-# Каждый `SchemaActor` может писать только в «свои» пути.  
+# Каждый `SchemaActor` может писать только в «свои» пути.
 # `SYSTEM` — единственный актор без ограничений.
 
 # %%
@@ -194,7 +194,7 @@ pd.DataFrame(rows).set_index('path')
 # %% [markdown]
 # ## 5. Патч документа
 #
-# `apply_schema_patch` — единственный способ изменить `BusinessDocument`.  
+# `apply_schema_patch` — единственный способ изменить `BusinessDocument`.
 # Каждый принятый патч увеличивает `schema_revision`; патч input-полей — также `input_revision`.
 
 # %%
@@ -243,8 +243,8 @@ print(f'doc unchanged: schema_rev={bad.new_document.schema_revision}')
 # %% [markdown]
 # ## 6. Неопределённость: confidence → диапазон
 #
-# `build_uncertainty_range` переводит `confidence` в диапазон `[low, base, high]`.  
-# Используется для tornado-анализа и семплирования в Monte Carlo.  
+# `build_uncertainty_range` переводит `confidence` в диапазон `[low, base, high]`.
+# Используется для tornado-анализа и семплирования в Monte Carlo.
 # Явный `valid_range` перекрывает confidence-политику.
 
 # %%
@@ -277,7 +277,7 @@ print(f'combine_confidences([0.9, 0.7, None, 0.8]) = {combined}  (min of non-Non
 # %% [markdown]
 # ## 7. Полный прогон: BusinessDocument → калькулятор
 #
-# Строим полностью заполненный документ и запускаем `calculate_subscription_recurring`.  
+# Строим полностью заполненный документ и запускаем `calculate_subscription_recurring`.
 # Калькулятор пишет результат через `apply_schema_patch(actor=CALCULATOR)` в `computed.subscription_recurring`.
 
 # %%
@@ -310,7 +310,6 @@ doc = BusinessDocument(
         price_per_unit=_p(29.0, currency='USD', confidence=0.9),
         units_per_month_initial=_p(50.0, confidence=0.8),
         variable_cost_per_unit=_p(3.0, currency='USD'),
-        growth_rate_monthly=_p(0.08, confidence=0.7),
     )],
     customer_dynamics=CustomerDynamics(
         monthly_churn_rate=_p(0.04, confidence=0.75),
@@ -591,4 +590,3 @@ plt.suptitle(
 )
 plt.tight_layout()
 plt.show()
-
