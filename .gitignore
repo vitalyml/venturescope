@@ -225,6 +225,10 @@ docs/*/screenshots/
 docs/*/output.pdf
 .claude/skills/revealjs/node_modules/
 
+# Jupyter local state
+.jupyter/
+.jupyter_ystore.db
+
 .env.*
 !.env.example
 poetry.toml

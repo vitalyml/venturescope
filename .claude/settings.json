@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__jupyter__use_notebook",
+      "mcp__jupyter__read_notebook",
+      "mcp__jupyter__connect_to_jupyter",
+      "mcp__jupyter__list_files",
+      "Bash(PATH=/usr/local/opt/python@3.12/bin:__TRACKED_VAR__ '~/.local/bin/poetry' add --group dev jupyter-collaboration)"
+    ]
+  }
+}
