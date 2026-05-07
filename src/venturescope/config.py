@@ -50,6 +50,9 @@ class Settings(BaseModel):
     fake_llm: bool = False
     fake_router_client: bool = False
     app_log_level: str = "INFO"
+    log_file_path: str = "logs/venturescope.jsonl"
+    log_file_retention: str = "14 days"
+    log_file_enabled: bool = True
     langgraph_schema: str = "langgraph"
     openai_api_key: str | None = None
     router_spec: str = "agentic"
@@ -91,6 +94,9 @@ def get_settings() -> Settings:
         fake_llm=_as_bool(os.getenv("VENTURESCOPE_FAKE_LLM")),
         fake_router_client=_as_bool(os.getenv("VENTURESCOPE_FAKE_ROUTER_CLIENT")),
         app_log_level=os.getenv("VENTURESCOPE_LOG_LEVEL", "INFO"),
+        log_file_path=os.getenv("VENTURESCOPE_LOG_FILE_PATH", "logs/venturescope.jsonl"),
+        log_file_retention=os.getenv("VENTURESCOPE_LOG_FILE_RETENTION", "14 days"),
+        log_file_enabled=_as_bool(os.getenv("VENTURESCOPE_LOG_FILE_ENABLED"), default=True),
         langgraph_schema=os.getenv("VENTURESCOPE_LANGGRAPH_SCHEMA", "langgraph"),
         openai_api_key=os.getenv("OPENAI_API_KEY"),
         router_spec=router_spec,

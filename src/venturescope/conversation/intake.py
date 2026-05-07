@@ -5,15 +5,17 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from loguru import logger
 from pydantic import BaseModel
 
 from venturescope.llm.client import LLMClient
+from venturescope.observability.logging import get_logger
 
 OFF_TOPIC_REDIRECT_REPLY = (
     "I can help classify and model a startup business idea. "
     "Please describe what the business sells and how it earns money."
 )
+
+logger = get_logger(__name__)
 
 
 class IntakeRelevance(BaseModel):

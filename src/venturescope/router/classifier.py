@@ -5,9 +5,8 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from loguru import logger
-
 from venturescope.llm.client import ChatCompletionClient
+from venturescope.observability.logging import get_logger
 from venturescope.router.config import (
     CLASSIFIER_MAX_COMPLETION_TOKENS,
     CLASSIFIER_TEMPERATURE,
@@ -17,6 +16,8 @@ from venturescope.router.config import (
     PERCENT_TOTAL,
     REASONING_MODEL_PREFIXES,
 )
+
+logger = get_logger(__name__)
 
 
 def is_reasoning_model(model: str) -> bool:

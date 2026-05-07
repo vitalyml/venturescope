@@ -9,10 +9,12 @@ from venturescope.conversation.checkpointer import (
     build_checkpointer_pool,
     setup_checkpointer,
 )
+from venturescope.observability.logging import configure_logging
 
 
 def main() -> int:
     settings = get_settings()
+    configure_logging(settings)
     pool = build_checkpointer_pool(settings)
     try:
         setup_checkpointer(pool, settings.langgraph_schema)

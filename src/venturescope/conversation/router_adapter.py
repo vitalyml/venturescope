@@ -8,11 +8,11 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, Protocol, TypeVar
 
-from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
 
 from venturescope.conversation.intake import OFF_TOPIC_REDIRECT_REPLY
 from venturescope.llm.tools import ToolCall, ToolParam, ToolTurnResult
+from venturescope.observability.logging import get_logger
 from venturescope.router import continue_router_dialog, start_router_dialog
 from venturescope.router.models import (
     RouterResolution,
@@ -25,6 +25,8 @@ from venturescope.schema.profiles import load_profile
 PROFILE_CONFIRMATION_OPTIONS = ("Yes, use this profile", "No, choose another profile")
 
 T = TypeVar("T", bound=BaseModel)
+
+logger = get_logger(__name__)
 
 _ADAPTER_FIELDS: set[str] = {
     "awaiting_confirmation",

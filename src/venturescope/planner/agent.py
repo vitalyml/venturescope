@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 import re
 from collections.abc import Mapping
 from functools import lru_cache
@@ -18,6 +17,7 @@ from venturescope.llm.client import LLMClient
 from venturescope.llm.errors import LLMError, LLMInvalidOutputError, LLMTimeoutError
 from venturescope.llm.fake_client import FakeLLMClient
 from venturescope.llm.openai_client import OpenAIClient
+from venturescope.observability.logging import get_logger
 
 from .config import get_planner_settings
 from .prompts import (
@@ -43,7 +43,11 @@ from .schema_adapter import (
     missing_leaves,
 )
 
-log = logging.getLogger(__name__)
+# Structured logs use ``log.bind(**fields).<level>(msg)`` (equivalent to the prior
+# stdlib ``log.<level>(msg, extra={...})`` form). Message strings are preserved
+# verbatim, including ``%s``-style placeholders, and pre-formatted with ``%`` so
+# Loguru's ``str.format`` substitution does not consume them.
+log = get_logger(__name__)
 
 
 _MONETARY_LEAF_PATHS: frozenset[str] = frozenset(
@@ -298,7 +302,9 @@ def plan_node(state: State) -> dict[str, Any]:
     try:
         decision = _llm().structured(system, user, schema=PlannerDecision, temperature=0.0)
     except (LLMInvalidOutputError, LLMTimeoutError, LLMError, ValidationError, ValueError) as e:
-        log.warning("planner structured-output failure: %s — finishing", e)
+        log.bind(**{"error_class": type(e).__name__}).warning(
+            "planner structured-output failure: %s — finishing" % e  # noqa: UP031
+        )
         decision = PlannerDecision(
             action="finish",
             reasoning=f"Planner output invalid: {e}",
@@ -310,11 +316,15 @@ def plan_node(state: State) -> dict[str, Any]:
         duplicate = decision.search_query in prior_queries
         if len(same) >= settings.max_attempts_per_field or duplicate:
             reason = "duplicate query" if duplicate else f"cap {settings.max_attempts_per_field}"
-            log.info(
-                "field %s search loop (%s, attempts=%d) → forcing ask_user",
-                decision.target_field,
-                reason,
-                len(same),
+            log.bind(
+                **{
+                    "target_field": decision.target_field,
+                    "reason": reason,
+                    "attempts": len(same),
+                }
+            ).info(
+                "field %s search loop (%s, attempts=%d) → forcing ask_user"  # noqa: UP031
+                % (decision.target_field, reason, len(same))
             )
             decision = PlannerDecision(
                 action="ask_user",
@@ -327,7 +337,13 @@ def plan_node(state: State) -> dict[str, Any]:
             )
 
     decision = _adjust_calculation_decision(state, decision)
-    log.info("[%d] plan → %s | %s", iters, decision.action, decision.reasoning)
+    log.bind(
+        **{
+            "iteration": iters,
+            "action": decision.action,
+            "reasoning": decision.reasoning,
+        }
+    ).info("[%d] plan → %s | %s" % (iters, decision.action, decision.reasoning))  # noqa: UP031
     return {"decision": decision, "iterations": iters, "status": "running"}
 
 
@@ -405,7 +421,9 @@ def observe_node(state: State) -> dict[str, Any]:
             system, user, schema=FieldEvidence, temperature=0.0
         )
     except (LLMInvalidOutputError, LLMTimeoutError, LLMError, ValidationError, ValueError) as e:
-        log.warning("observer parse failure: %s", e)
+        log.bind(**{"target_field": target, "error_class": type(e).__name__}).warning(
+            "observer parse failure: %s" % e  # noqa: UP031
+        )
         attempts = dict(state["attempts"])
         _record(
             attempts,
@@ -445,7 +463,9 @@ def observe_user_node(state: State) -> dict[str, Any]:
             system, user, schema=FieldEvidence, temperature=0.0
         )
     except (LLMInvalidOutputError, LLMTimeoutError, LLMError, ValidationError, ValueError) as e:
-        log.warning("user-answer parser failure: %s", e)
+        log.bind(**{"target_field": target, "error_class": type(e).__name__}).warning(
+            "user-answer parser failure: %s" % e  # noqa: UP031
+        )
         attempts = dict(state["attempts"])
         _record(
             attempts,
@@ -512,7 +532,9 @@ def _merge_evidence_into_state(
                 note=rejected_reason,
             ),
         )
-        log.info("validate ✗ %s rejected: %s", target, rejected_reason)
+        log.bind(**{"target_field": target, "rejected_reason": rejected_reason}).info(
+            "validate ✗ %s rejected: %s" % (target, rejected_reason)  # noqa: UP031
+        )
         return out
 
     try:
@@ -523,7 +545,9 @@ def _merge_evidence_into_state(
             expected_currency=idea.currency,
         )
     except (KeyError, ValidationError, ValueError) as e:
-        log.warning("merge_evidence failed for %s: %s", target, e)
+        log.bind(**{"target_field": target, "error_class": type(e).__name__}).warning(
+            "merge_evidence failed for %s: %s" % (target, e)  # noqa: UP031
+        )
         _record(
             attempts,
             target,
@@ -550,13 +574,23 @@ def _merge_evidence_into_state(
             note=f"value={evidence.value} {evidence.unit or ''}".strip(),
         ),
     )
-    log.info(
-        "validate ✓ %s = %s %s (conf=%s, src=%s)",
-        target,
-        evidence.value,
-        evidence.unit or "",
-        evidence.confidence,
-        evidence.source_url or "user",
+    log.bind(
+        **{
+            "target_field": target,
+            "value": evidence.value,
+            "unit": evidence.unit or "",
+            "confidence": evidence.confidence,
+            "source_url": evidence.source_url or "user",
+        }
+    ).info(
+        "validate ✓ %s = %s %s (conf=%s, src=%s)"  # noqa: UP031
+        % (
+            target,
+            evidence.value,
+            evidence.unit or "",
+            evidence.confidence,
+            evidence.source_url or "user",
+        )
     )
     out["schema"] = new_schema
     return out
@@ -576,7 +610,9 @@ def reflect_node(state: State) -> dict[str, Any]:
     try:
         text = _llm().complete(system, user, temperature=0.2).strip()
     except LLMError as e:
-        log.warning("reflector failure: %s", e)
+        log.bind(**{"error_class": type(e).__name__}).warning(
+            "reflector failure: %s" % e  # noqa: UP031
+        )
         text = "(reflection skipped due to LLM error)"
     notes = [*state["notes"], text]
     attempts = dict(state["attempts"])
@@ -592,7 +628,7 @@ def reflect_node(state: State) -> dict[str, Any]:
             note=text[:120],
         ),
     )
-    log.info("reflect → %s", text[:120])
+    log.bind(**{"reflection": text[:120]}).info("reflect → %s" % text[:120])  # noqa: UP031
     return {"notes": notes, "attempts": attempts}
 
 
