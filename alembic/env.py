@@ -7,7 +7,6 @@ explicitly excluded from autogenerate via ``include_object``.
 
 from __future__ import annotations
 
-from venturescope.observability.logging import configure_logging
 from typing import Any
 
 from sqlalchemy import engine_from_config, pool
@@ -21,6 +20,7 @@ from alembic.operations.ops import (
 )
 from venturescope.config import get_settings
 from venturescope.db.models import Base
+from venturescope.observability.logging import configure_logging
 
 config = context.config
 
