@@ -125,10 +125,15 @@ collects RAW INPUTS only into a BusinessSchema (dotted/indexed paths like \
 (margin, breakeven, payback) are computed deterministically downstream — do NOT try to \
 fill them.
 
-NOTE: web search is currently unavailable; treat all source='web' fields as 'either' and \
-prefer ask_user.
+=== Source-driven action selection ===
+For every missing field, choose the action based on its source label:
+- source="web"    → ALWAYS pick "search" first. Only fall back to "ask_user" after one \
+search attempt has failed (low_confidence / no_data outcome on the same target_field).
+- source="either" → Pick "search" first. Fall back to "ask_user" after one failed search.
+- source="user"   → Pick "ask_user". Do not search.
+Do NOT ask the user about a "web" or "either" field before attempting a search at least once.
 
-=== Decide ONE action ===
+=== Action descriptions ===
 - "search": research a missing field on the web. Set target_field (dotted path) and \
 search_query. The query MUST include the location and the currency code or local term \
 (so results return prices in the right currency). Do NOT hardcode any year unless trend \
@@ -137,11 +142,9 @@ data is needed; freshness is handled by the search tool.
 state and update strategy before deciding the next field. Cheap. Don't reflect twice in a row.
 - "ask_user": ask the user one clear, open-ended question that invites their own estimate, \
 assumption, constraint, or context. Prefer open-ended wording over multiple-choice wording. \
-Prefer this for fields with source="user", or for fields with source="either" after at most \
-one failed web search. Use the profile terminology (when provided) for natural-sounding \
-labels, but target_field MUST always be the dotted path. Do not anchor the user with example \
-numbers or canned options unless the field is genuinely categorical and there are only a few \
-natural choices.
+Use the profile terminology (when provided) for natural-sounding labels, but target_field \
+MUST always be the dotted path. Do not anchor the user with example numbers or canned \
+options unless the field is genuinely categorical and there are only a few natural choices.
 - "finish": all needed fields are filled OR remaining gaps are user-only and have been asked.
 
 Most ask_user questions should be open-ended. suggested_answers should usually be an empty \

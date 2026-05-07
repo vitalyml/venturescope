@@ -11,6 +11,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 from pydantic import ValidationError
 
+from venturescope.checkpoint_serde import build_serializer
 from venturescope.config import get_settings as get_app_settings
 from venturescope.llm.client import LLMClient
 from venturescope.llm.errors import LLMError, LLMInvalidOutputError, LLMTimeoutError
@@ -18,6 +19,7 @@ from venturescope.llm.fake_client import FakeLLMClient
 from venturescope.llm.openai_client import OpenAIClient
 
 from .config import get_planner_settings
+from .lightpanda import LightpandaError, LightpandaNotInstalledError
 from .prompts import (
     field_doc_for,
     observer_prompt,
@@ -39,6 +41,19 @@ from .schema_adapter import (
     iter_schema_leaves,
     merge_evidence,
     missing_leaves,
+)
+from .search import (
+    BingLightpandaSerp,
+    BraveAuthError,
+    BraveSerp,
+    FirecrawlAuthError,
+    FirecrawlSearch,
+    LightpandaSearch,
+    NoopSearch,
+    SearchProtocol,
+    SerperAuthError,
+    SerperSerp,
+    SerpProvider,
 )
 
 log = logging.getLogger(__name__)
@@ -68,6 +83,42 @@ def _llm() -> LLMClient:
         api_key=app_settings.require_openai_api_key(),
         timeout=planner_settings.llm_timeout_s,
     )
+
+
+@lru_cache(maxsize=1)
+def _search() -> SearchProtocol:
+    settings = get_planner_settings()
+    backend = settings.search_backend
+
+    # Firecrawl bundles SERP + content extraction in one call — no lightpanda
+    # render needed. Fall back to lightpanda+Bing on missing key.
+    if backend == "firecrawl":
+        try:
+            return FirecrawlSearch()
+        except FirecrawlAuthError as exc:
+            log.warning("Firecrawl unavailable (%s) — falling back to lightpanda+Bing", exc)
+
+    serp: SerpProvider
+    if backend == "brave":
+        try:
+            serp = BraveSerp()
+        except BraveAuthError as exc:
+            log.warning("Brave SERP unavailable (%s) — falling back to Bing", exc)
+            serp = BingLightpandaSerp()
+    elif backend == "serper":
+        try:
+            serp = SerperSerp()
+        except SerperAuthError as exc:
+            log.warning("Serper SERP unavailable (%s) — falling back to Bing", exc)
+            serp = BingLightpandaSerp()
+    else:
+        serp = BingLightpandaSerp()
+
+    try:
+        return LightpandaSearch(serp=serp)
+    except LightpandaNotInstalledError:
+        log.warning("lightpanda not installed — falling back to NoopSearch")
+        return NoopSearch()
 
 
 def _field_sources(schema_dict: dict[str, Any]) -> dict[str, str]:
@@ -228,7 +279,49 @@ def plan_node(state: State) -> dict[str, Any]:
 
 
 def search_node(state: State) -> dict[str, Any]:
-    raise NotImplementedError("planner search not yet wired")
+    decision = state["decision"]
+    assert decision and decision.search_query and decision.target_field
+    target = decision.target_field
+    location = state["idea"].location
+
+    try:
+        result = _search().search(decision.search_query, location=location)
+    except (LightpandaError, NotImplementedError) as exc:
+        log.warning("search backend failure for %s: %s", target, exc)
+        attempts = dict(state["attempts"])
+        _record(
+            attempts,
+            target,
+            Attempt(
+                iteration=state["iterations"],
+                action="search",
+                target_field=target,
+                query_or_question=decision.search_query,
+                outcome="no_data",
+                note=f"search backend error: {exc}",
+            ),
+        )
+        return {"attempts": attempts, "last_observation": None}
+
+    if not result.hits:
+        log.info("search ∅ no hits for %r (target=%s)", decision.search_query, target)
+        attempts = dict(state["attempts"])
+        _record(
+            attempts,
+            target,
+            Attempt(
+                iteration=state["iterations"],
+                action="search",
+                target_field=target,
+                query_or_question=decision.search_query,
+                outcome="no_data",
+                note="search returned no hits",
+            ),
+        )
+        return {"attempts": attempts, "last_observation": None}
+
+    log.info("search → %d hits for %r", len(result.hits), decision.search_query)
+    return {"last_observation": result}
 
 
 def observe_node(state: State) -> dict[str, Any]:
@@ -497,7 +590,7 @@ def build_planner_graph(checkpointer: Any) -> Any:
 
 
 def compile_graph() -> Any:
-    return build_planner_graph(MemorySaver())
+    return build_planner_graph(MemorySaver(serde=build_serializer()))
 
 
 def initial_state(

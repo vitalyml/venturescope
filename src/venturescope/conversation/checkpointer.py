@@ -10,11 +10,11 @@ from __future__ import annotations
 from typing import Any
 
 from langgraph.checkpoint.postgres import PostgresSaver
-from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from psycopg import Connection, sql
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
+from venturescope.checkpoint_serde import build_serializer
 from venturescope.config import Settings
 
 CheckpointerConnection = Connection[dict[str, Any]]
@@ -59,23 +59,7 @@ def ensure_schema(pool: CheckpointerPool, schema_name: str) -> None:
 
 
 def build_checkpointer(pool: CheckpointerPool) -> PostgresSaver:
-    serde = JsonPlusSerializer(
-        allowed_msgpack_modules=[
-            ("venturescope.conversation.router_adapter", "RouterAdapterSession"),
-            ("venturescope.conversation.router_adapter", "RoutingResult"),
-            ("venturescope.router.models", "QuestionKind"),
-            ("venturescope.router.models", "RouterResolution"),
-            ("venturescope.planner.schema", "BusinessIdea"),
-            ("venturescope.planner.schema", "FieldEvidence"),
-            ("venturescope.planner.schema", "PlannerDecision"),
-            ("venturescope.planner.schema", "Attempt"),
-            ("venturescope.planner.schema", "SearchHit"),
-            ("venturescope.planner.schema", "SearchResult"),
-            ("venturescope.planner.schema", "PlannerState"),
-            ("venturescope.schema.base", "ParameterStatus"),
-        ]
-    )
-    return PostgresSaver(pool, serde=serde)
+    return PostgresSaver(pool, serde=build_serializer())
 
 
 def setup_checkpointer(pool: CheckpointerPool, schema_name: str) -> None:
