@@ -1554,7 +1554,7 @@ def _apply_computed(
     changes = [
         FieldPatch(
             path="computed.subscription_recurring",
-            payload=computed.model_dump(mode="python"),
+            payload=computed.model_dump(mode="json"),
         )
     ]
     if computed.status == CalculatorRunStatus.SUCCESS:

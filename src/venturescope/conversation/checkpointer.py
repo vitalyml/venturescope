@@ -73,6 +73,9 @@ def build_checkpointer(pool: CheckpointerPool) -> PostgresSaver:
             ("venturescope.planner.schema", "SearchResult"),
             ("venturescope.planner.schema", "PlannerState"),
             ("venturescope.schema.base", "ParameterStatus"),
+            ("venturescope.contracts.parameters", "ParameterStatus"),
+            ("venturescope.contracts.parameters", "SourceType"),
+            ("venturescope.contracts.computed_subscription", "CalculatorRunStatus"),
         ]
     )
     return PostgresSaver(pool, serde=serde)

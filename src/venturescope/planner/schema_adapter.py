@@ -164,7 +164,7 @@ def merge_evidence(
     expected_currency: str | None = None,
 ) -> dict[str, Any]:
     document = BusinessDocument.model_validate(schema_dict)
-    new_schema = document.model_dump(mode="python")
+    new_schema = document.model_dump(mode="json")
     leaf = _navigate(new_schema, dotted_path)
     if leaf is None:
         raise KeyError(f"Schema path not found: {dotted_path!r}")
@@ -203,7 +203,7 @@ def merge_evidence(
     )
     if not patch_result.accepted:
         raise ValueError(patch_result.rejected_reason)
-    return patch_result.new_document.model_dump(mode="python")
+    return patch_result.new_document.model_dump(mode="json")
 
 
 def empty_schema_for_profile(profile: dict[str, Any]) -> dict[str, Any]:
@@ -220,7 +220,7 @@ def empty_schema_for_profile(profile: dict[str, Any]) -> dict[str, Any]:
         if not patch_result.accepted:
             raise ValueError(patch_result.rejected_reason)
         schema = patch_result.new_document
-    return schema.model_dump(mode="python")
+    return schema.model_dump(mode="json")
 
 
 def _is_monetary_path(path: str) -> bool:

@@ -16,6 +16,22 @@ PATH="/usr/local/opt/python@3.12/bin:$PATH" MPLBACKEND=Agg poetry run python not
 
 If `poetry` is not found, use `~/.local/bin/poetry` explicitly. Python 3.12.2 is at `/usr/local/opt/python@3.12/bin/python3.12`.
 
+## Jupyter notebooks
+
+Do not inspect or edit raw `.ipynb` JSON unless explicitly requested.
+
+For notebook work, use the paired Jupytext `.py:percent` file as the source of truth.
+
+When changing a notebook:
+1. Edit the paired `.py` file.
+2. Keep cell boundaries as `# %%`.
+3. Run `poetry run jupytext --sync path/to/notebook.py` only after checking that overwriting notebook outputs is acceptable.
+4. Do not commit notebook outputs unless explicitly requested.
+
+Avoid loading large outputs, base64 images, widget state, execution counts, and notebook metadata into context.
+
+If reusable logic grows beyond a few cells, move it into a regular `.py` module and keep the notebook thin.
+
 ## Commands
 
 ```bash
@@ -311,3 +327,4 @@ Standalone scripts demonstrating each LLM client variant (`anthropic.py`, `opena
 - Do not bypass `client_message_id` idempotency or turn-in-progress guards.
 - Do not treat empty `RouterResult.selected_profiles` as an error — check `resolution` first.
 - Do not manually edit `poetry.lock` — use `make lock`.
+

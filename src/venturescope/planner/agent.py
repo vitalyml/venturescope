@@ -378,7 +378,7 @@ def calculate_node(state: State) -> dict[str, Any]:
     status = computed.status.value if computed is not None else "ERROR"
     errors = list(computed.errors) if computed is not None else ["calculator produced no result"]
     return {
-        "schema": calculated.model_dump(mode="python"),
+        "schema": calculated.model_dump(mode="json"),
         "calculation_attempts": attempts,
         "last_calculation_status": status,
         "last_calculation_errors": errors,
@@ -672,7 +672,7 @@ def initial_state(
 ) -> State:
     profile_dict = dict(profile) if profile else {}
     if prior_schema is not None:
-        schema_dict = BusinessDocument.model_validate(prior_schema).model_dump(mode="python")
+        schema_dict = BusinessDocument.model_validate(prior_schema).model_dump(mode="json")
     else:
         schema_dict = empty_schema_for_profile(profile_dict)
     profile_name = str(profile_dict.get("name", "")) if profile_dict else ""

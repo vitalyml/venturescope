@@ -257,7 +257,7 @@ def _apply_router_profile_patch(
     prior_schema: Mapping[str, Any] | None,
     profile_name: str,
 ) -> dict[str, Any]:
-    base_schema = prior_schema or BusinessDocument.empty().model_dump(mode="python")
+    base_schema = prior_schema or BusinessDocument.empty().model_dump(mode="json")
     result = apply_schema_patch(
         base_schema,
         BusinessSchemaPatch(
@@ -268,7 +268,7 @@ def _apply_router_profile_patch(
     )
     if not result.accepted:
         raise RuntimeError(f"router profile schema patch rejected: {result.rejected_reason}")
-    return result.new_document.model_dump(mode="python")
+    return result.new_document.model_dump(mode="json")
 
 
 def _build_business_idea(state: ConversationState) -> BusinessIdea:
