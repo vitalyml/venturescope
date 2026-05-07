@@ -16,7 +16,6 @@ Responsibilities:
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass
 from typing import Any, Protocol
 from uuid import UUID
@@ -35,11 +34,14 @@ from venturescope.db.repositories import (
     SnapshotRepo,
 )
 from venturescope.llm.errors import LLMTimeoutError
+from venturescope.observability.logging import get_logger
 
 SEED_GREETING = "Describe your business idea in plain words."
 ERROR_BANNER_TEMPLATE = "An error occurred: {detail}. Please try again."
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
+# Structured logs use ``logger.bind(**fields).info(event)`` (equivalent to the prior
+# stdlib ``logger.info("event", extra={...})`` form) so payload fields are preserved.
 
 
 class SessionFactory(Protocol):
@@ -114,10 +116,7 @@ class ConversationManager:
             conversation = ConversationRepo.create(session)
             conversation_id = conversation.id
             session.commit()
-        logger.info(
-            "conversation.started",
-            extra={"conversation_id": str(conversation_id)},
-        )
+        logger.bind(**{"conversation_id": str(conversation_id)}).info("conversation.started")
         return conversation_id
 
     def list_conversations(self) -> list[ConversationView]:
@@ -144,9 +143,8 @@ class ConversationManager:
                 config={"configurable": {"thread_id": str(conversation_id)}}
             )
         except Exception:
-            logger.warning(
-                "conversation.suggested_answers_unavailable",
-                extra={"conversation_id": str(conversation_id)},
+            logger.bind(**{"conversation_id": str(conversation_id)}).warning(
+                "conversation.suggested_answers_unavailable"
             )
             return []
 
@@ -169,10 +167,7 @@ class ConversationManager:
             deleted = ConversationRepo.delete(session, conversation_id)
             session.commit()
         if deleted:
-            logger.info(
-                "conversation.deleted",
-                extra={"conversation_id": str(conversation_id)},
-            )
+            logger.bind(**{"conversation_id": str(conversation_id)}).info("conversation.deleted")
         return deleted
 
     def handle_user_message(
@@ -218,9 +213,8 @@ class ConversationManager:
         try:
             return run_turn(self._graph, state_in, thread_id=thread_id)
         except LLMTimeoutError:
-            logger.warning(
-                "graph.timeout.retry",
-                extra={"conversation_id": thread_id, "error_class": "LLMTimeoutError"},
+            logger.bind(**{"conversation_id": thread_id, "error_class": "LLMTimeoutError"}).warning(
+                "graph.timeout.retry"
             )
             return run_turn(self._graph, state_in, thread_id=thread_id)
 
@@ -258,15 +252,14 @@ class ConversationManager:
 
             message_id = message.id
             session.commit()
-            logger.info(
-                "turn.user_persisted",
-                extra={
+            logger.bind(
+                **{
                     "conversation_id": str(conversation_id),
                     "message_id": str(message_id),
                     "seq": message.seq,
                     "turn_status": "processing",
-                },
-            )
+                }
+            ).info("turn.user_persisted")
             return message_id, False
 
     def _cached_assistant_reply_for(
@@ -309,15 +302,14 @@ class ConversationManager:
         self, conversation_id: UUID, user_message_id: UUID, exc: Exception
     ) -> None:
         error_class = type(exc).__name__
-        logger.error(
-            "turn.hard_failure",
-            extra={
+        logger.bind(
+            **{
                 "conversation_id": str(conversation_id),
                 "message_id": str(user_message_id),
                 "turn_status": "failed",
                 "error_class": error_class,
-            },
-        )
+            }
+        ).error("turn.hard_failure")
         banner = ERROR_BANNER_TEMPLATE.format(detail=str(exc) or error_class)
         with self._session_factory() as session:
             MessageRepo.mark_turn_status(
@@ -386,15 +378,14 @@ class ConversationManager:
 
             session.commit()
 
-        logger.info(
-            "turn.complete",
-            extra={
+        logger.bind(
+            **{
                 "conversation_id": str(conversation_id),
                 "message_id": str(user_message_id),
                 "turn_status": turn_status_value,
                 "error_class": "",
-            },
-        )
+            }
+        ).info("turn.complete")
 
         return AssistantReply(
             content=assistant_text,

@@ -7,7 +7,7 @@ explicitly excluded from autogenerate via ``include_object``.
 
 from __future__ import annotations
 
-from logging.config import fileConfig
+from venturescope.observability.logging import configure_logging
 from typing import Any
 
 from sqlalchemy import engine_from_config, pool
@@ -27,8 +27,10 @@ config = context.config
 _settings = get_settings()
 config.set_main_option("sqlalchemy.url", _settings.database_url)
 
-if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+# Do not call ``logging.config.fileConfig`` here: alembic.ini's
+# ``[handler_console]`` would install a stdlib ``StreamHandler`` on root and
+# duplicate every record next to the facade's ``InterceptHandler`` -> Loguru
+# sink. The observability facade is the single logging configuration owner.
 
 target_metadata = Base.metadata
 
@@ -126,6 +128,7 @@ def _filter_modify_table_ops(mt_ops: ModifyTableOps) -> ModifyTableOps:
 
 
 def run_migrations_offline() -> None:
+    configure_logging(_settings)
     url = config.get_main_option("sqlalchemy.url")
     context.configure(
         url=url,
@@ -143,6 +146,7 @@ def run_migrations_offline() -> None:
 
 
 def _do_run_migrations(connection: Connection) -> None:
+    configure_logging(_settings)
     context.configure(
         connection=connection,
         target_metadata=target_metadata,

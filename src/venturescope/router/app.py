@@ -7,6 +7,8 @@ from pathlib import Path
 
 import streamlit as st
 
+from venturescope.config import get_settings
+from venturescope.observability.logging import configure_logging
 from venturescope.router import (
     AnswerKind,
     RouterResolution,
@@ -23,6 +25,7 @@ from venturescope.router.config import DEFAULT_AGENT_MODEL, DEFAULT_CLASSIFIER_M
 def main() -> None:
     """Render the manual router check UI."""
     st.set_page_config(page_title="VentureScope Router Check")
+    configure_logging(get_settings())
 
     st.session_state.setdefault("router_session", None)
     st.session_state.setdefault("router_step", None)

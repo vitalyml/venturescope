@@ -17,6 +17,7 @@ from venturescope.conversation.manager import (
 )
 from venturescope.conversation.router_adapter import build_router
 from venturescope.db.engine import SessionLocal, get_engine
+from venturescope.observability.logging import configure_logging
 
 _CHAT_INPUT_FOCUS_FLAG = "restore_chat_input_focus"
 _CHAT_INPUT_SELECTOR = 'textarea[aria-label="Your message"]:not([disabled])'
@@ -217,6 +218,7 @@ def _clear_active_conversation() -> None:
 
 def main() -> None:
     st.set_page_config(page_title="VentureScope")
+    configure_logging(get_settings())
     _inject_styles()
 
     if not check_db():

@@ -6,13 +6,13 @@ import json
 from collections.abc import Callable
 from typing import Any
 
-from loguru import logger
 from pydantic import BaseModel
 
 from venturescope.config import get_settings
 from venturescope.llm.client import LLMClient
 from venturescope.llm.factory import build_llm
 from venturescope.llm.tools import ToolCall
+from venturescope.observability.logging import get_logger
 from venturescope.router.agent import run_agent_turn
 from venturescope.router.classifier import (
     high_confidence_threshold,
@@ -53,6 +53,8 @@ OPENAI_API_KEY_ERROR = (
     "OpenAI API key is not configured. Set OPENAI_API_KEY in the environment "
     "or in the project .env file, or pass an LLM/OpenAI-compatible client."
 )
+
+logger = get_logger(__name__)
 
 
 class _RelevanceCheck(BaseModel):
