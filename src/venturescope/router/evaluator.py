@@ -19,6 +19,7 @@ from openai import OpenAI  # type: ignore[attr-defined]
 from pydantic import BaseModel, Field
 
 from venturescope.config import get_settings
+from venturescope.observability.logging import configure_logging
 from venturescope.router.classifier import is_reasoning_model
 from venturescope.router.config import DEFAULT_AGENT_MODEL, DEFAULT_CLASSIFIER_MODEL
 from venturescope.router.dialog import (
@@ -748,6 +749,7 @@ def _find_project_root() -> Path:
 
 
 def main() -> None:
+    configure_logging(get_settings())
     parser = ArgumentParser(description="Run the VentureScope router evaluation dataset.")
     parser.add_argument(
         "--output",

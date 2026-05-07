@@ -385,8 +385,10 @@ def test_no_raw_content_in_logs(
     install_fake_llm: Any,
     scrubber: list[uuid.UUID],
     caplog: pytest.LogCaptureFixture,
+    loguru_caplog_bridge: Any,
 ) -> None:
     install_fake_llm(FakeLLMClient(structured_responses=[_ask("What is your monthly price?")]))
+    loguru_caplog_bridge(get_settings(), logger_name="venturescope.conversation.manager")
     manager, pool = _build_manager()
     try:
         conversation_id = manager.start_conversation()

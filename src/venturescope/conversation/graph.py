@@ -12,12 +12,12 @@ from uuid import UUID
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
-from loguru import logger
 
 from venturescope.config import get_settings
 from venturescope.extraction.prompts import PromptBuilder
 from venturescope.llm.client import LLMClient
 from venturescope.llm.factory import build_llm
+from venturescope.observability.logging import get_logger
 from venturescope.planner import build_planner_graph, run_planner_step
 from venturescope.planner.schema import BusinessIdea
 from venturescope.schema.profiles import load_profile
@@ -27,6 +27,8 @@ from .router_adapter import ConversationRouter
 from .state import ConversationState, Msg
 
 SOFT_NOTICE_PREFIX = "I couldn't fully parse that — let's try again. "
+
+logger = get_logger(__name__)
 
 CompiledConversationGraph = CompiledStateGraph[
     ConversationState,
