@@ -32,6 +32,33 @@ Avoid loading large outputs, base64 images, widget state, execution counts, and 
 
 If reusable logic grows beyond a few cells, move it into a regular `.py` module and keep the notebook thin.
 
+When runtime execution is needed, use the Jupyter MCP server connected to the live Jupyter kernel.
+
+Use Jupyter MCP for running cells, inspecting outputs, and debugging execution errors.
+
+Do not use Jupyter MCP as a reason to edit raw `.ipynb` JSON. Source edits still belong in the paired `.py:percent` file.
+
+## code-review-graph usage
+
+Use code-review-graph before broad file reads, but avoid full architecture overview by default.
+
+Preferred flow:
+1. Use get_minimal_context for the current task.
+2. Use query_graph for specific modules/classes/functions.
+3. Use detail_level="minimal" by default.
+4. Do not call get_architecture_overview unless explicitly requested.
+5. If a graph tool returns a large JSON file, inspect it with jq/python and summarize only relevant slices.
+
+When exploring the codebase, prefer lightweight code-review-graph tools:
+- graph stats for sanity check
+- communities for top-level module clusters
+- targeted graph queries for specific files, symbols, importers, and dependencies
+
+Avoid broad architecture overview unless explicitly needed.
+
+If graph search gives empty or ambiguous results, use shell only for a targeted fallback.
+Do not use broad grep/find unless the graph cannot identify relevant files.
+
 ## Commands
 
 ```bash
@@ -68,6 +95,10 @@ User browser
             ├─ SQLAlchemy repos        ← public schema (db/)
             └─ LangGraph PostgresSaver ← langgraph schema (checkpointer)
 ```
+
+## Codebase navigation
+
+Before reading files broadly, use code-review-graph MCP.
 
 **Turn lifecycle** (`ConversationManager.handle_user_message`):
 1. Persist user message idempotently; reject if a different turn is still `processing`.
