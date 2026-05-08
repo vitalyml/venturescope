@@ -18,9 +18,18 @@
     "core.opex_salaries_monthly"
   ],
   "sanity_ranges": {
-    "gross_margin_implied": [0.65, 0.90],
-    "monthly_churn_rate": [0.01, 0.08],
-    "ltv_to_cac_ratio": [3.0, 10.0]
+    "gross_margin_implied": [
+      0.65,
+      0.9
+    ],
+    "monthly_churn_rate": [
+      0.01,
+      0.08
+    ],
+    "ltv_to_cac_ratio": [
+      3.0,
+      10.0
+    ]
   },
   "suggested_question_order": [
     "revenue_streams[0].price_per_unit",
@@ -30,128 +39,8 @@
   ],
   "defaults_hints": {
     "growth_pattern": "EXPONENTIAL",
-    "effective_tax_rate": 0.20,
+    "effective_tax_rate": 0.2,
     "customer_dynamics_applicable": true
-  },
-  "field_acquisition": {
-    "revenue_streams[0].variable_cost_per_unit": {
-      "mode": "percent_of_reference_plus_sum",
-      "reference_path": "revenue_streams[0].price_per_unit",
-      "output_unit": "money/subscriber/month",
-      "components": [
-        {
-          "key": "platform_fee_pct",
-          "label": "platform or app-store fee as a share of subscription revenue",
-          "value_kind": "percent",
-          "unit": "percent",
-          "source_preference": ["WEB", "USER"],
-          "query_template": "{location} app store subscription commission percentage {currency}",
-          "question_template": "What platform or app-store fee should we assume as a share of subscription revenue?"
-        },
-        {
-          "key": "payment_processing_pct",
-          "label": "payment processing fee as a share of subscription revenue",
-          "value_kind": "percent",
-          "unit": "percent",
-          "source_preference": ["WEB", "USER"],
-          "query_template": "{location} online subscription payment processing fee percentage {currency}",
-          "question_template": "What payment processing fee should we assume as a share of subscription revenue?"
-        },
-        {
-          "key": "servicing_cost_per_subscriber",
-          "label": "usage-based servicing, infrastructure, API, content delivery, or support cost per subscriber per month",
-          "value_kind": "money",
-          "unit": "money/subscriber/month",
-          "source_preference": ["USER"],
-          "question_template": "What usage-based servicing cost should we assume per active subscriber per month, excluding fixed salaries and content production overhead?"
-        }
-      ]
-    },
-    "core.opex_salaries_monthly": {
-      "mode": "component_sum",
-      "output_unit": "money/month",
-      "components": [
-        {
-          "key": "founding_team_payroll",
-          "label": "monthly payroll or draw for founders and core team",
-          "unit": "money/month",
-          "source_preference": ["USER"],
-          "question_template": "What monthly payroll or founder draw should we assume for the core team?"
-        },
-        {
-          "key": "support_content_ops_payroll",
-          "label": "monthly support, content, or operations payroll",
-          "unit": "money/month",
-          "source_preference": ["USER"],
-          "question_template": "What monthly payroll should we assume for support, content, or operations roles?"
-        }
-      ]
-    },
-    "core.capex_initial": {
-      "mode": "component_sum",
-      "output_unit": "money",
-      "components": [
-        {
-          "key": "product_setup",
-          "label": "one-time product build, onboarding, launch setup, or implementation cost",
-          "unit": "money",
-          "source_preference": ["USER"],
-          "question_template": "What one-time product build, onboarding, launch setup, or implementation cost should we include before launch?"
-        },
-        {
-          "key": "legal_admin_setup",
-          "label": "one-time legal, accounting, admin, or compliance setup cost",
-          "unit": "money",
-          "source_preference": ["WEB", "USER"],
-          "query_template": "{location} startup legal accounting setup cost {currency}",
-          "question_template": "What one-time legal, accounting, admin, or compliance setup cost should we include?"
-        }
-      ]
-    },
-    "customer_dynamics.acquisition_cost_per_customer": {
-      "mode": "weighted_average",
-      "output_unit": "money/customer",
-      "components": [
-        {
-          "key": "paid_social_cac",
-          "label": "CAC for paid social or influencer campaigns",
-          "unit": "money/customer",
-          "weight": 0.5,
-          "source_preference": ["WEB", "USER"],
-          "query_template": "{location} consumer subscription app paid social customer acquisition cost {currency}",
-          "question_template": "What CAC should we assume for paid social or influencer campaigns?"
-        },
-        {
-          "key": "search_content_cac",
-          "label": "CAC for search, content, or app-store acquisition",
-          "unit": "money/customer",
-          "weight": 0.5,
-          "source_preference": ["WEB", "USER"],
-          "query_template": "{location} subscription app search ads customer acquisition cost {currency}",
-          "question_template": "What CAC should we assume for search, content, or app-store acquisition?"
-        }
-      ]
-    },
-    "revenue_streams[0].units_per_month_initial": {
-      "mode": "component_sum",
-      "output_unit": "subscribers",
-      "components": [
-        {
-          "key": "existing_or_waitlist_subscribers",
-          "label": "active subscribers expected from existing users, beta users, or waitlist conversion at launch",
-          "unit": "subscribers",
-          "source_preference": ["USER"],
-          "question_template": "How many active subscribers do you expect from existing users, beta users, or waitlist conversion at launch?"
-        },
-        {
-          "key": "first_month_paid_acquisition_subscribers",
-          "label": "active subscribers expected from first-month paid acquisition",
-          "unit": "subscribers",
-          "source_preference": ["USER"],
-          "question_template": "How many active subscribers should we assume from first-month paid acquisition?"
-        }
-      ]
-    }
   },
   "routing": {
     "positive_signals": [

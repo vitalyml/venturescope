@@ -17,9 +17,18 @@
     "core.inventory_turnover_ratio"
   ],
   "sanity_ranges": {
-    "gross_margin_implied": [0.25, 0.75],
-    "rent_to_revenue_ratio": [0.05, 0.18],
-    "labor_to_revenue_ratio": [0.15, 0.30]
+    "gross_margin_implied": [
+      0.25,
+      0.75
+    ],
+    "rent_to_revenue_ratio": [
+      0.05,
+      0.18
+    ],
+    "labor_to_revenue_ratio": [
+      0.15,
+      0.3
+    ]
   },
   "suggested_question_order": [
     "revenue_streams[0].price_per_unit",
@@ -31,113 +40,6 @@
     "growth_pattern": "S_CURVE",
     "effective_tax_rate": 0.15,
     "customer_dynamics_applicable": false
-  },
-  "field_acquisition": {
-    "revenue_streams[0].variable_cost_per_unit": {
-      "mode": "component_sum",
-      "output_unit": "money/transaction",
-      "components": [
-        {
-          "key": "cogs",
-          "label": "cost of goods or direct service cost per transaction",
-          "unit": "money/transaction",
-          "source_preference": ["WEB", "USER"],
-          "query_template": "{location} cost of goods per retail transaction {currency}",
-          "question_template": "What cost of goods or direct service cost should we assume per transaction?"
-        },
-        {
-          "key": "packaging_processing",
-          "label": "packaging, payment processing, or fulfillment cost per transaction",
-          "unit": "money/transaction",
-          "source_preference": ["WEB", "USER"],
-          "query_template": "{location} retail payment processing packaging fulfillment cost per order {currency}",
-          "question_template": "What packaging, payment processing, or fulfillment cost should we assume per transaction?"
-        }
-      ]
-    },
-    "core.capex_initial": {
-      "mode": "component_sum",
-      "output_unit": "money",
-      "components": [
-        {
-          "key": "fitout_equipment",
-          "label": "fit-out, furniture, equipment, or POS setup cost",
-          "unit": "money",
-          "source_preference": ["WEB", "USER"],
-          "query_template": "{location} retail fit out equipment POS setup cost {currency}",
-          "question_template": "What fit-out, furniture, equipment, or POS setup cost should we include?"
-        },
-        {
-          "key": "deposits_initial_inventory",
-          "label": "deposits, licenses, and initial inventory cost",
-          "unit": "money",
-          "source_preference": ["USER"],
-          "question_template": "What deposits, licenses, and initial inventory cost should we include?"
-        }
-      ]
-    },
-    "core.opex_salaries_monthly": {
-      "mode": "component_sum",
-      "output_unit": "money/month",
-      "components": [
-        {
-          "key": "frontline_staff_payroll",
-          "label": "monthly frontline staff payroll",
-          "unit": "money/month",
-          "source_preference": ["USER"],
-          "question_template": "What monthly frontline staff payroll should we assume?"
-        },
-        {
-          "key": "manager_admin_payroll",
-          "label": "monthly manager and admin payroll",
-          "unit": "money/month",
-          "source_preference": ["USER"],
-          "question_template": "What monthly manager and admin payroll should we include?"
-        }
-      ]
-    },
-    "core.opex_rent_utilities_monthly": {
-      "mode": "component_sum",
-      "output_unit": "money/month",
-      "components": [
-        {
-          "key": "rent",
-          "label": "monthly rent",
-          "unit": "money/month",
-          "source_preference": ["WEB", "USER"],
-          "query_template": "{location} retail monthly rent benchmark {currency}",
-          "question_template": "What monthly rent should we assume?"
-        },
-        {
-          "key": "utilities",
-          "label": "monthly utilities and facilities cost",
-          "unit": "money/month",
-          "source_preference": ["WEB", "USER"],
-          "query_template": "{location} retail utilities monthly cost benchmark {currency}",
-          "question_template": "What monthly utilities and facilities cost should we include?"
-        }
-      ]
-    },
-    "revenue_streams[0].units_per_month_initial": {
-      "mode": "component_sum",
-      "output_unit": "transactions/month",
-      "components": [
-        {
-          "key": "walk_in_transactions",
-          "label": "monthly walk-in or organic transactions at launch",
-          "unit": "transactions/month",
-          "source_preference": ["USER"],
-          "question_template": "How many monthly walk-in or organic transactions should we assume at launch?"
-        },
-        {
-          "key": "online_promoted_transactions",
-          "label": "monthly online, delivery, or promoted transactions at launch",
-          "unit": "transactions/month",
-          "source_preference": ["USER"],
-          "question_template": "How many monthly online, delivery, or promoted transactions should we assume at launch?"
-        }
-      ]
-    }
   },
   "routing": {
     "positive_signals": [

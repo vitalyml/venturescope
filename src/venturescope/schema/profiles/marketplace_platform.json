@@ -17,9 +17,18 @@
     "core.opex_salaries_monthly"
   ],
   "sanity_ranges": {
-    "gross_margin_implied": [0.50, 0.90],
-    "monthly_churn_rate": [0.02, 0.15],
-    "take_rate_implied": [0.05, 0.30]
+    "gross_margin_implied": [
+      0.5,
+      0.9
+    ],
+    "monthly_churn_rate": [
+      0.02,
+      0.15
+    ],
+    "take_rate_implied": [
+      0.05,
+      0.3
+    ]
   },
   "suggested_question_order": [
     "revenue_streams[0].price_per_unit",
@@ -29,116 +38,8 @@
   ],
   "defaults_hints": {
     "growth_pattern": "EXPONENTIAL",
-    "effective_tax_rate": 0.20,
+    "effective_tax_rate": 0.2,
     "customer_dynamics_applicable": true
-  },
-  "field_acquisition": {
-    "revenue_streams[0].variable_cost_per_unit": {
-      "mode": "component_sum",
-      "output_unit": "money/transaction",
-      "components": [
-        {
-          "key": "payment_processing",
-          "label": "payment processing and payout cost per platform transaction",
-          "unit": "money/transaction",
-          "source_preference": ["WEB", "USER"],
-          "query_template": "{location} marketplace payment processing payout fee per transaction {currency}",
-          "question_template": "What payment processing and payout cost should we assume per platform transaction?"
-        },
-        {
-          "key": "trust_support_moderation",
-          "label": "trust, support, moderation, refund, or fraud cost per platform transaction",
-          "unit": "money/transaction",
-          "source_preference": ["USER"],
-          "question_template": "What trust, support, moderation, refund, or fraud cost should we assume per platform transaction?"
-        }
-      ]
-    },
-    "customer_dynamics.acquisition_cost_per_customer": {
-      "mode": "weighted_average",
-      "output_unit": "money/customer",
-      "components": [
-        {
-          "key": "supply_side_cac",
-          "label": "CAC for supply-side participants",
-          "unit": "money/customer",
-          "weight": 0.5,
-          "source_preference": ["WEB", "USER"],
-          "query_template": "{location} marketplace supply side acquisition cost benchmark {currency}",
-          "question_template": "What CAC should we assume for supply-side participants?"
-        },
-        {
-          "key": "demand_side_cac",
-          "label": "CAC for demand-side customers",
-          "unit": "money/customer",
-          "weight": 0.5,
-          "source_preference": ["WEB", "USER"],
-          "query_template": "{location} marketplace demand side customer acquisition cost benchmark {currency}",
-          "question_template": "What CAC should we assume for demand-side customers?"
-        }
-      ]
-    },
-    "core.opex_salaries_monthly": {
-      "mode": "component_sum",
-      "output_unit": "money/month",
-      "components": [
-        {
-          "key": "product_engineering_payroll",
-          "label": "monthly product and engineering payroll",
-          "unit": "money/month",
-          "source_preference": ["USER"],
-          "question_template": "What monthly product and engineering payroll should we assume?"
-        },
-        {
-          "key": "operations_support_payroll",
-          "label": "monthly marketplace operations and support payroll",
-          "unit": "money/month",
-          "source_preference": ["USER"],
-          "question_template": "What monthly marketplace operations and support payroll should we include?"
-        }
-      ]
-    },
-    "core.capex_initial": {
-      "mode": "component_sum",
-      "output_unit": "money",
-      "components": [
-        {
-          "key": "platform_setup",
-          "label": "one-time platform build, integration, or launch setup cost",
-          "unit": "money",
-          "source_preference": ["USER"],
-          "question_template": "What one-time platform build, integration, or launch setup cost should we include?"
-        },
-        {
-          "key": "legal_compliance_setup",
-          "label": "one-time legal, compliance, payments, or admin setup cost",
-          "unit": "money",
-          "source_preference": ["WEB", "USER"],
-          "query_template": "{location} marketplace legal compliance payments setup cost {currency}",
-          "question_template": "What one-time legal, compliance, payments, or admin setup cost should we include?"
-        }
-      ]
-    },
-    "revenue_streams[0].units_per_month_initial": {
-      "mode": "component_sum",
-      "output_unit": "transactions/month",
-      "components": [
-        {
-          "key": "organic_liquidity_transactions",
-          "label": "monthly transactions from organic marketplace liquidity at launch",
-          "unit": "transactions/month",
-          "source_preference": ["USER"],
-          "question_template": "How many monthly transactions should we assume from organic marketplace liquidity at launch?"
-        },
-        {
-          "key": "paid_acquisition_transactions",
-          "label": "monthly transactions from paid acquisition or partnerships at launch",
-          "unit": "transactions/month",
-          "source_preference": ["USER"],
-          "question_template": "How many monthly transactions should we assume from paid acquisition or partnerships at launch?"
-        }
-      ]
-    }
   },
   "routing": {
     "positive_signals": [
