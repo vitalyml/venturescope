@@ -116,20 +116,20 @@ def _search() -> SearchProtocol:
         try:
             return FirecrawlSearch()
         except FirecrawlAuthError as exc:
-            log.warning("Firecrawl unavailable (%s) — falling back to lightpanda+Bing", exc)
+            log.warning("Firecrawl unavailable (%s) — falling back to lightpanda+Bing" % exc)  # noqa: UP031
 
     serp: SerpProvider
     if backend == "brave":
         try:
             serp = BraveSerp()
         except BraveAuthError as exc:
-            log.warning("Brave SERP unavailable (%s) — falling back to Bing", exc)
+            log.warning("Brave SERP unavailable (%s) — falling back to Bing" % exc)  # noqa: UP031
             serp = BingLightpandaSerp()
     elif backend == "serper":
         try:
             serp = SerperSerp()
         except SerperAuthError as exc:
-            log.warning("Serper SERP unavailable (%s) — falling back to Bing", exc)
+            log.warning("Serper SERP unavailable (%s) — falling back to Bing" % exc)  # noqa: UP031
             serp = BingLightpandaSerp()
     else:
         serp = BingLightpandaSerp()
@@ -810,7 +810,7 @@ def search_node(state: State) -> dict[str, Any]:
     try:
         result = _search().search(decision.search_query, location=location)
     except (LightpandaError, NotImplementedError) as exc:
-        log.warning("search backend failure for %s: %s", target, exc)
+        log.warning("search backend failure for %s: %s" % (target, exc))  # noqa: UP031
         attempts = dict(state["attempts"])
         _record(
             attempts,
@@ -828,7 +828,7 @@ def search_node(state: State) -> dict[str, Any]:
         return {"attempts": attempts, "last_observation": None}
 
     if not result.hits:
-        log.info("search ∅ no hits for %r (target=%s)", decision.search_query, target)
+        log.info("search ∅ no hits for %r (target=%s)" % (decision.search_query, target))  # noqa: UP031
         attempts = dict(state["attempts"])
         _record(
             attempts,
@@ -845,7 +845,7 @@ def search_node(state: State) -> dict[str, Any]:
         )
         return {"attempts": attempts, "last_observation": None}
 
-    log.info("search → %d hits for %r", len(result.hits), decision.search_query)
+    log.info("search → %d hits for %r" % (len(result.hits), decision.search_query))  # noqa: UP031
     return {"last_observation": result}
 
 
@@ -880,7 +880,7 @@ def calculate_node(state: State) -> dict[str, Any]:
         )
     except Exception as exc:
         error_class = type(exc).__name__
-        log.exception("subscription calculator failed: %s", error_class)
+        log.opt(exception=True).error("subscription calculator failed: %s" % error_class)  # noqa: UP031
         return {
             "calculation_attempts": attempts,
             "last_calculation_status": "ERROR",

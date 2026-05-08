@@ -248,7 +248,13 @@ def test_plan_node_after_blocked_search_fallback_asks_component_question() -> No
     assert "variable cost per subscriber" not in decision.user_question.lower()
 
 
-def test_search_node_records_no_data_when_search_is_unconfigured() -> None:
+def test_search_node_records_no_data_when_search_is_unconfigured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from venturescope.planner.search import NoopSearch
+
+    monkeypatch.setattr(planner_agent, "_search", lambda: NoopSearch())
+
     state = _state_with_profile("subscription_recurring")
     target = "revenue_streams[0].variable_cost_per_unit"
     state["iterations"] = 1

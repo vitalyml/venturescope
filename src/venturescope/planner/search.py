@@ -107,7 +107,7 @@ class BingLightpandaSerp:
         except LightpandaNotInstalledError:
             raise
         except (LightpandaTimeoutError, LightpandaError) as exc:
-            log.warning("SERP fetch failed for %r: %s", query, exc)
+            log.warning("SERP fetch failed for %r: %s" % (query, exc))  # noqa: UP031
             return []
         return _parse_bing_serp(serp_html, limit=top_k)
 
@@ -162,10 +162,10 @@ class BraveSerp:
         except urllib.error.HTTPError as exc:
             if exc.code in (401, 403):
                 raise BraveAuthError(f"Brave API rejected key: HTTP {exc.code}") from exc
-            log.warning("Brave SERP HTTP %s for %r", exc.code, query)
+            log.warning("Brave SERP HTTP %s for %r" % (exc.code, query))  # noqa: UP031
             return []
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-            log.warning("Brave SERP failed for %r: %s", query, exc)
+            log.warning("Brave SERP failed for %r: %s" % (query, exc))  # noqa: UP031
             return []
 
         results = payload.get("web", {}).get("results", [])
@@ -229,10 +229,10 @@ class SerperSerp:
         except urllib.error.HTTPError as exc:
             if exc.code in (401, 403):
                 raise SerperAuthError(f"Serper API rejected key: HTTP {exc.code}") from exc
-            log.warning("Serper SERP HTTP %s for %r", exc.code, query)
+            log.warning("Serper SERP HTTP %s for %r" % (exc.code, query))  # noqa: UP031
             return []
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-            log.warning("Serper SERP failed for %r: %s", query, exc)
+            log.warning("Serper SERP failed for %r: %s" % (query, exc))  # noqa: UP031
             return []
 
         results = payload.get("organic", [])
@@ -296,16 +296,16 @@ class FirecrawlSearch:
         except urllib.error.HTTPError as exc:
             if exc.code in (401, 403):
                 raise FirecrawlAuthError(f"Firecrawl rejected key: HTTP {exc.code}") from exc
-            log.warning("Firecrawl HTTP %s for %r", exc.code, query)
+            log.warning("Firecrawl HTTP %s for %r" % (exc.code, query))  # noqa: UP031
             return SearchResult(query=query, hits=[])
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-            log.warning("Firecrawl call failed for %r: %s", query, exc)
+            log.warning("Firecrawl call failed for %r: %s" % (query, exc))  # noqa: UP031
             return SearchResult(query=query, hits=[])
 
         web_results = payload.get("data", {}).get("web", [])
         credits = payload.get("creditsUsed")
         if credits is not None:
-            log.info("Firecrawl: %d credits used for %r", credits, query)
+            log.info("Firecrawl: %d credits used for %r" % (credits, query))  # noqa: UP031
 
         hits: list[SearchHit] = []
         for r in web_results[: self._top_k]:
@@ -368,7 +368,7 @@ class LightpandaSearch:
         try:
             return fetch(url, dump="markdown", strip_mode="full")
         except (LightpandaTimeoutError, LightpandaError) as exc:
-            log.info("page render failed for %s: %s — falling back to snippet", url, exc)
+            log.info("page render failed for %s: %s — falling back to snippet" % (url, exc))  # noqa: UP031
             return fallback
 
 
@@ -399,12 +399,12 @@ def _log_hits(query: str, hits: list[SearchHit]) -> None:
     """
     if not hits:
         return
-    log.info("search hits for %r:", query)
+    log.info("search hits for %r:" % (query,))  # noqa: UP031
     for i, h in enumerate(hits, 1):
         preview = " ".join(h.content[:_PREVIEW_CHARS].split())
-        log.info("  [%d] %d chars | %s", i, len(h.content), h.url)
-        log.info("      title: %s", h.title[:120])
-        log.info("      preview: %s", preview)
+        log.info("  [%d] %d chars | %s" % (i, len(h.content), h.url))  # noqa: UP031
+        log.info("      title: %s" % (h.title[:120],))  # noqa: UP031
+        log.info("      preview: %s" % (preview,))  # noqa: UP031
 
 
 def _parse_bing_serp(html_text: str, *, limit: int) -> list[SerpHit]:
@@ -471,7 +471,7 @@ def _resolve_bing_redirect(url: str) -> str:
     try:
         decoded = base64.urlsafe_b64decode(payload + padding).decode("utf-8")
     except (binascii.Error, UnicodeDecodeError) as exc:
-        log.info("could not decode Bing redirect param for %s: %s", url, exc)
+        log.info("could not decode Bing redirect param for %s: %s" % (url, exc))  # noqa: UP031
         return url
     if not decoded.startswith(("http://", "https://")):
         return url
