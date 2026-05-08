@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from functools import lru_cache
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
@@ -13,12 +13,24 @@ from pydantic import ValidationError
 from venturescope.calculators import calculate_subscription_recurring
 from venturescope.config import get_settings as get_app_settings
 from venturescope.contracts import BusinessDocument, CalculatorRunStatus
+from venturescope.contracts.profiles import FieldAcquisition
 from venturescope.llm.client import LLMClient
 from venturescope.llm.errors import LLMError, LLMInvalidOutputError, LLMTimeoutError
 from venturescope.llm.fake_client import FakeLLMClient
 from venturescope.llm.openai_client import OpenAIClient
 from venturescope.observability.logging import get_logger
 
+from .acquisition import (
+    acquisition_task_summary,
+    actionable_missing_fields,
+    attempt_key,
+    component_prompt_context,
+    compose_ready_fields,
+    is_derived_field,
+    merge_component_evidence,
+    next_acquisition_task,
+    parse_field_acquisition,
+)
 from .config import get_planner_settings
 from .prompts import (
     field_doc_for,
@@ -42,6 +54,7 @@ from .schema_adapter import (
     merge_evidence,
     missing_leaves,
 )
+from .search import NoopSearch, SearchProtocol
 
 # Structured logs use ``log.bind(**fields).<level>(msg)`` (equivalent to the prior
 # stdlib ``log.<level>(msg, extra={...})`` form). Message strings are preserved
@@ -76,19 +89,46 @@ def _llm() -> LLMClient:
     )
 
 
+@lru_cache(maxsize=1)
+def _search_client() -> SearchProtocol:
+    return NoopSearch()
+
+
 def _field_sources(schema_dict: dict[str, Any]) -> dict[str, str]:
     return {path: field_source(path) for path, _ in iter_schema_leaves(schema_dict)}
 
 
-def _attempts_for(state: State, field: str | None) -> list[Attempt]:
+def _attempts_for(
+    state: State,
+    field: str | None,
+    component: str | None = None,
+) -> list[Attempt]:
     if not field:
         return []
-    return state["attempts"].get(field, [])
+    return state["attempts"].get(attempt_key(field, component), [])
 
 
 def _record(state_attempts: dict[str, list[Attempt]], field: str | None, attempt: Attempt) -> None:
-    key = field or "_global"
+    key = attempt_key(field, attempt.target_component) if field else "_global"
     state_attempts.setdefault(key, []).append(attempt)
+
+
+def _decision_from_acquisition_task(task: Any) -> PlannerDecision:
+    if task.action == "search":
+        return PlannerDecision(
+            action="search",
+            target_field=task.target_field,
+            target_component=task.target_component,
+            search_query=task.query_or_question,
+            reasoning=task.reasoning,
+        )
+    return PlannerDecision(
+        action="ask_user",
+        target_field=task.target_field,
+        target_component=task.target_component,
+        user_question=task.query_or_question,
+        reasoning=task.reasoning,
+    )
 
 
 _CURRENCY_SYMBOLS = {
@@ -226,6 +266,40 @@ def _adjust_calculation_decision(state: State, decision: PlannerDecision) -> Pla
     return decision
 
 
+def _redirect_derived_direct_decision(
+    state: State,
+    recipes: Mapping[str, FieldAcquisition],
+    decision: PlannerDecision,
+) -> PlannerDecision:
+    if (
+        decision.action not in {"search", "ask_user"}
+        or not decision.target_field
+        or decision.target_component is not None
+        or not is_derived_field(decision.target_field, recipes)
+    ):
+        return decision
+
+    settings = get_planner_settings()
+    task = next_acquisition_task(
+        recipes=recipes,
+        schema_dict=state["schema"],
+        attempts=state["attempts"],
+        idea=state["idea"],
+        last_calculation_errors=state.get("last_calculation_errors", []),
+        max_attempts_per_field=settings.max_attempts_per_field,
+        only_field=decision.target_field,
+    )
+    if task is None:
+        return PlannerDecision(
+            action="reflect",
+            reasoning=(
+                f"{decision.target_field} is component-derived; inspect component state before "
+                "asking for the aggregate."
+            ),
+        )
+    return _decision_from_acquisition_task(task)
+
+
 def plan_node(state: State) -> dict[str, Any]:
     settings = get_planner_settings()
     iters = state["iterations"] + 1
@@ -242,7 +316,21 @@ def plan_node(state: State) -> dict[str, Any]:
         )
         return {"decision": decision, "iterations": iters, "status": "running"}
 
-    schema_dict = state["schema"]
+    recipes = parse_field_acquisition(state.get("field_acquisition", {}))
+    try:
+        schema_dict = compose_ready_fields(
+            state["schema"],
+            recipes,
+            expected_currency=state["idea"].currency,
+        )
+    except ValueError as exc:
+        log.bind(**{"error_class": type(exc).__name__}).warning(
+            "component composition failed: %s" % exc  # noqa: UP031
+        )
+        schema_dict = state["schema"]
+    schema_changed = schema_dict != state["schema"]
+    planning_state = cast(State, {**state, "schema": schema_dict})
+
     if (
         _profile_has_calculator(state.get("profile_name"))
         and state.get("calculation_attempts", 0) >= settings.max_calculation_attempts
@@ -252,19 +340,45 @@ def plan_node(state: State) -> dict[str, Any]:
             action="finish",
             reasoning=f"Calculation cap {settings.max_calculation_attempts} reached.",
         )
-        return {"decision": decision, "iterations": iters, "status": "aborted"}
+        out = {"decision": decision, "iterations": iters, "status": "aborted"}
+        if schema_changed:
+            out["schema"] = schema_dict
+        return out
 
     if _profile_has_calculator(state.get("profile_name")) and _successful_calculation_current(
-        state
+        planning_state
     ):
         decision = PlannerDecision(
             action="finish",
             reasoning="Deterministic calculator completed successfully.",
         )
-        return {"decision": decision, "iterations": iters, "status": "running"}
+        out = {"decision": decision, "iterations": iters, "status": "running"}
+        if schema_changed:
+            out["schema"] = schema_dict
+        return out
+
+    acquisition_task = None
+    if state.get("last_calculation_status") == CalculatorRunStatus.BLOCKED.value:
+        acquisition_task = next_acquisition_task(
+            recipes=recipes,
+            schema_dict=schema_dict,
+            attempts=state["attempts"],
+            idea=state["idea"],
+            last_calculation_errors=state.get("last_calculation_errors", []),
+            max_attempts_per_field=settings.max_attempts_per_field,
+        )
+    if acquisition_task is not None:
+        decision = _decision_from_acquisition_task(acquisition_task)
+        decision = _adjust_calculation_decision(planning_state, decision)
+        out = {"decision": decision, "iterations": iters, "status": "running"}
+        if schema_changed:
+            out["schema"] = schema_dict
+        return out
 
     auto_finish_ok = True
     for path, leaf in iter_schema_leaves(schema_dict):
+        if is_derived_field(path, recipes):
+            continue
         src = field_source(path)
         leaf_value = leaf.get("value") if isinstance(leaf, dict) else None
         if src in ("web", "either") and leaf_value is None:
@@ -275,13 +389,35 @@ def plan_node(state: State) -> dict[str, Any]:
             break
 
     missing = missing_leaves(schema_dict)
-    if auto_finish_ok and not missing:
+    actionable_missing = actionable_missing_fields(missing, recipes)
+    open_acquisition_tasks = acquisition_task_summary(recipes, schema_dict)
+    if not actionable_missing and open_acquisition_tasks:
+        acquisition_task = next_acquisition_task(
+            recipes=recipes,
+            schema_dict=schema_dict,
+            attempts=state["attempts"],
+            idea=state["idea"],
+            last_calculation_errors=state.get("last_calculation_errors", []),
+            max_attempts_per_field=settings.max_attempts_per_field,
+        )
+        if acquisition_task is not None:
+            decision = _decision_from_acquisition_task(acquisition_task)
+            decision = _adjust_calculation_decision(planning_state, decision)
+            out = {"decision": decision, "iterations": iters, "status": "running"}
+            if schema_changed:
+                out["schema"] = schema_dict
+            return out
+
+    if auto_finish_ok and not actionable_missing and not open_acquisition_tasks:
         decision = PlannerDecision(
             action="finish",
             reasoning="All raw inputs collected.",
         )
-        decision = _adjust_calculation_decision(state, decision)
-        return {"decision": decision, "iterations": iters, "status": "running"}
+        decision = _adjust_calculation_decision(planning_state, decision)
+        out = {"decision": decision, "iterations": iters, "status": "running"}
+        if schema_changed:
+            out["schema"] = schema_dict
+        return out
 
     system, user = planner_prompt(
         idea=state["idea"],
@@ -291,7 +427,8 @@ def plan_node(state: State) -> dict[str, Any]:
         iterations=iters,
         max_iters=settings.max_iters,
         field_sources=_field_sources(schema_dict),
-        missing=missing,
+        missing=actionable_missing,
+        acquisition_tasks=open_acquisition_tasks,
         profile_name=state.get("profile_name", ""),
         terminology=state.get("terminology", {}),
         critical_parameters=state.get("critical_parameters", []),
@@ -310,8 +447,14 @@ def plan_node(state: State) -> dict[str, Any]:
             reasoning=f"Planner output invalid: {e}",
         )
 
+    decision = _redirect_derived_direct_decision(planning_state, recipes, decision)
+
     if decision.action == "search" and decision.target_field:
-        same = [a for a in _attempts_for(state, decision.target_field) if a.action == "search"]
+        same = [
+            a
+            for a in _attempts_for(state, decision.target_field, decision.target_component)
+            if a.action == "search"
+        ]
         prior_queries = {a.query_or_question for a in same if a.query_or_question}
         duplicate = decision.search_query in prior_queries
         if len(same) >= settings.max_attempts_per_field or duplicate:
@@ -326,18 +469,38 @@ def plan_node(state: State) -> dict[str, Any]:
                 "field %s search loop (%s, attempts=%d) → forcing ask_user"  # noqa: UP031
                 % (decision.target_field, reason, len(same))
             )
-            decision = PlannerDecision(
-                action="ask_user",
-                target_field=decision.target_field,
-                user_question=(
-                    f"I couldn't find reliable data for {decision.target_field}. "
-                    "Could you provide a value (with units) based on your own assumptions?"
-                ),
-                reasoning="Per-field search cap reached.",
-            )
+            if decision.target_component:
+                task = next_acquisition_task(
+                    recipes=recipes,
+                    schema_dict=schema_dict,
+                    attempts=state["attempts"],
+                    idea=state["idea"],
+                    last_calculation_errors=state.get("last_calculation_errors", []),
+                    max_attempts_per_field=settings.max_attempts_per_field,
+                    only_field=decision.target_field,
+                )
+                decision = (
+                    _decision_from_acquisition_task(task)
+                    if task is not None
+                    else PlannerDecision(action="reflect", reasoning="Search cap reached.")
+                )
+            else:
+                decision = PlannerDecision(
+                    action="ask_user",
+                    target_field=decision.target_field,
+                    user_question=(
+                        f"I couldn't find reliable data for {decision.target_field}. "
+                        "Could you provide a value (with units) based on your own assumptions?"
+                    ),
+                    reasoning="Per-field search cap reached.",
+                )
 
     if decision.action == "ask_user" and decision.target_field:
-        same = [a for a in _attempts_for(state, decision.target_field) if a.action == "ask_user"]
+        same = [
+            a
+            for a in _attempts_for(state, decision.target_field, decision.target_component)
+            if a.action == "ask_user"
+        ]
         if len(same) >= settings.max_attempts_per_field:
             log.bind(
                 **{
@@ -355,17 +518,20 @@ def plan_node(state: State) -> dict[str, Any]:
                     f"{decision.target_field}."
                 ),
             )
-            decision = _adjust_calculation_decision(state, decision)
+            decision = _adjust_calculation_decision(planning_state, decision)
             log.bind(
                 **{
                     "iteration": iters,
                     "action": decision.action,
                     "reasoning": decision.reasoning,
                 }
-            ).info("[%d] plan → %s | %s" % (iters, decision.action, decision.reasoning))  # noqa: UP031
-            return {"decision": decision, "iterations": iters, "status": "aborted"}
+            ).info(f"[{iters}] plan → {decision.action} | {decision.reasoning}")
+            out = {"decision": decision, "iterations": iters, "status": "aborted"}
+            if schema_changed:
+                out["schema"] = schema_dict
+            return out
 
-    decision = _adjust_calculation_decision(state, decision)
+    decision = _adjust_calculation_decision(planning_state, decision)
     log.bind(
         **{
             "iteration": iters,
@@ -373,11 +539,51 @@ def plan_node(state: State) -> dict[str, Any]:
             "reasoning": decision.reasoning,
         }
     ).info("[%d] plan → %s | %s" % (iters, decision.action, decision.reasoning))  # noqa: UP031
-    return {"decision": decision, "iterations": iters, "status": "running"}
+    out = {"decision": decision, "iterations": iters, "status": "running"}
+    if schema_changed:
+        out["schema"] = schema_dict
+    return out
 
 
 def search_node(state: State) -> dict[str, Any]:
-    raise NotImplementedError("planner search not yet wired")
+    decision = state["decision"]
+    assert decision and decision.target_field and decision.search_query
+    attempts = dict(state["attempts"])
+    try:
+        result = _search_client().search(decision.search_query, location=state["idea"].location)
+    except NotImplementedError as exc:
+        _record(
+            attempts,
+            decision.target_field,
+            Attempt(
+                iteration=state["iterations"],
+                action="search",
+                target_field=decision.target_field,
+                target_component=decision.target_component,
+                query_or_question=decision.search_query,
+                outcome="no_data",
+                note=f"search unavailable: {exc}",
+            ),
+        )
+        return {"attempts": attempts, "last_observation": None}
+
+    if not result.hits:
+        _record(
+            attempts,
+            decision.target_field,
+            Attempt(
+                iteration=state["iterations"],
+                action="search",
+                target_field=decision.target_field,
+                target_component=decision.target_component,
+                query_or_question=decision.search_query,
+                outcome="no_data",
+                note="search returned no hits",
+            ),
+        )
+        return {"attempts": attempts, "last_observation": None}
+
+    return {"last_observation": result}
 
 
 def calculate_node(state: State) -> dict[str, Any]:
@@ -437,6 +643,10 @@ def observe_node(state: State) -> dict[str, Any]:
     assert decision and decision.target_field and obs is not None
     target = decision.target_field
     field_doc = field_doc_for(target, state.get("terminology"))
+    recipes = parse_field_acquisition(state.get("field_acquisition", {}))
+    component_context = component_prompt_context(recipes, target, decision.target_component)
+    if component_context is not None:
+        field_doc = f"{component_context} for {field_doc}"
 
     system, user = observer_prompt(
         idea=state["idea"],
@@ -461,6 +671,7 @@ def observe_node(state: State) -> dict[str, Any]:
                 iteration=state["iterations"],
                 action="search",
                 target_field=target,
+                target_component=decision.target_component,
                 query_or_question=decision.search_query,
                 outcome="no_data",
                 note=f"observer parse error: {e}",
@@ -469,7 +680,12 @@ def observe_node(state: State) -> dict[str, Any]:
         return {"attempts": attempts, "last_observation": None}
 
     return _merge_evidence_into_state(
-        state, target, evidence, source_action="search", query_or_question=decision.search_query
+        state,
+        target,
+        evidence,
+        source_action="search",
+        query_or_question=decision.search_query,
+        target_component=decision.target_component,
     )
 
 
@@ -479,6 +695,10 @@ def observe_user_node(state: State) -> dict[str, Any]:
     assert decision and decision.target_field and answer is not None
     target = decision.target_field
     field_doc = field_doc_for(target, state.get("terminology"))
+    recipes = parse_field_acquisition(state.get("field_acquisition", {}))
+    component_context = component_prompt_context(recipes, target, decision.target_component)
+    if component_context is not None:
+        field_doc = f"{component_context} for {field_doc}"
 
     system, user = observer_user_answer_prompt(
         idea=state["idea"],
@@ -503,6 +723,7 @@ def observe_user_node(state: State) -> dict[str, Any]:
                 iteration=state["iterations"],
                 action="ask_user",
                 target_field=target,
+                target_component=decision.target_component,
                 query_or_question=decision.user_question,
                 outcome="no_data",
                 note=f"parse error: {e}",
@@ -517,6 +738,7 @@ def observe_user_node(state: State) -> dict[str, Any]:
         source_action="ask_user",
         query_or_question=decision.user_question,
         clear_user_answer=True,
+        target_component=decision.target_component,
     )
 
 
@@ -528,6 +750,7 @@ def _merge_evidence_into_state(
     source_action: Literal["search", "ask_user"],
     query_or_question: str | None,
     clear_user_answer: bool = False,
+    target_component: str | None = None,
 ) -> dict[str, Any]:
     idea = state["idea"]
     attempts = dict(state["attempts"])
@@ -555,6 +778,7 @@ def _merge_evidence_into_state(
                 iteration=state["iterations"],
                 action=source_action,
                 target_field=target,
+                target_component=target_component,
                 query_or_question=query_or_question,
                 outcome="low_confidence" if evidence.confidence == "low" else "no_data",
                 note=rejected_reason,
@@ -566,12 +790,26 @@ def _merge_evidence_into_state(
         return out
 
     try:
-        new_schema = merge_evidence(
-            schema_dict,
-            target,
-            evidence,
-            expected_currency=idea.currency,
-        )
+        if target_component is not None:
+            recipes = parse_field_acquisition(state.get("field_acquisition", {}))
+            recipe = recipes.get(target)
+            if recipe is None:
+                raise KeyError(f"field acquisition recipe not found: {target}")
+            new_schema = merge_component_evidence(
+                schema_dict,
+                target,
+                target_component,
+                recipe,
+                evidence,
+                expected_currency=idea.currency,
+            )
+        else:
+            new_schema = merge_evidence(
+                schema_dict,
+                target,
+                evidence,
+                expected_currency=idea.currency,
+            )
     except (KeyError, ValidationError, ValueError) as e:
         log.bind(**{"target_field": target, "error_class": type(e).__name__}).warning(
             "merge_evidence failed for %s: %s" % (target, e)  # noqa: UP031
@@ -583,6 +821,7 @@ def _merge_evidence_into_state(
                 iteration=state["iterations"],
                 action=source_action,
                 target_field=target,
+                target_component=target_component,
                 query_or_question=query_or_question,
                 outcome="no_data",
                 note=f"merge error: {e}",
@@ -597,6 +836,7 @@ def _merge_evidence_into_state(
             iteration=state["iterations"],
             action=source_action,
             target_field=target,
+            target_component=target_component,
             query_or_question=query_or_question,
             outcome="filled",
             note=f"value={evidence.value} {evidence.unit or ''}".strip(),
@@ -627,13 +867,14 @@ def _merge_evidence_into_state(
 def reflect_node(state: State) -> dict[str, Any]:
     settings = get_planner_settings()
     schema_dict = state["schema"]
+    recipes = parse_field_acquisition(state.get("field_acquisition", {}))
     system, user = reflector_prompt(
         idea=state["idea"],
         schema_dict=schema_dict,
         attempts=state["attempts"],
         iterations=state["iterations"],
         max_iters=settings.max_iters,
-        missing=missing_leaves(schema_dict),
+        missing=actionable_missing_fields(missing_leaves(schema_dict), recipes),
     )
     try:
         text = _llm().complete(system, user, temperature=0.2).strip()
@@ -665,6 +906,7 @@ def ask_user_node(state: State) -> dict[str, Any]:
     assert decision and decision.user_question and decision.target_field
     payload = {
         "field": decision.target_field,
+        "component": decision.target_component,
         "question": decision.user_question,
         "reasoning": decision.reasoning,
         "suggested_answers": list(decision.suggested_answers),
@@ -677,7 +919,10 @@ def finish_node(state: State) -> dict[str, Any]:
     settings = get_planner_settings()
     if state.get("status") == "aborted":
         return {"status": "aborted"}
-    if state["iterations"] >= settings.max_iters and missing_leaves(state["schema"]):
+    recipes = parse_field_acquisition(state.get("field_acquisition", {}))
+    missing = actionable_missing_fields(missing_leaves(state["schema"]), recipes)
+    open_tasks = acquisition_task_summary(recipes, state["schema"])
+    if state["iterations"] >= settings.max_iters and (missing or open_tasks):
         return {"status": "aborted"}
     return {"status": "done"}
 
@@ -686,6 +931,12 @@ def route_after_plan(state: State) -> str:
     decision = state["decision"]
     assert decision is not None
     return decision.action
+
+
+def route_after_search(state: State) -> str:
+    if state.get("last_observation") is None:
+        return "plan"
+    return "observe"
 
 
 def _build_state_graph() -> Any:
@@ -711,7 +962,14 @@ def _build_state_graph() -> Any:
             "finish": "finish",
         },
     )
-    builder.add_edge("search", "observe")
+    builder.add_conditional_edges(
+        "search",
+        route_after_search,
+        {
+            "observe": "observe",
+            "plan": "plan",
+        },
+    )
     builder.add_edge("observe", "plan")
     builder.add_edge("calculate", "plan")
     builder.add_edge("ask_user", "observe_user")
@@ -748,12 +1006,15 @@ def initial_state(
     )
     critical_raw = profile_dict.get("critical_parameters") if profile_dict else None
     critical_parameters = [str(p) for p in critical_raw] if isinstance(critical_raw, list) else []
+    acquisition_raw = profile_dict.get("field_acquisition") if profile_dict else None
+    field_acquisition = dict(acquisition_raw) if isinstance(acquisition_raw, Mapping) else {}
     return State(
         idea=idea,
         schema=schema_dict,
         profile_name=profile_name,
         terminology=terminology,
         critical_parameters=critical_parameters,
+        field_acquisition=field_acquisition,
         decision=None,
         last_observation=None,
         last_user_answer=None,

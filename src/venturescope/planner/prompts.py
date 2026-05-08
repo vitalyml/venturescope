@@ -86,7 +86,8 @@ def _attempts_block(attempts: dict[str, list[Attempt]]) -> str:
         for a in history:
             q = a.query_or_question or ""
             q = (q[:120] + "…") if len(q) > 120 else q
-            lines.append(f"    [iter={a.iteration}] {a.action} → {a.outcome} | {q}")
+            component = f"#{a.target_component}" if a.target_component else ""
+            lines.append(f"    [iter={a.iteration}] {a.action}{component} → {a.outcome} | {q}")
     return "\n".join(lines)
 
 
@@ -115,6 +116,7 @@ def planner_prompt(
     max_iters: int,
     field_sources: dict[str, str],
     missing: list[str],
+    acquisition_tasks: list[str] | None = None,
     profile_name: str = "",
     terminology: dict[str, str] | None = None,
     critical_parameters: list[str] | None = None,
@@ -127,8 +129,9 @@ collects RAW INPUTS only into a BusinessSchema (dotted/indexed paths like \
 (margin, breakeven, payback) are computed deterministically downstream — do NOT try to \
 fill them.
 
-NOTE: web search is currently unavailable; treat all source='web' fields as 'either' and \
-prefer ask_user.
+Canonical schema fields are calculator-facing model inputs, not necessarily user-facing \
+questions. When an open acquisition task names a component for a derived field, ask/search \
+for that component in business language and do not ask the user for the aggregate field.
 
 === Decide ONE action ===
 - "search": research a missing field on the web. Set target_field (dotted path) and \
@@ -161,6 +164,11 @@ Return only the structured decision."""
 
     notes_block = "\n".join(f"- {n}" for n in notes[-5:]) if notes else "(no notes yet)"
     sources_block = "\n".join(f"- {f}: source={s}" for f, s in field_sources.items())
+    acquisition_block = (
+        "\n".join(f"- {task}" for task in acquisition_tasks)
+        if acquisition_tasks
+        else "(no open component tasks)"
+    )
     profile_block = _profile_context_block(
         profile_name, terminology or {}, critical_parameters or []
     )
@@ -183,6 +191,9 @@ Return only the structured decision."""
 {_schema_block(schema_dict)}
 
 Missing fields: {missing}
+
+Open acquisition component tasks:
+{acquisition_block}
 
 === Calculator feedback ===
 {calculation_block}
@@ -217,6 +228,8 @@ will reject it).
 - Freshness: prefer the result with the most recent published_date. If multiple results give \
 different values, prefer the most recent and most authoritative source.
 - Range: if a range is given, use the midpoint.
+- PERCENT COMPONENTS: if Field meaning includes value_kind=percent, store percentage values \
+as 0-100, not decimal fractions. For example, "1%" becomes 1.0 and "30%" becomes 30.0.
 - Unit: include a unit string like "{idea.currency}/month", "{idea.currency}", "units/month", \
 or whatever fits the field.
 - Source: copy the source URL and published_date verbatim if present.
@@ -253,6 +266,9 @@ obvious; otherwise return value=0 with confidence="low" and a note.
 (e.g. churn_rate, effective_tax_rate) must be stored as a decimal fraction between 0 and 1. \
 If the user gives "3" meaning 3%, store 0.03. If the user gives "97" meaning 97%, store 0.97. \
 If the user already gives a value between 0 and 1 (e.g. "0.97"), keep it as-is.
+- PERCENT COMPONENTS — if Field meaning includes value_kind=percent, store percentage values \
+as 0-100, not decimal fractions. This overrides fraction-field handling for acquisition \
+components: "1%" becomes 1.0 and "30%" becomes 30.0.
 - If the target field is textual or categorical, return a short normalized string value copied \
 from the user's answer. For such fields, leave unit=None.
 - Set source_url=None, source_date=today ({idea.today.isoformat()}), confidence="high" \

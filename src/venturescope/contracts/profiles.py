@@ -6,7 +6,7 @@ import json
 from collections.abc import Mapping
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -36,6 +36,61 @@ class FieldPolicy(BaseModel):
         return value
 
 
+AcquisitionMode = Literal[
+    "direct",
+    "component_sum",
+    "percent_of_reference_plus_sum",
+    "weighted_average",
+]
+
+ComponentValueKind = Literal["money", "percent", "number"]
+
+
+class AcquisitionComponent(BaseModel):
+    key: str
+    label: str
+    source_preference: list[SourceType] = Field(
+        default_factory=lambda: [SourceType.WEB, SourceType.USER]
+    )
+    unit: str | None = None
+    query_template: str | None = None
+    question_template: str | None = None
+    optional: bool = False
+    value_kind: ComponentValueKind = "money"
+    weight: float | None = None
+
+    @field_validator("key")
+    @classmethod
+    def validate_key(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("acquisition component key must not be empty")
+        return normalized
+
+    @field_validator("weight")
+    @classmethod
+    def validate_weight(cls, value: float | None) -> float | None:
+        if value is not None and value < 0:
+            raise ValueError("component weight must be non-negative")
+        return value
+
+
+class FieldAcquisition(BaseModel):
+    mode: AcquisitionMode = "direct"
+    components: list[AcquisitionComponent] = Field(default_factory=list)
+    reference_path: str | None = None
+    output_unit: str | None = None
+    allow_direct: bool = False
+
+    @model_validator(mode="after")
+    def validate_recipe(self) -> FieldAcquisition:
+        if self.mode != "direct" and not self.components:
+            raise ValueError("derived field acquisition requires components")
+        if self.mode == "percent_of_reference_plus_sum" and not self.reference_path:
+            raise ValueError("percent_of_reference_plus_sum requires reference_path")
+        return self
+
+
 class ProfileSpec(BaseModel):
     name: str
     display_name: str
@@ -46,6 +101,7 @@ class ProfileSpec(BaseModel):
     sanity_ranges: dict[str, tuple[float, float]] = Field(default_factory=dict)
     defaults_hints: dict[str, Any] = Field(default_factory=dict)
     field_policy: dict[str, FieldPolicy] = Field(default_factory=dict)
+    field_acquisition: dict[str, FieldAcquisition] = Field(default_factory=dict)
     routing: dict[str, Any] | None = None
 
     @model_validator(mode="before")
@@ -69,6 +125,7 @@ class ProfileSpec(BaseModel):
             *self.required_parameters,
             *self.question_order,
             *self.field_policy.keys(),
+            *self.field_acquisition.keys(),
         ]:
             if path not in seen:
                 active.append(path)
@@ -97,6 +154,10 @@ def load_all_profile_specs(profile_directory: Path | None = None) -> list[Profil
 
 
 __all__ = [
+    "AcquisitionComponent",
+    "AcquisitionMode",
+    "ComponentValueKind",
+    "FieldAcquisition",
     "FieldImpact",
     "FieldPolicy",
     "ProfileSpec",

@@ -27,6 +27,8 @@ from .schema import FieldEvidence, FieldSource
 
 _PATH_SEGMENT_RE = re.compile(r"^(?P<name>[a-zA-Z_]\w*)(?:\[(?P<index>\d+)\])?$")
 
+_PLANNER_SKIP_RE = re.compile(r"^revenue_streams\[\d+\]\.name$")
+
 _WEB_LEAF_TOKENS: tuple[str, ...] = (
     "price_per_unit",
     "variable_cost_per_unit",
@@ -77,7 +79,7 @@ def missing_leaves(schema_dict: dict[str, Any]) -> list[str]:
     return [
         path
         for path, leaf in iter_schema_leaves(schema_dict)
-        if leaf is None or leaf.get("value") is None
+        if (leaf is None or leaf.get("value") is None) and not _PLANNER_SKIP_RE.match(path)
     ]
 
 
@@ -91,7 +93,7 @@ def field_source(path: str) -> FieldSource:
     return "user"
 
 
-def _confidence_to_float(confidence: str | float) -> float:
+def confidence_to_float(confidence: str | float) -> float:
     if isinstance(confidence, int | float):
         return float(confidence)
     mapping = {"high": 0.9, "medium": 0.6, "low": 0.3}
@@ -106,7 +108,7 @@ def _status_for(confidence_label: str | float) -> ParameterStatus:
     return ParameterStatus.FOUND
 
 
-def _navigate(
+def navigate_schema_path(
     schema_dict: dict[str, Any],
     path: str,
     *,
@@ -165,12 +167,12 @@ def merge_evidence(
 ) -> dict[str, Any]:
     document = BusinessDocument.model_validate(schema_dict)
     new_schema = document.model_dump(mode="json")
-    leaf = _navigate(new_schema, dotted_path)
+    leaf = navigate_schema_path(new_schema, dotted_path)
     if leaf is None:
         raise KeyError(f"Schema path not found: {dotted_path!r}")
 
     source: SourceType = evidence.source
-    confidence_value = _confidence_to_float(evidence.confidence)
+    confidence_value = confidence_to_float(evidence.confidence)
     status = _status_for(evidence.confidence)
 
     source_ref: str | None
@@ -185,7 +187,7 @@ def merge_evidence(
     payload["value"] = evidence.value
     if evidence.unit is not None:
         payload["unit"] = evidence.unit
-    if expected_currency is not None and _is_monetary_path(dotted_path):
+    if expected_currency is not None and is_monetary_path(dotted_path):
         payload["currency"] = expected_currency
     payload["source"] = source.value if isinstance(source, SourceType) else str(source)
     payload["source_ref"] = source_ref
@@ -232,14 +234,17 @@ def empty_schema_for_profile(
     return schema.model_dump(mode="json")
 
 
-def _is_monetary_path(path: str) -> bool:
+def is_monetary_path(path: str) -> bool:
     return any(token in path for token in _MONETARY_LEAF_TOKENS)
 
 
 __all__ = [
+    "confidence_to_float",
     "empty_schema_for_profile",
     "field_source",
+    "is_monetary_path",
     "iter_schema_leaves",
     "merge_evidence",
     "missing_leaves",
+    "navigate_schema_path",
 ]

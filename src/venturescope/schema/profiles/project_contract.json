@@ -32,6 +32,108 @@
     "effective_tax_rate": 0.20,
     "customer_dynamics_applicable": true
   },
+  "field_acquisition": {
+    "revenue_streams[0].variable_cost_per_unit": {
+      "mode": "component_sum",
+      "output_unit": "money/project",
+      "components": [
+        {
+          "key": "direct_delivery_labor",
+          "label": "direct delivery labor cost per project",
+          "unit": "money/project",
+          "source_preference": ["USER"],
+          "question_template": "What direct delivery labor cost should we assume per project?"
+        },
+        {
+          "key": "subcontractors_tools_travel",
+          "label": "subcontractor, project tools, travel, or pass-through cost per project",
+          "unit": "money/project",
+          "source_preference": ["USER"],
+          "question_template": "What subcontractor, project tools, travel, or pass-through cost should we assume per project?"
+        }
+      ]
+    },
+    "core.opex_salaries_monthly": {
+      "mode": "component_sum",
+      "output_unit": "money/month",
+      "components": [
+        {
+          "key": "delivery_team_payroll",
+          "label": "monthly delivery team payroll",
+          "unit": "money/month",
+          "source_preference": ["USER"],
+          "question_template": "What monthly delivery team payroll should we assume?"
+        },
+        {
+          "key": "sales_admin_payroll",
+          "label": "monthly sales, account management, and admin payroll",
+          "unit": "money/month",
+          "source_preference": ["USER"],
+          "question_template": "What monthly sales, account management, and admin payroll should we include?"
+        }
+      ]
+    },
+    "core.capex_initial": {
+      "mode": "component_sum",
+      "output_unit": "money",
+      "components": [
+        {
+          "key": "tools_software_setup",
+          "label": "one-time tools, software, workspace, or implementation setup cost",
+          "unit": "money",
+          "source_preference": ["USER"],
+          "question_template": "What one-time tools, software, workspace, or implementation setup cost should we include?"
+        },
+        {
+          "key": "legal_sales_materials_setup",
+          "label": "one-time legal, proposal, sales materials, or admin setup cost",
+          "unit": "money",
+          "source_preference": ["USER"],
+          "question_template": "What one-time legal, proposal, sales materials, or admin setup cost should we include?"
+        }
+      ]
+    },
+    "customer_dynamics.acquisition_cost_per_customer": {
+      "mode": "component_sum",
+      "output_unit": "money/customer",
+      "components": [
+        {
+          "key": "sales_development_cost",
+          "label": "sales development, outbound, and lead generation cost per won customer",
+          "unit": "money/customer",
+          "source_preference": ["USER"],
+          "question_template": "What sales development, outbound, and lead generation cost should we assume per won customer?"
+        },
+        {
+          "key": "proposal_presales_cost",
+          "label": "proposal, demo, presales, or procurement cost per won customer",
+          "unit": "money/customer",
+          "source_preference": ["USER"],
+          "question_template": "What proposal, demo, presales, or procurement cost should we assume per won customer?"
+        }
+      ]
+    },
+    "revenue_streams[0].units_per_month_initial": {
+      "mode": "component_sum",
+      "output_unit": "projects/month",
+      "components": [
+        {
+          "key": "signed_pipeline_projects",
+          "label": "new projects per month expected from signed pipeline",
+          "unit": "projects/month",
+          "source_preference": ["USER"],
+          "question_template": "How many new projects per month should we assume from signed pipeline?"
+        },
+        {
+          "key": "new_sales_projects",
+          "label": "new projects per month expected from new sales",
+          "unit": "projects/month",
+          "source_preference": ["USER"],
+          "question_template": "How many new projects per month should we assume from new sales?"
+        }
+      ]
+    }
+  },
   "routing": {
     "positive_signals": [
       "large contract",

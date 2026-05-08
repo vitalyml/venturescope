@@ -57,6 +57,13 @@ def _last_attempt_outcome(
         return None
     bucket = attempts.get(target_field)
     if not bucket:
+        prefix = f"{target_field}#"
+        component_keys = sorted(
+            key for key in attempts if isinstance(key, str) and key.startswith(prefix)
+        )
+        if component_keys:
+            bucket = attempts.get(component_keys[-1])
+    if not bucket:
         return None
     last = bucket[-1]
     outcome = getattr(last, "outcome", None)

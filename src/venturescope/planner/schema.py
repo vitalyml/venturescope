@@ -41,6 +41,7 @@ class Attempt(BaseModel):
     iteration: int
     action: Literal["search", "ask_user", "reflect", "calculate"]
     target_field: str | None = None
+    target_component: str | None = None
     query_or_question: str | None = None
     outcome: Literal["filled", "no_data", "low_confidence", "user_pending", "noted"]
     note: str | None = None
@@ -78,6 +79,10 @@ class PlannerDecision(BaseModel):
             "required for search/ask_user"
         ),
     )
+    target_component: str | None = Field(
+        default=None,
+        description="Optional acquisition component key inside the target field.",
+    )
     search_query: str | None = Field(default=None, description="Required when action=search")
     user_question: str | None = Field(default=None, description="Required when action=ask_user")
     reasoning: str = Field(
@@ -109,6 +114,7 @@ class State(TypedDict):
     profile_name: str
     terminology: dict[str, str]
     critical_parameters: list[str]
+    field_acquisition: dict[str, Any]
     decision: PlannerDecision | None
     last_observation: SearchResult | None
     last_user_answer: str | None
@@ -131,6 +137,7 @@ class PlannerState(BaseModel):
     profile_name: str = ""
     terminology: dict[str, str] = Field(default_factory=dict)
     critical_parameters: list[str] = Field(default_factory=list)
+    field_acquisition: dict[str, Any] = Field(default_factory=dict)
     decision: PlannerDecision | None = None
     last_observation: SearchResult | None = None
     last_user_answer: str | None = None

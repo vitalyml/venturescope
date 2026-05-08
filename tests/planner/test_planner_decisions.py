@@ -15,6 +15,7 @@ from venturescope.planner.agent import (
     _merge_evidence_into_state,
     calculate_node,
     plan_node,
+    search_node,
 )
 from venturescope.planner.config import PlannerSettings, get_planner_settings
 from venturescope.planner.schema import (
@@ -26,6 +27,7 @@ from venturescope.planner.schema import (
 )
 from venturescope.planner.schema_adapter import empty_schema_for_profile, merge_evidence
 from venturescope.schema.base import SourceType
+from venturescope.schema.profiles import load_profile
 
 
 @pytest.fixture(autouse=True)
@@ -68,6 +70,7 @@ def _empty_state(idea: BusinessIdea | None = None) -> State:
         profile_name="subscription_recurring",
         terminology={},
         critical_parameters=[],
+        field_acquisition={},
         decision=None,
         last_observation=None,
         last_user_answer=None,
@@ -79,6 +82,17 @@ def _empty_state(idea: BusinessIdea | None = None) -> State:
         iterations=0,
         status="running",
     )
+
+
+def _state_with_profile(name: str = "subscription_recurring") -> State:
+    profile = load_profile(name)
+    state = _empty_state()
+    state["schema"] = empty_schema_for_profile(profile)
+    state["profile_name"] = name
+    state["terminology"] = dict(profile.get("terminology", {}))
+    state["critical_parameters"] = list(profile.get("critical_parameters", []))
+    state["field_acquisition"] = dict(profile.get("field_acquisition", {}))
+    return state
 
 
 def _filled_evidence(value: float, **kw: Any) -> FieldEvidence:
@@ -165,6 +179,75 @@ def test_plan_node_search_cap_forces_ask_user(install_fake_llm: Any) -> None:
     assert "couldn't find reliable data" in decision.user_question.lower()
 
 
+def test_plan_node_redirects_direct_ask_for_derived_field_to_component(
+    install_fake_llm: Any,
+) -> None:
+    state = _state_with_profile("subscription_recurring")
+    target = "revenue_streams[0].variable_cost_per_unit"
+    aggregate_question = PlannerDecision(
+        action="ask_user",
+        target_field=target,
+        user_question="What variable cost per subscriber should we assume?",
+        reasoning="bad aggregate question",
+    )
+    install_fake_llm(FakeLLMClient(structured_responses=[aggregate_question]))
+
+    out = plan_node(state)
+    decision = out["decision"]
+
+    assert decision.action == "search"
+    assert decision.target_field == target
+    assert decision.target_component == "platform_fee_pct"
+    assert "variable cost per subscriber" not in (decision.user_question or "").lower()
+
+
+def test_plan_node_after_blocked_search_fallback_asks_component_question() -> None:
+    state = _state_with_profile("subscription_recurring")
+    target = "revenue_streams[0].variable_cost_per_unit"
+    state["last_calculation_status"] = "BLOCKED"
+    state["last_calculation_errors"] = [f"{target} is required."]
+    state["attempts"][f"{target}#platform_fee_pct"] = [
+        Attempt(
+            iteration=1,
+            action="search",
+            target_field=target,
+            target_component="platform_fee_pct",
+            query_or_question="app store fee",
+            outcome="no_data",
+        )
+    ]
+
+    out = plan_node(state)
+    decision = out["decision"]
+
+    assert decision.action == "ask_user"
+    assert decision.target_field == target
+    assert decision.target_component == "platform_fee_pct"
+    assert decision.user_question is not None
+    assert "platform" in decision.user_question.lower()
+    assert "variable cost per subscriber" not in decision.user_question.lower()
+
+
+def test_search_node_records_no_data_when_search_is_unconfigured() -> None:
+    state = _state_with_profile("subscription_recurring")
+    target = "revenue_streams[0].variable_cost_per_unit"
+    state["iterations"] = 1
+    state["decision"] = PlannerDecision(
+        action="search",
+        target_field=target,
+        target_component="platform_fee_pct",
+        search_query="app store subscription commission",
+    )
+
+    out = search_node(state)
+
+    assert out["last_observation"] is None
+    bucket = out["attempts"][f"{target}#platform_fee_pct"]
+    assert bucket[-1].action == "search"
+    assert bucket[-1].outcome == "no_data"
+    assert bucket[-1].target_component == "platform_fee_pct"
+
+
 def test_low_confidence_evidence_rejected_no_merge() -> None:
     state = _empty_state()
     target = "revenue_streams[0].price_per_unit"
@@ -214,6 +297,48 @@ def test_merge_evidence_numeric_merge_into_revenue_stream() -> None:
     assert leaf["status"] == "FOUND"
     assert out["last_user_answer"] is None
     assert out["attempts"][target][-1].outcome == "filled"
+
+
+def test_merge_component_evidence_composes_subscription_variable_cost() -> None:
+    state = _state_with_profile("subscription_recurring")
+    price_target = "revenue_streams[0].price_per_unit"
+    variable_cost_target = "revenue_streams[0].variable_cost_per_unit"
+    state["schema"] = merge_evidence(
+        state["schema"],
+        price_target,
+        _filled_evidence(10.0, unit="USD/subscriber/month"),
+        expected_currency="USD",
+    )
+    state["iterations"] = 1
+
+    for component, value, unit in [
+        ("platform_fee_pct", 30.0, "percent"),
+        ("payment_processing_pct", 0.0, "percent"),
+        ("servicing_cost_per_subscriber", 1.0, "USD/subscriber/month"),
+    ]:
+        out = _merge_evidence_into_state(
+            state,
+            variable_cost_target,
+            _filled_evidence(value, unit=unit, source=SourceType.USER),
+            source_action="ask_user",
+            query_or_question=f"question for {component}",
+            target_component=component,
+            clear_user_answer=True,
+        )
+        state["schema"] = out["schema"]
+        state["attempts"] = out["attempts"]
+
+    leaf = state["schema"]["revenue_streams"][0]["variable_cost_per_unit"]
+    assert leaf["value"] == pytest.approx(4.0)
+    assert leaf["unit"] == "money/subscriber/month"
+    assert leaf["currency"] == "USD"
+    assert leaf["source"] == "CALCULATED"
+    assert leaf["status"] == "CALCULATED"
+    assert [component["key"] for component in leaf["components"]] == [
+        "platform_fee_pct",
+        "payment_processing_pct",
+        "servicing_cost_per_subscriber",
+    ]
 
 
 def test_merge_evidence_allows_zero_active_subscribers() -> None:

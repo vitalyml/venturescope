@@ -31,6 +31,97 @@
     "effective_tax_rate": 0.20,
     "customer_dynamics_applicable": false
   },
+  "field_acquisition": {
+    "revenue_streams[0].variable_cost_per_unit": {
+      "mode": "component_sum",
+      "output_unit": "money/unit",
+      "components": [
+        {
+          "key": "materials_cost",
+          "label": "materials and parts cost per product unit",
+          "unit": "money/unit",
+          "source_preference": ["WEB", "USER"],
+          "query_template": "{location} materials parts cost per product unit {currency}",
+          "question_template": "What materials and parts cost should we assume per product unit?"
+        },
+        {
+          "key": "direct_labor_cost",
+          "label": "direct production labor cost per product unit",
+          "unit": "money/unit",
+          "source_preference": ["USER"],
+          "question_template": "What direct production labor cost should we assume per product unit?"
+        },
+        {
+          "key": "packaging_scrap_cost",
+          "label": "packaging, scrap, and quality loss cost per product unit",
+          "unit": "money/unit",
+          "source_preference": ["USER"],
+          "question_template": "What packaging, scrap, and quality loss cost should we assume per product unit?"
+        }
+      ]
+    },
+    "core.capex_initial": {
+      "mode": "component_sum",
+      "output_unit": "money",
+      "components": [
+        {
+          "key": "production_equipment",
+          "label": "production equipment and tooling investment",
+          "unit": "money",
+          "source_preference": ["WEB", "USER"],
+          "query_template": "{location} production equipment tooling startup cost {currency}",
+          "question_template": "What production equipment and tooling investment should we include?"
+        },
+        {
+          "key": "facility_setup",
+          "label": "facility setup, deposits, installation, and initial inventory",
+          "unit": "money",
+          "source_preference": ["USER"],
+          "question_template": "What facility setup, deposits, installation, and initial inventory cost should we include?"
+        }
+      ]
+    },
+    "core.opex_salaries_monthly": {
+      "mode": "component_sum",
+      "output_unit": "money/month",
+      "components": [
+        {
+          "key": "production_staff_payroll",
+          "label": "monthly production staff payroll",
+          "unit": "money/month",
+          "source_preference": ["USER"],
+          "question_template": "What monthly production staff payroll should we assume?"
+        },
+        {
+          "key": "management_admin_payroll",
+          "label": "monthly management and admin payroll",
+          "unit": "money/month",
+          "source_preference": ["USER"],
+          "question_template": "What monthly management and admin payroll should we include?"
+        }
+      ]
+    },
+    "revenue_streams[0].units_per_month_initial": {
+      "mode": "component_sum",
+      "output_unit": "units/month",
+      "components": [
+        {
+          "key": "owned_capacity_units",
+          "label": "monthly units from owned production capacity at launch",
+          "unit": "units/month",
+          "source_preference": ["USER"],
+          "question_template": "How many units per month can owned production capacity support at launch?"
+        },
+        {
+          "key": "outsourced_capacity_units",
+          "label": "monthly units from outsourced or contract production at launch",
+          "unit": "units/month",
+          "source_preference": ["USER"],
+          "question_template": "How many units per month should we assume from outsourced or contract production at launch?"
+        }
+      ]
+    }
+  },
   "routing": {
     "positive_signals": [
       "physical goods produced in batches",

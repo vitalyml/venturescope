@@ -32,6 +32,89 @@
     "effective_tax_rate": 0.20,
     "customer_dynamics_applicable": false
   },
+  "field_acquisition": {
+    "revenue_streams[0].variable_cost_per_unit": {
+      "mode": "component_sum",
+      "output_unit": "money/unit",
+      "components": [
+        {
+          "key": "direct_unit_cost",
+          "label": "direct cost tied to one sale unit",
+          "unit": "money/unit",
+          "source_preference": ["USER"],
+          "question_template": "What direct cost should we assume for one sale unit?"
+        },
+        {
+          "key": "processing_fulfillment_cost",
+          "label": "processing, fulfillment, or servicing cost per sale unit",
+          "unit": "money/unit",
+          "source_preference": ["WEB", "USER"],
+          "query_template": "{location} processing fulfillment servicing cost per unit {currency}",
+          "question_template": "What processing, fulfillment, or servicing cost should we assume per sale unit?"
+        }
+      ]
+    },
+    "core.opex_salaries_monthly": {
+      "mode": "component_sum",
+      "output_unit": "money/month",
+      "components": [
+        {
+          "key": "founder_team_payroll",
+          "label": "monthly founder and employee payroll",
+          "unit": "money/month",
+          "source_preference": ["USER"],
+          "question_template": "What monthly founder and employee payroll should we assume?"
+        },
+        {
+          "key": "contractor_operations_payroll",
+          "label": "monthly contractor or operations labor cost",
+          "unit": "money/month",
+          "source_preference": ["USER"],
+          "question_template": "What monthly contractor or operations labor cost should we include?"
+        }
+      ]
+    },
+    "core.capex_initial": {
+      "mode": "component_sum",
+      "output_unit": "money",
+      "components": [
+        {
+          "key": "setup_assets",
+          "label": "one-time setup assets, equipment, or launch implementation cost",
+          "unit": "money",
+          "source_preference": ["USER"],
+          "question_template": "What one-time setup assets, equipment, or launch implementation cost should we include?"
+        },
+        {
+          "key": "legal_admin_setup",
+          "label": "one-time legal, admin, deposit, or compliance setup cost",
+          "unit": "money",
+          "source_preference": ["USER"],
+          "question_template": "What one-time legal, admin, deposit, or compliance setup cost should we include?"
+        }
+      ]
+    },
+    "revenue_streams[0].units_per_month_initial": {
+      "mode": "component_sum",
+      "output_unit": "units/month",
+      "components": [
+        {
+          "key": "organic_units",
+          "label": "monthly units expected from organic demand at launch",
+          "unit": "units/month",
+          "source_preference": ["USER"],
+          "question_template": "How many monthly units should we assume from organic demand at launch?"
+        },
+        {
+          "key": "paid_or_partner_units",
+          "label": "monthly units expected from paid acquisition, partnerships, or outbound effort at launch",
+          "unit": "units/month",
+          "source_preference": ["USER"],
+          "question_template": "How many monthly units should we assume from paid acquisition, partnerships, or outbound effort at launch?"
+        }
+      ]
+    }
+  },
   "routing": {
     "positive_signals": [],
     "negative_signals": [],
