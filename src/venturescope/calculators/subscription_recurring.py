@@ -242,6 +242,7 @@ def _collect_inputs(
             stream.variable_cost_per_unit,
             errors=errors,
             is_money=True,
+            requires_components=True,
         ),
         _required_float(
             "core.opex_salaries_monthly",
@@ -552,6 +553,8 @@ def _validate_parameter_quality(
 ) -> None:
     if is_required and parameter.status == ParameterStatus.MISSING:
         errors.append(f"{path} is missing.")
+        if requires_components:
+            errors.append(f"{path} requires components but has no value yet.")
     if (
         parameter.status == ParameterStatus.FALLBACK_DEFAULT
         or parameter.source == SourceType.DEFAULT
@@ -1583,4 +1586,15 @@ def _elapsed_ms(started_at: float) -> float:
     return (perf_counter() - started_at) * 1000.0
 
 
-__all__ = ["calculate_subscription_recurring"]
+# Paths that must be broken into sub-components before the calculator can use them.
+# Planner uses this to proactively create dynamic decompositions rather than waiting
+# for a BLOCKED run to surface the error.
+REQUIRES_COMPONENTS_PATHS: tuple[str, ...] = (
+    "revenue_streams[0].variable_cost_per_unit",
+    "core.opex_salaries_monthly",
+    "core.opex_marketing_monthly",
+    "core.opex_other_monthly",
+    "core.capex_initial",
+)
+
+__all__ = ["REQUIRES_COMPONENTS_PATHS", "calculate_subscription_recurring"]

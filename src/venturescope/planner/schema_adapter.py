@@ -31,7 +31,6 @@ _PLANNER_SKIP_RE = re.compile(r"^revenue_streams\[\d+\]\.name$")
 
 _WEB_LEAF_TOKENS: tuple[str, ...] = (
     "price_per_unit",
-    "variable_cost_per_unit",
     "units_per_month_initial",
     "acquisition_cost_per_customer",
 )

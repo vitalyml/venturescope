@@ -101,7 +101,6 @@ class ProfileSpec(BaseModel):
     sanity_ranges: dict[str, tuple[float, float]] = Field(default_factory=dict)
     defaults_hints: dict[str, Any] = Field(default_factory=dict)
     field_policy: dict[str, FieldPolicy] = Field(default_factory=dict)
-    field_acquisition: dict[str, FieldAcquisition] = Field(default_factory=dict)
     routing: dict[str, Any] | None = None
 
     @model_validator(mode="before")
@@ -125,7 +124,6 @@ class ProfileSpec(BaseModel):
             *self.required_parameters,
             *self.question_order,
             *self.field_policy.keys(),
-            *self.field_acquisition.keys(),
         ]:
             if path not in seen:
                 active.append(path)
