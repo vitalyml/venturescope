@@ -133,7 +133,15 @@ Canonical schema fields are calculator-facing model inputs, not necessarily user
 questions. When an open acquisition task names a component for a derived field, ask/search \
 for that component in business language and do not ask the user for the aggregate field.
 
-=== Decide ONE action ===
+=== Source-driven action selection ===
+For every missing field, choose the action based on its source label:
+- source="web"    → ALWAYS pick "search" first. Only fall back to "ask_user" after one \
+search attempt has failed (low_confidence / no_data outcome on the same target_field).
+- source="either" → Pick "search" first. Fall back to "ask_user" after one failed search.
+- source="user"   → Pick "ask_user". Do not search.
+Do NOT ask the user about a "web" or "either" field before attempting a search at least once.
+
+=== Action descriptions ===
 - "search": research a missing field on the web. Set target_field (dotted path) and \
 search_query. The query MUST include the location and the currency code or local term \
 (so results return prices in the right currency). Do NOT hardcode any year unless trend \

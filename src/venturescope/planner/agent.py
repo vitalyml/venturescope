@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from venturescope.calculators import calculate_subscription_recurring
 from venturescope.calculators.subscription_recurring import REQUIRES_COMPONENTS_PATHS
+from venturescope.checkpoint_serde import build_serializer
 from venturescope.config import get_settings as get_app_settings
 from venturescope.contracts import BusinessDocument, CalculatorRunStatus, SourceType
 from venturescope.contracts.profiles import FieldAcquisition
@@ -33,6 +34,7 @@ from .acquisition import (
 )
 from .config import get_planner_settings
 from .decompose import build_dynamic_recipes, generate_decomposition
+from .lightpanda import LightpandaError, LightpandaNotInstalledError
 from .prompts import (
     field_doc_for,
     observer_multi_component_prompt,
@@ -57,7 +59,19 @@ from .schema_adapter import (
     missing_leaves,
     navigate_schema_path,
 )
-from .search import NoopSearch, SearchProtocol
+from .search import (
+    BingLightpandaSerp,
+    BraveAuthError,
+    BraveSerp,
+    FirecrawlAuthError,
+    FirecrawlSearch,
+    LightpandaSearch,
+    NoopSearch,
+    SearchProtocol,
+    SerperAuthError,
+    SerperSerp,
+    SerpProvider,
+)
 
 # Structured logs use ``log.bind(**fields).<level>(msg)`` (equivalent to the prior
 # stdlib ``log.<level>(msg, extra={...})`` form). Message strings are preserved
@@ -92,9 +106,39 @@ def _llm() -> LLMClient:
     )
 
 
-@lru_cache(maxsize=1)
-def _search_client() -> SearchProtocol:
-    return NoopSearch()
+def _search() -> SearchProtocol:
+    settings = get_planner_settings()
+    backend = settings.search_backend
+
+    # Firecrawl bundles SERP + content extraction in one call — no lightpanda
+    # render needed. Fall back to lightpanda+Bing on missing key.
+    if backend == "firecrawl":
+        try:
+            return FirecrawlSearch()
+        except FirecrawlAuthError as exc:
+            log.warning("Firecrawl unavailable (%s) — falling back to lightpanda+Bing", exc)
+
+    serp: SerpProvider
+    if backend == "brave":
+        try:
+            serp = BraveSerp()
+        except BraveAuthError as exc:
+            log.warning("Brave SERP unavailable (%s) — falling back to Bing", exc)
+            serp = BingLightpandaSerp()
+    elif backend == "serper":
+        try:
+            serp = SerperSerp()
+        except SerperAuthError as exc:
+            log.warning("Serper SERP unavailable (%s) — falling back to Bing", exc)
+            serp = BingLightpandaSerp()
+    else:
+        serp = BingLightpandaSerp()
+
+    try:
+        return LightpandaSearch(serp=serp)
+    except LightpandaNotInstalledError:
+        log.warning("lightpanda not installed — falling back to NoopSearch")
+        return NoopSearch()
 
 
 def _field_sources(schema_dict: dict[str, Any]) -> dict[str, str]:
@@ -760,33 +804,39 @@ def plan_node(state: State) -> dict[str, Any]:
 def search_node(state: State) -> dict[str, Any]:
     decision = state["decision"]
     assert decision and decision.target_field and decision.search_query
-    attempts = dict(state["attempts"])
+    target = decision.target_field
+    location = state["idea"].location
+
     try:
-        result = _search_client().search(decision.search_query, location=state["idea"].location)
-    except NotImplementedError as exc:
+        result = _search().search(decision.search_query, location=location)
+    except (LightpandaError, NotImplementedError) as exc:
+        log.warning("search backend failure for %s: %s", target, exc)
+        attempts = dict(state["attempts"])
         _record(
             attempts,
-            decision.target_field,
+            target,
             Attempt(
                 iteration=state["iterations"],
                 action="search",
-                target_field=decision.target_field,
+                target_field=target,
                 target_component=decision.target_component,
                 query_or_question=decision.search_query,
                 outcome="no_data",
-                note=f"search unavailable: {exc}",
+                note=f"search backend error: {exc}",
             ),
         )
         return {"attempts": attempts, "last_observation": None}
 
     if not result.hits:
+        log.info("search ∅ no hits for %r (target=%s)", decision.search_query, target)
+        attempts = dict(state["attempts"])
         _record(
             attempts,
-            decision.target_field,
+            target,
             Attempt(
                 iteration=state["iterations"],
                 action="search",
-                target_field=decision.target_field,
+                target_field=target,
                 target_component=decision.target_component,
                 query_or_question=decision.search_query,
                 outcome="no_data",
@@ -795,6 +845,7 @@ def search_node(state: State) -> dict[str, Any]:
         )
         return {"attempts": attempts, "last_observation": None}
 
+    log.info("search → %d hits for %r", len(result.hits), decision.search_query)
     return {"last_observation": result}
 
 
@@ -1297,7 +1348,7 @@ def build_planner_graph(checkpointer: Any) -> Any:
 
 
 def compile_graph() -> Any:
-    return build_planner_graph(MemorySaver())
+    return build_planner_graph(MemorySaver(serde=build_serializer()))
 
 
 def initial_state(
