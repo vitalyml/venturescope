@@ -64,12 +64,22 @@ def _idea(currency: str = "USD", capex_cap: float | None = None) -> BusinessIdea
 
 
 def _empty_state(idea: BusinessIdea | None = None) -> State:
+    # Pre-populate sentinel decompositions for the subscription profile's
+    # requires-components paths so plan_node's proactive-decomposition step
+    # doesn't consume scripted FakeLLM responses meant for the planner itself.
+    from venturescope.calculators.subscription_recurring import REQUIRES_COMPONENTS_PATHS
+
+    sentinel_decomps: dict[str, list[dict[str, Any]]] = {
+        path: [{"key": "main", "label": path.split(".")[-1], "web_query": None}]
+        for path in REQUIRES_COMPONENTS_PATHS
+    }
     return State(
         idea=idea or _idea(),
         schema=empty_schema_for_profile({"name": "subscription_recurring"}),
         profile_name="subscription_recurring",
         terminology={},
         critical_parameters=[],
+        dynamic_decompositions=sentinel_decomps,
         decision=None,
         last_observation=None,
         last_user_answer=None,
@@ -90,6 +100,8 @@ def _state_with_profile(name: str = "subscription_recurring") -> State:
     state["profile_name"] = name
     state["terminology"] = dict(profile.get("terminology", {}))
     state["critical_parameters"] = list(profile.get("critical_parameters", []))
+    # _empty_state already pre-populates sentinel decompositions for the
+    # subscription_recurring requires-components paths.
     return state
 
 
@@ -184,12 +196,10 @@ def test_plan_node_redirects_direct_ask_for_derived_field_to_component(
     # uses the recipe rather than the LLM's aggregate ask.
     state = _state_with_profile("subscription_recurring")
     target = "revenue_streams[0].variable_cost_per_unit"
-    state["dynamic_decompositions"] = {
-        target: [
-            {"key": "platform_fee", "label": "Platform fee", "web_query": "app store fee"},
-            {"key": "servicing_cost", "label": "Servicing cost per subscriber", "web_query": None},
-        ]
-    }
+    state["dynamic_decompositions"][target] = [
+        {"key": "platform_fee", "label": "Platform fee", "web_query": "app store fee"},
+        {"key": "servicing_cost", "label": "Servicing cost per subscriber", "web_query": None},
+    ]
     aggregate_question = PlannerDecision(
         action="ask_user",
         target_field=target,
@@ -210,12 +220,10 @@ def test_plan_node_redirects_direct_ask_for_derived_field_to_component(
 def test_plan_node_after_blocked_search_fallback_asks_component_question() -> None:
     state = _state_with_profile("subscription_recurring")
     target = "revenue_streams[0].variable_cost_per_unit"
-    state["dynamic_decompositions"] = {
-        target: [
-            {"key": "platform_fee", "label": "Platform fee", "web_query": "app store fee"},
-            {"key": "servicing_cost", "label": "Servicing cost per subscriber", "web_query": None},
-        ]
-    }
+    state["dynamic_decompositions"][target] = [
+        {"key": "platform_fee", "label": "Platform fee", "web_query": "app store fee"},
+        {"key": "servicing_cost", "label": "Servicing cost per subscriber", "web_query": None},
+    ]
     state["last_calculation_status"] = "BLOCKED"
     state["last_calculation_errors"] = [f"{target} requires components but source is USER"]
     state["attempts"][f"{target}#platform_fee"] = [

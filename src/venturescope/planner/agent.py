@@ -8,12 +8,12 @@ from typing import Any, Literal, cast
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from venturescope.calculators import calculate_subscription_recurring
 from venturescope.calculators.subscription_recurring import REQUIRES_COMPONENTS_PATHS
 from venturescope.config import get_settings as get_app_settings
-from venturescope.contracts import BusinessDocument, CalculatorRunStatus
+from venturescope.contracts import BusinessDocument, CalculatorRunStatus, SourceType
 from venturescope.contracts.profiles import FieldAcquisition
 from venturescope.llm.client import LLMClient
 from venturescope.llm.errors import LLMError, LLMInvalidOutputError, LLMTimeoutError
@@ -35,6 +35,7 @@ from .config import get_planner_settings
 from .decompose import build_dynamic_recipes, generate_decomposition
 from .prompts import (
     field_doc_for,
+    observer_multi_component_prompt,
     observer_prompt,
     observer_user_answer_prompt,
     planner_prompt,
@@ -151,6 +152,59 @@ def _decision_from_acquisition_task(task: Any) -> PlannerDecision:
     )
 
 
+def _augment_component_question(
+    decision: PlannerDecision,
+    state: State,
+    recipes: Mapping[str, FieldAcquisition],
+) -> PlannerDecision:
+    """Add a one-time orientation hint when first asking about a multi-component field.
+
+    Tells the user (a) that this field has been broken into several pieces, (b) which
+    other pieces will follow, and (c) that they may answer for several at once.
+    Suppressed on subsequent turns for the same field so we don't repeat ourselves.
+    """
+    if decision.action != "ask_user" or decision.user_question is None:
+        return decision
+    target_field = decision.target_field
+    asked_component = decision.target_component
+    if target_field is None or asked_component is None:
+        return decision
+    recipe = recipes.get(target_field)
+    if recipe is None:
+        return decision
+    components = list(getattr(recipe, "components", []) or [])
+    if len(components) < 2:
+        return decision
+    # Suppress on retries: any prior ask_user attempt for any component of this
+    # field means the user has already seen the orientation.
+    attempts = state.get("attempts", {})
+    prefix = f"{target_field}#"
+    for key, history in attempts.items():
+        if not isinstance(key, str) or not key.startswith(prefix):
+            continue
+        for attempt in history:
+            if _attempt_action_name(attempt) == "ask_user":
+                return decision
+
+    other_labels = [c.label for c in components if c.key != asked_component]
+    if not other_labels:
+        return decision
+    others = ", ".join(other_labels)
+    hint = (
+        f" (We're breaking this down into pieces; after this we'll also cover: {others}. "
+        f'You can answer for several at once, e.g. "{components[0].label}=100, '
+        f'{components[1].label}=50".)'
+    )
+    return decision.model_copy(update={"user_question": decision.user_question + hint})
+
+
+def _attempt_action_name(attempt: Any) -> str | None:
+    action = getattr(attempt, "action", None)
+    if action is None and isinstance(attempt, Mapping):
+        action = attempt.get("action")
+    return str(action) if action is not None else None
+
+
 _CURRENCY_SYMBOLS = {
     "RUB": ["₽", "руб", "rub"],
     "USD": ["$", "usd"],
@@ -228,23 +282,64 @@ def _proactive_decompositions(
     dynamic_decomps: dict[str, list[dict[str, Any]]],
     idea: BusinessIdea,
 ) -> dict[str, list[dict[str, Any]]]:
-    """Generate decompositions for requires-components fields that are still missing
-    and have no decomposition yet — before the LLM gets to decide on them."""
+    """Ensure every requires-components path has a decomposition recipe before the
+    planner can ask the user for the aggregate.
+
+    Lookup order:
+    1. Existing entry in ``dynamic_decomps`` (e.g. carried across a re-bootstrap).
+    2. Components already attached to the schema leaf (preserved from a prior
+       planner run that aborted) — reuse their keys/labels so values survive.
+    3. Fresh LLM-generated decomposition.
+    """
     needs_decomp: list[str] = []
+    updated = dict(dynamic_decomps)
     for path in _requires_components_paths(profile_name):
-        if path in dynamic_decomps:
+        if path in updated:
             continue
         leaf = navigate_schema_path(schema_dict, path, create_missing=False)
-        if leaf is None or leaf.get("value") is None:
-            needs_decomp.append(path)
-    if not needs_decomp:
-        return dynamic_decomps
-    updated = dict(dynamic_decomps)
+        if leaf is not None and leaf.get("value") is not None:
+            # Aggregate already filled (e.g. from search) — no decomposition needed.
+            continue
+        existing_specs = _specs_from_schema_components(leaf)
+        if existing_specs:
+            updated[path] = existing_specs
+            continue
+        needs_decomp.append(path)
     for path in needs_decomp:
         specs = generate_decomposition(path, idea, _llm())
         if specs:
             updated[path] = specs
     return updated
+
+
+def _specs_from_schema_components(
+    leaf: Mapping[str, Any] | None,
+) -> list[dict[str, Any]] | None:
+    """Reconstruct decomposition specs from components already present on the leaf.
+
+    When a previous planner run collected component values before aborting, the
+    components survive on the BusinessDocument leaf. Reusing their keys/labels
+    keeps any collected values matchable on the next run.
+    """
+    if not isinstance(leaf, Mapping):
+        return None
+    components = leaf.get("components")
+    if not isinstance(components, list) or not components:
+        return None
+    specs: list[dict[str, Any]] = []
+    for component in components:
+        if not isinstance(component, Mapping):
+            continue
+        key = component.get("key")
+        label_payload = component.get("label")
+        if isinstance(label_payload, Mapping):
+            label = label_payload.get("value")
+        else:
+            label = label_payload
+        if not isinstance(key, str) or not isinstance(label, str) or not key or not label:
+            continue
+        specs.append({"key": key, "label": label, "web_query": None})
+    return specs or None
 
 
 def _subscription_calculation_status(schema_dict: dict[str, Any]) -> tuple[str | None, bool]:
@@ -370,6 +465,16 @@ def plan_node(state: State) -> dict[str, Any]:
     dynamic_decomps: dict[str, list[dict[str, Any]]] = dict(
         state.get("dynamic_decompositions") or {}
     )
+    # Proactively generate decompositions for known requires-components paths so
+    # the planner never asks the user for the aggregate of a composite field.
+    # Without this, the user is asked twice: once for the total, then again
+    # broken into components after the calculator blocks.
+    dynamic_decomps = _proactive_decompositions(
+        state.get("profile_name"),
+        state["schema"],
+        dynamic_decomps,
+        state["idea"],
+    )
     all_recipes = build_dynamic_recipes(dynamic_decomps)
     try:
         schema_dict = compose_ready_fields(
@@ -445,6 +550,7 @@ def plan_node(state: State) -> dict[str, Any]:
 
     if acquisition_task is not None:
         decision = _decision_from_acquisition_task(acquisition_task)
+        decision = _augment_component_question(decision, state, all_recipes)
         decision = _adjust_calculation_decision(planning_state, decision)
         out = {"decision": decision, "iterations": iters, "status": "running"}
         if schema_changed:
@@ -483,6 +589,7 @@ def plan_node(state: State) -> dict[str, Any]:
         )
         if acquisition_task is not None:
             decision = _decision_from_acquisition_task(acquisition_task)
+            decision = _augment_component_question(decision, state, recipes)
             decision = _adjust_calculation_decision(planning_state, decision)
             out = {"decision": decision, "iterations": iters, "status": "running"}
             if schema_changed:
@@ -547,6 +654,7 @@ def plan_node(state: State) -> dict[str, Any]:
             recipes = all_recipes
 
     decision = _redirect_derived_direct_decision(planning_state, recipes, decision)
+    decision = _augment_component_question(decision, state, recipes)
 
     if decision.action == "search" and decision.target_field:
         same = [
@@ -793,6 +901,17 @@ def observe_node(state: State) -> dict[str, Any]:
     )
 
 
+class _ComponentValueExtraction(BaseModel):
+    key: str
+    value: float
+    confidence: Literal["low", "medium", "high"] = "high"
+    note: str | None = None
+
+
+class _MultiComponentExtraction(BaseModel):
+    components: list[_ComponentValueExtraction] = Field(default_factory=list)
+
+
 def observe_user_node(state: State) -> dict[str, Any]:
     decision = state["decision"]
     answer = state["last_user_answer"]
@@ -801,13 +920,22 @@ def observe_user_node(state: State) -> dict[str, Any]:
     field_doc = field_doc_for(target, state.get("terminology"))
     recipes = build_dynamic_recipes(dict(state.get("dynamic_decompositions") or {}))
     component_context = component_prompt_context(recipes, target, decision.target_component)
-    if component_context is not None:
-        field_doc = f"{component_context} for {field_doc}"
+    field_doc_with_component = (
+        f"{component_context} for {field_doc}" if component_context is not None else field_doc
+    )
+
+    # When the user is being asked about one component of a composite field, they
+    # often answer for several components in one message ("social=200, search=200,
+    # content=59"). Try a multi-component parse first; on success, apply every
+    # extracted value in one go and skip the single-value fallback.
+    multi_result = _maybe_apply_multi_component(state, decision, recipes, target, answer, field_doc)
+    if multi_result is not None:
+        return multi_result
 
     system, user = observer_user_answer_prompt(
         idea=state["idea"],
         target_field=target,
-        field_doc=field_doc,
+        field_doc=field_doc_with_component,
         user_answer=answer,
     )
 
@@ -844,6 +972,87 @@ def observe_user_node(state: State) -> dict[str, Any]:
         clear_user_answer=True,
         target_component=decision.target_component,
     )
+
+
+def _maybe_apply_multi_component(
+    state: State,
+    decision: PlannerDecision,
+    recipes: Mapping[str, Any],
+    target: str,
+    answer: str,
+    field_doc: str,
+) -> dict[str, Any] | None:
+    recipe = recipes.get(target)
+    if recipe is None:
+        return None
+    components = list(getattr(recipe, "components", []) or [])
+    if len(components) < 2:
+        return None
+    # Don't try multi-parse for very short numeric-looking answers; the user
+    # almost certainly meant only the asked component.
+    stripped = answer.strip()
+    if len(stripped) <= 6 and all(ch.isdigit() or ch in ".,- " for ch in stripped):
+        return None
+
+    component_pairs = [(c.key, c.label) for c in components]
+    system, user = observer_multi_component_prompt(
+        idea=state["idea"],
+        target_field=target,
+        field_doc=field_doc,
+        user_answer=answer,
+        components=component_pairs,
+    )
+    try:
+        extraction: _MultiComponentExtraction = _llm().structured(
+            system, user, schema=_MultiComponentExtraction, temperature=0.0
+        )
+    except (LLMInvalidOutputError, LLMTimeoutError, LLMError, ValidationError, ValueError) as e:
+        log.bind(**{"target_field": target, "error_class": type(e).__name__}).warning(
+            "multi-component parser failure: %s" % e  # noqa: UP031
+        )
+        return None
+
+    valid_keys = {c.key for c in components}
+    extracted = [e for e in extraction.components if e.key in valid_keys]
+    # Fall back to single-value parsing unless the user gave us at least two
+    # mappable values — anything less is what the single-value path handles.
+    if len(extracted) < 2:
+        return None
+
+    accumulated_state = cast(State, dict(state))
+    last_out: dict[str, Any] = {}
+    for entry in extracted:
+        evidence = FieldEvidence(
+            value=entry.value,
+            unit=None,
+            source=SourceType.USER,
+            confidence=entry.confidence,
+            note=entry.note,
+        )
+        out = _merge_evidence_into_state(
+            accumulated_state,
+            target,
+            evidence,
+            source_action="ask_user",
+            query_or_question=decision.user_question,
+            clear_user_answer=True,
+            target_component=entry.key,
+        )
+        if "schema" in out:
+            accumulated_state["schema"] = out["schema"]
+        accumulated_state["attempts"] = out.get("attempts", accumulated_state["attempts"])
+        last_out = out
+
+    # Carry over the final schema/attempts; clear last_user_answer once.
+    final: dict[str, Any] = {
+        "attempts": accumulated_state["attempts"],
+        "last_user_answer": None,
+    }
+    if "schema" in accumulated_state and accumulated_state["schema"] is not state["schema"]:
+        final["schema"] = accumulated_state["schema"]
+    elif "schema" in last_out:
+        final["schema"] = last_out["schema"]
+    return final
 
 
 def _merge_evidence_into_state(
@@ -1095,6 +1304,7 @@ def initial_state(
     idea: BusinessIdea,
     profile: Mapping[str, Any] | None = None,
     prior_schema: Mapping[str, Any] | None = None,
+    prior_dynamic_decompositions: Mapping[str, list[dict[str, Any]]] | None = None,
 ) -> State:
     profile_dict = dict(profile) if profile else {}
     if prior_schema is not None:
@@ -1110,13 +1320,18 @@ def initial_state(
     )
     critical_raw = profile_dict.get("critical_parameters") if profile_dict else None
     critical_parameters = [str(p) for p in critical_raw] if isinstance(critical_raw, list) else []
+    decomps: dict[str, list[dict[str, Any]]] = (
+        {k: list(v) for k, v in prior_dynamic_decompositions.items()}
+        if prior_dynamic_decompositions
+        else {}
+    )
     return State(
         idea=idea,
         schema=schema_dict,
         profile_name=profile_name,
         terminology=terminology,
         critical_parameters=critical_parameters,
-        dynamic_decompositions={},
+        dynamic_decompositions=decomps,
         decision=None,
         last_observation=None,
         last_user_answer=None,

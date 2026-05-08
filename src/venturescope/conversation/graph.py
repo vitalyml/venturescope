@@ -158,6 +158,7 @@ def build_graph(
                 prior_schema=_active_schema(state),
                 user_message=None,
                 previous_target_field=state.planner_target_field,
+                prior_dynamic_decompositions=state.planner_dynamic_decompositions or None,
             )
         else:
             result = run_planner_step(
@@ -175,6 +176,8 @@ def build_graph(
             "planner_initialized": True,
             "planner_target_field": result.target_field,
             "suggested_answers": list(result.suggested_answers),
+            # Persist decompositions so they survive an abort+rebootstrap.
+            "planner_dynamic_decompositions": dict(result.dynamic_decompositions),
         }
 
         if result.finalized:
@@ -182,7 +185,8 @@ def build_graph(
             updates["assistant_reply"] = _compose_finalized_reply(profile, result.new_schema)
         elif result.aborted:
             # Reset planner so the next user message triggers a fresh bootstrap
-            # rather than leaving the conversation stuck.
+            # rather than leaving the conversation stuck. Decompositions are
+            # preserved on conversation state and replayed on bootstrap.
             updates["status"] = "failed"
             updates["planner_initialized"] = False
             updates["planner_target_field"] = None

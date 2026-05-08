@@ -250,6 +250,51 @@ Field meaning: {field_doc}
     return system, user
 
 
+def observer_multi_component_prompt(
+    idea: BusinessIdea,
+    target_field: str,
+    field_doc: str,
+    user_answer: str,
+    components: list[tuple[str, str]],
+) -> tuple[str, str]:
+    """Prompt for extracting values for several components from a single user message.
+
+    ``components`` is a list of ``(key, label)`` pairs. The model should return one
+    entry per key it can find a numeric value for; absent components must be
+    omitted (not zero-filled).
+    """
+    component_lines = "\n".join(f"- key={key}: {label}" for key, label in components)
+    system = f"""Parse the user's free-text answer into per-component numeric values.
+
+The user was asked about a composite parameter that has been broken into several \
+sub-components. The user may answer for one component, several, or all of them in a \
+single message — extract every numeric value that maps to one of the provided keys.
+
+=== Rules ===
+- For each component the user provided a value for, return one entry with:
+  * key — exactly one of the provided keys, copied verbatim
+  * value — numeric (int or float) in {idea.currency}
+  * confidence — "high" if the user named the component clearly, "medium" if you had \
+to infer the mapping, "low" if uncertain
+- DO NOT invent components that aren't in the provided list.
+- DO NOT include components the user didn't mention — leave them out entirely.
+- ZERO IS A VALID ANSWER — "0", "$0", "zero", "none", "n/a" → value=0, confidence="high".
+- If the user wrote a different currency, convert if obvious; otherwise omit that component.
+- If the answer is unparseable or refuses to answer ("don't know", "skip"), return an \
+empty list.
+
+Return only the structured object."""
+    user = (
+        "=== Context ===\n"
+        f"{_idea_block(idea)}\n"
+        f"Target field (dotted path): {target_field}\n"
+        f"Field meaning: {field_doc}\n\n"
+        f"Components to extract (key — label):\n{component_lines}\n\n"
+        f'User answer: "{user_answer}"'
+    )
+    return system, user
+
+
 def observer_user_answer_prompt(
     idea: BusinessIdea,
     target_field: str,
@@ -324,6 +369,7 @@ Iteration: {iterations}/{max_iters}"""
 __all__ = [
     "PROFILE_FIELD_DOCS",
     "field_doc_for",
+    "observer_multi_component_prompt",
     "observer_prompt",
     "observer_user_answer_prompt",
     "planner_prompt",

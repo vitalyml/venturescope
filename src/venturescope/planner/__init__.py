@@ -35,6 +35,7 @@ class PlannerStepResult:
     finalized: bool = False
     aborted: bool = False
     soft_extraction_retry: bool = False
+    dynamic_decompositions: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
 
 def _extract_interrupt_payload(result: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -83,6 +84,7 @@ def run_planner_step(
     prior_schema: dict[str, Any] | None,
     user_message: str | None,
     previous_target_field: str | None,
+    prior_dynamic_decompositions: Mapping[str, list[dict[str, Any]]] | None = None,
 ) -> PlannerStepResult:
     """Drive one outer-turn step of the planner subgraph.
 
@@ -90,11 +92,19 @@ def run_planner_step(
     ``prior_schema`` is used as the bootstrap BusinessDocument. Subsequent calls pass
     ``user_message`` (the user's reply to the prior ask_user interrupt) and
     leave ``idea``/``profile`` as ``None``.
+
+    ``prior_dynamic_decompositions`` carries decompositions across an abort+rebootstrap
+    so the user's component-level progress is not erased.
     """
     config: dict[str, Any] = {"configurable": {"thread_id": planner_thread_id(conversation_id)}}
 
     if idea is not None:
-        bootstrap_state = initial_state(idea, profile, prior_schema=prior_schema)
+        bootstrap_state = initial_state(
+            idea,
+            profile,
+            prior_schema=prior_schema,
+            prior_dynamic_decompositions=prior_dynamic_decompositions,
+        )
         result = graph.invoke(bootstrap_state, config=config)
     elif user_message is not None:
         result = graph.invoke(Command(resume=user_message), config=config)
@@ -114,6 +124,9 @@ def run_planner_step(
     new_schema: dict[str, Any] = result.get("schema") or snapshot_values.get("schema") or {}
     attempts = result.get("attempts") or snapshot_values.get("attempts") or {}
     status = result.get("status") or snapshot_values.get("status") or "running"
+    dynamic_decompositions: dict[str, list[dict[str, Any]]] = dict(
+        result.get("dynamic_decompositions") or snapshot_values.get("dynamic_decompositions") or {}
+    )
 
     question_text: str | None = None
     suggested_answers: list[str] = []
@@ -160,6 +173,7 @@ def run_planner_step(
         finalized=finalized,
         aborted=aborted,
         soft_extraction_retry=soft_extraction_retry,
+        dynamic_decompositions=dynamic_decompositions,
     )
 
 

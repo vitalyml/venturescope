@@ -35,6 +35,7 @@ class ConversationState(BaseModel):
     business_idea: BusinessIdea | None = None
     planner_initialized: bool = False
     planner_target_field: str | None = None
+    planner_dynamic_decompositions: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
 
     @field_validator("router_session", mode="before")
     @classmethod
