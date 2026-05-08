@@ -17,10 +17,10 @@ from .schema import BusinessIdea
 log = get_logger(__name__)
 
 _SYSTEM = """\
-You break down a composite financial parameter into 2–3 meaningful sub-components.
+You break down a composite financial parameter into exactly 2 meaningful sub-components.
 
 Rules:
-- Generate 2–3 components whose values sum to the total.
+- Generate exactly 2 components whose values sum to the total.
 - Make component names specific to the actual business described.
 - Include web_query only when the value could be found from public benchmarks or industry data. \
   Otherwise set it to null.
@@ -37,7 +37,7 @@ class _ComponentSpec(BaseModel):
 
 
 class _DecompositionPlan(BaseModel):
-    components: list[_ComponentSpec] = Field(min_length=1, max_length=3)
+    components: list[_ComponentSpec] = Field(min_length=1, max_length=2)
 
 
 def generate_decomposition(
