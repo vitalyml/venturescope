@@ -271,10 +271,14 @@ as 0-100, not decimal fractions. This overrides fraction-field handling for acqu
 components: "1%" becomes 1.0 and "30%" becomes 30.0.
 - If the target field is textual or categorical, return a short normalized string value copied \
 from the user's answer. For such fields, leave unit=None.
+- ZERO IS A VALID ANSWER — if the user writes "0", "$0", "zero", "none", "N/A", \
+"not applicable", or any equivalent, return value=0, confidence="high". \
+Do NOT mark this as low confidence.
 - Set source_url=None, source_date=today ({idea.today.isoformat()}), confidence="high" \
 unless the user expressed uncertainty.
-- If the user declined to answer or the answer is unparseable, return value=0, \
-confidence="low", note explaining.
+- If the user explicitly refuses to answer (e.g. "I don't know", "skip", "no idea") \
+or the answer is completely unparseable gibberish, return value=0, confidence="low", \
+note explaining.
 
 Return only a single FieldEvidence object."""
 

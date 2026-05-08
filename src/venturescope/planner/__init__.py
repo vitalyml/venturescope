@@ -121,9 +121,11 @@ def run_planner_step(
     finalized = False
     aborted = False
 
+    target_component: str | None = None
     if interrupt_payload is not None:
         question_text = interrupt_payload.get("question")
         target_field = interrupt_payload.get("field")
+        target_component = interrupt_payload.get("component")
         raw_suggestions = interrupt_payload.get("suggested_answers") or []
         suggested_answers = [str(s) for s in raw_suggestions]
     else:
@@ -138,9 +140,17 @@ def run_planner_step(
         and previous_target_field is not None
         and target_field == previous_target_field
     ):
-        last_outcome = _last_attempt_outcome(attempts, target_field)
-        if last_outcome in {"low_confidence", "no_data"}:
-            soft_extraction_retry = True
+        # For composite fields (components), check only the specific component being asked —
+        # not the alphabetically last one — to avoid false retries when moving between components.
+        specific_key = f"{target_field}#{target_component}" if target_component else target_field
+        bucket = attempts.get(specific_key) if attempts else None
+        if bucket:
+            last = bucket[-1]
+            last_outcome = getattr(last, "outcome", None)
+            if last_outcome is None and isinstance(last, Mapping):
+                last_outcome = last.get("outcome")
+            if last_outcome in {"low_confidence", "no_data"}:
+                soft_extraction_retry = True
 
     return PlannerStepResult(
         new_schema=new_schema,
