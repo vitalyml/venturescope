@@ -304,63 +304,71 @@ def main() -> None:
     if st.query_params.get("conv") != str(conv_id):
         st.query_params["conv"] = str(conv_id)
 
-    try:
-        history = manager.load_history(conv_id)
+    chat_tab, calculator_tab = st.tabs(["Chat", "Calculator"])
 
-        if not history.messages:
-            with st.chat_message("assistant"):
-                st.write(SEED_GREETING)
-
-        for msg in history.messages:
-            with st.chat_message(msg.role):
-                st.write(msg.content)
-
-        st.markdown(
-            f'<div data-testid="history-loaded" data-conversation-id="{conv_id}"></div>',
-            unsafe_allow_html=True,
-        )
-    except Exception as e:
-        st.error(f"Error loading conversation: {e}")
-        st.stop()
-
-    turn_in_flight = st.session_state.get("turn_in_flight", False)
-    pending_prompt = st.session_state.get("pending_prompt")
-    suggested_answers = [] if turn_in_flight else manager.active_suggested_answers(conv_id)
-
-    # Two-phase turn: phase 1 captures the prompt and reruns so that the disabled
-    # input renders to the DOM; phase 2 dispatches to the manager and reruns again
-    # to render the assistant reply with the input re-enabled. This is required so
-    # external observers (e.g. Playwright) can see the disabled state.
-    if turn_in_flight and pending_prompt is not None:
-        st.chat_input("Your message", disabled=True, key="chat_input")
-        id_key = f"last_client_msg_id_{conv_id}"
-        if id_key not in st.session_state:
-            st.session_state[id_key] = uuid4().hex
-        client_msg_id = st.session_state[id_key]
-
+    with chat_tab:
         try:
-            manager.handle_user_message(
-                conversation_id=conv_id,
-                text=pending_prompt,
-                client_message_id=client_msg_id,
+            history = manager.load_history(conv_id)
+
+            if not history.messages:
+                with st.chat_message("assistant"):
+                    st.write(SEED_GREETING)
+
+            for msg in history.messages:
+                with st.chat_message(msg.role):
+                    st.write(msg.content)
+
+            st.markdown(
+                f'<div data-testid="history-loaded" data-conversation-id="{conv_id}"></div>',
+                unsafe_allow_html=True,
             )
-        except TurnInProgressError:
-            st.warning("The previous response is still being prepared...")
-        except ManagerError as e:
-            st.error(f"Error: {e}. Please try again.")
-        finally:
-            st.session_state.pop(id_key, None)
-            st.session_state["turn_in_flight"] = False
-            st.session_state.pop("pending_prompt", None)
-            _request_chat_input_focus()
-            st.rerun()
-    else:
-        _render_suggested_answers(conv_id, suggested_answers)
-        prompt = st.chat_input("Your message", disabled=False, key="chat_input")
-        _maybe_restore_chat_input_focus()
-        if prompt:
-            _queue_prompt(prompt)
-            st.rerun()
+        except Exception as e:
+            st.error(f"Error loading conversation: {e}")
+            st.stop()
+
+        turn_in_flight = st.session_state.get("turn_in_flight", False)
+        pending_prompt = st.session_state.get("pending_prompt")
+        suggested_answers = [] if turn_in_flight else manager.active_suggested_answers(conv_id)
+
+        # Two-phase turn: phase 1 captures the prompt and reruns so that the disabled
+        # input renders to the DOM; phase 2 dispatches to the manager and reruns again
+        # to render the assistant reply with the input re-enabled. This is required so
+        # external observers (e.g. Playwright) can see the disabled state.
+        if turn_in_flight and pending_prompt is not None:
+            st.chat_input("Your message", disabled=True, key="chat_input")
+            id_key = f"last_client_msg_id_{conv_id}"
+            if id_key not in st.session_state:
+                st.session_state[id_key] = uuid4().hex
+            client_msg_id = st.session_state[id_key]
+
+            try:
+                manager.handle_user_message(
+                    conversation_id=conv_id,
+                    text=pending_prompt,
+                    client_message_id=client_msg_id,
+                )
+            except TurnInProgressError:
+                st.warning("The previous response is still being prepared...")
+            except ManagerError as e:
+                st.error(f"Error: {e}. Please try again.")
+            finally:
+                st.session_state.pop(id_key, None)
+                st.session_state["turn_in_flight"] = False
+                st.session_state.pop("pending_prompt", None)
+                _request_chat_input_focus()
+                st.rerun()
+        else:
+            _render_suggested_answers(conv_id, suggested_answers)
+            prompt = st.chat_input("Your message", disabled=False, key="chat_input")
+            _maybe_restore_chat_input_focus()
+            if prompt:
+                _queue_prompt(prompt)
+                st.rerun()
+
+    with calculator_tab:
+        from venturescope.ui import render_calculator_panel
+
+        render_calculator_panel()
 
 
 if __name__ == "__main__":
