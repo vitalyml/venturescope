@@ -25,7 +25,7 @@ from venturescope.extraction.prompts import PromptBuilder
 from venturescope.llm.client import LLMClient
 from venturescope.llm.factory import build_llm
 from venturescope.observability.logging import get_logger
-from venturescope.planner import build_planner_graph, run_planner_step
+from venturescope.planner import SearchFinding, build_planner_graph, run_planner_step
 from venturescope.planner.schema import BusinessIdea
 from venturescope.schema.profiles import load_profile
 
@@ -203,6 +203,9 @@ def build_graph(
             )
             if result.soft_extraction_retry:
                 reply = f"{SOFT_NOTICE_PREFIX}{reply}"
+            findings_block = _format_search_findings(result.recent_search_findings)
+            if findings_block:
+                reply = f"{findings_block}\n\n{reply}"
             updates["assistant_reply"] = reply
 
         return updates
@@ -417,6 +420,30 @@ def _has_current_successful_subscription_calculation(schema: Mapping[str, Any] |
     if not isinstance(context, Mapping):
         return False
     return context.get("input_revision") == schema.get("input_revision")
+
+
+_SEARCH_OUTCOME_LABELS: dict[str, str] = {
+    "filled": "filled",
+    "low_confidence": "low confidence — needs your input",
+    "no_data": "no usable answer found",
+    "user_pending": "asked you",
+    "noted": "noted",
+}
+
+
+def _format_search_findings(findings: list[SearchFinding]) -> str:
+    """Render a compact 'I looked up' block to prepend to a planner question."""
+    if not findings:
+        return ""
+    lines = ["**I looked up these sources before asking:**"]
+    for finding in findings:
+        outcome_label = _SEARCH_OUTCOME_LABELS.get(finding.outcome, finding.outcome)
+        bullet = f'- "{finding.query}" → {outcome_label}'
+        if finding.source_urls:
+            sources = ", ".join(finding.source_urls[:3])
+            bullet += f" ({sources})"
+        lines.append(bullet)
+    return "\n".join(lines)
 
 
 def _build_unresolved_router_reply(

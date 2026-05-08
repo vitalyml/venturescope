@@ -1,5 +1,6 @@
 """VentureScope Streamlit app."""
 
+from datetime import datetime
 from hashlib import blake2s
 from typing import Any
 from uuid import UUID, uuid4
@@ -63,27 +64,80 @@ def _inject_styles() -> None:
         """
         <style>
         div[data-testid="stButton"] > button {
-            min-height: 2.75rem;
+            min-height: 2.5rem;
             height: auto;
             white-space: normal;
             text-align: left;
             justify-content: flex-start;
             border-radius: 0.5rem;
         }
+
+        section[data-testid="stSidebar"] [data-testid="stButton"] > button {
+            background: transparent;
+            border: 1px solid transparent;
+            font-weight: 500;
+            padding: 0.4rem 0.65rem;
+            line-height: 1.25;
+        }
+        section[data-testid="stSidebar"] [data-testid="stButton"] > button:hover {
+            background: rgba(49, 51, 63, 0.06);
+            border-color: transparent;
+        }
+        section[data-testid="stSidebar"] [data-testid="stButton"] > button[kind="primary"] {
+            background: rgba(255, 75, 75, 0.10);
+            color: #ff4b4b;
+            border-color: rgba(255, 75, 75, 0.25);
+        }
+        section[data-testid="stSidebar"] [data-testid="stButton"] > button[kind="primary"]:hover {
+            background: rgba(255, 75, 75, 0.14);
+        }
+
+        .vs-new-chat-btn div[data-testid="stButton"] > button {
+            background: rgba(49, 51, 63, 0.04);
+            border: 1px solid rgba(49, 51, 63, 0.12);
+            font-weight: 600;
+            text-align: center;
+            justify-content: center;
+            min-height: 2.4rem;
+        }
+        .vs-new-chat-btn div[data-testid="stButton"] > button:hover {
+            background: rgba(49, 51, 63, 0.08);
+        }
+
+        .vs-bucket-label {
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            font-size: 0.7rem;
+            font-weight: 600;
+            color: rgba(49, 51, 63, 0.50);
+            margin: 0.9rem 0 0.15rem 0.15rem;
+        }
+        .vs-conv-date {
+            color: rgba(49, 51, 63, 0.50);
+            font-size: 0.72rem;
+            margin: -0.55rem 0 0.35rem 0.85rem;
+            line-height: 1;
+        }
+        .vs-conv-date.active {
+            color: rgba(255, 75, 75, 0.75);
+        }
+
         .vs-delete-btn div[data-testid="stButton"] > button {
-            min-height: 2.75rem;
+            min-height: 2.5rem;
             text-align: center;
             justify-content: center;
             padding: 0;
-            color: rgba(49, 51, 63, 0.45);
-            border-color: transparent;
+            color: rgba(49, 51, 63, 0.30);
+            border: 1px solid transparent;
             background: transparent;
+            font-size: 1.1rem;
+            line-height: 1;
         }
         .vs-delete-btn div[data-testid="stButton"] > button:hover {
             color: #e03c3c;
-            border-color: transparent;
             background: rgba(224, 60, 60, 0.07);
         }
+
         .vs-suggested-answers-label {
             color: rgba(49, 51, 63, 0.68);
             font-size: 0.875rem;
@@ -205,21 +259,66 @@ def check_db() -> bool:
         return False
 
 
-def get_conversation_dates() -> dict[str, str]:
-    """Fetch creation dates for all conversations."""
-    date_map: dict[str, str] = {}
+def _conversation_creation_dates() -> dict[UUID, datetime]:
+    """Fetch creation timestamps for all conversations."""
+    out: dict[UUID, datetime] = {}
     try:
         engine = get_engine()
         with engine.connect() as conn:
             result = conn.execute(text("SELECT id, created_at FROM conversations"))
             for row in result:
-                id_str = str(row.id)
-                # row.created_at is a datetime
-                date_str = row.created_at.strftime("%Y-%m-%d %H:%M")
-                date_map[id_str] = date_str
+                created = row.created_at
+                if isinstance(created, datetime):
+                    out[row.id] = created
     except Exception:
         pass
-    return date_map
+    return out
+
+
+_BUCKET_TODAY = "Today"
+_BUCKET_YESTERDAY = "Yesterday"
+_BUCKET_LAST_WEEK = "Previous 7 days"
+_BUCKET_EARLIER = "Earlier"
+_BUCKET_UNKNOWN = "Unknown date"
+_BUCKET_ORDER: tuple[str, ...] = (
+    _BUCKET_TODAY,
+    _BUCKET_YESTERDAY,
+    _BUCKET_LAST_WEEK,
+    _BUCKET_EARLIER,
+    _BUCKET_UNKNOWN,
+)
+
+
+def _bucket_for(created: datetime | None, now: datetime) -> str:
+    if created is None:
+        return _BUCKET_UNKNOWN
+    today = now.date()
+    created_date = created.date()
+    delta_days = (today - created_date).days
+    if delta_days <= 0:
+        return _BUCKET_TODAY
+    if delta_days == 1:
+        return _BUCKET_YESTERDAY
+    if delta_days <= 7:
+        return _BUCKET_LAST_WEEK
+    return _BUCKET_EARLIER
+
+
+def _relative_date_label(created: datetime | None, now: datetime) -> str:
+    if created is None:
+        return "—"
+    today = now.date()
+    created_date = created.date()
+    delta_days = (today - created_date).days
+    if delta_days <= 0:
+        return created.strftime("%H:%M")
+    if delta_days == 1:
+        return "Yesterday " + created.strftime("%H:%M")
+    if delta_days <= 7:
+        return created.strftime("%a %H:%M")
+    if created.year == now.year:
+        return created.strftime("%b %-d")
+    return created.strftime("%b %-d, %Y")
 
 
 def _conversation_exists(conv_id: UUID) -> bool:
@@ -265,6 +364,92 @@ def _clear_active_conversation() -> None:
     st.query_params.clear()
 
 
+def _render_sidebar(manager: ConversationManager) -> None:
+    st.markdown('<div class="vs-new-chat-btn">', unsafe_allow_html=True)
+    new_chat_clicked = st.button("+ New chat", key="new_chat_btn", use_container_width=True)
+    st.markdown("</div>", unsafe_allow_html=True)
+    if new_chat_clicked:
+        try:
+            _set_active_conversation(manager.start_conversation())
+        except Exception:
+            st.error("Failed to start conversation")
+            st.stop()
+        st.rerun()
+
+    try:
+        convs = manager.list_conversations()
+    except Exception:
+        st.error("Failed to load history")
+        return
+
+    if not convs:
+        return
+
+    date_map = _conversation_creation_dates()
+    now = datetime.now()
+    active_id = st.session_state.get("conversation_id")
+
+    grouped: dict[str, list[Any]] = {}
+    for c in convs:
+        bucket = _bucket_for(date_map.get(c.id), now)
+        grouped.setdefault(bucket, []).append(c)
+
+    for bucket in _BUCKET_ORDER:
+        items = grouped.get(bucket)
+        if not items:
+            continue
+        st.markdown(f'<div class="vs-bucket-label">{bucket}</div>', unsafe_allow_html=True)
+        for c in items:
+            _render_conversation_row(
+                manager,
+                conversation=c,
+                created_at=date_map.get(c.id),
+                now=now,
+                is_active=(c.id == active_id),
+            )
+
+
+def _render_conversation_row(
+    manager: ConversationManager,
+    *,
+    conversation: Any,
+    created_at: datetime | None,
+    now: datetime,
+    is_active: bool,
+) -> None:
+    title = conversation.title or "Untitled"
+    title_col, delete_col = st.columns([0.85, 0.15], gap="small")
+    with title_col:
+        clicked = st.button(
+            title,
+            key=f"conv_btn_{conversation.id}",
+            use_container_width=True,
+            type="primary" if is_active else "secondary",
+        )
+        date_class = "vs-conv-date active" if is_active else "vs-conv-date"
+        st.markdown(
+            f'<div class="{date_class}">{_relative_date_label(created_at, now)}</div>',
+            unsafe_allow_html=True,
+        )
+        if clicked:
+            _set_active_conversation(conversation.id)
+            st.rerun()
+    with delete_col:
+        st.markdown('<div class="vs-delete-btn">', unsafe_allow_html=True)
+        delete_clicked = st.button(
+            "×",
+            key=f"delete_conv_btn_{conversation.id}",
+            use_container_width=True,
+            help="Delete conversation",
+        )
+        st.markdown("</div>", unsafe_allow_html=True)
+        if delete_clicked:
+            manager.delete_conversation(conversation.id)
+            if st.session_state.get("conversation_id") == conversation.id:
+                _clear_active_conversation()
+            st.rerun()
+
+
 def main() -> None:
     st.set_page_config(page_title="VentureScope")
     configure_logging(get_settings())
@@ -277,42 +462,8 @@ def main() -> None:
     pool = get_checkpointer_pool()
     manager = get_manager(pool)
 
-    # Sidebar
     with st.sidebar:
-        if st.button("+ New chat", key="new_chat_btn"):
-            try:
-                _set_active_conversation(manager.start_conversation())
-            except Exception:
-                st.error("Failed to start conversation")
-                st.stop()
-            st.rerun()
-
-        st.subheader("Prior Conversations")
-        try:
-            convs = manager.list_conversations()
-            date_map = get_conversation_dates()
-            for c in convs:
-                title = c.title if c.title else "Untitled"
-                date_str = date_map.get(str(c.id), "Unknown")
-                label = f"{title} ({date_str})"
-                conv_col, delete_col = st.columns([0.76, 0.24], gap="small")
-                with conv_col:
-                    if st.button(label, key=f"conv_btn_{c.id}", use_container_width=True):
-                        _set_active_conversation(c.id)
-                        st.rerun()
-                with delete_col:
-                    st.markdown('<div class="vs-delete-btn">', unsafe_allow_html=True)
-                    clicked = st.button(
-                        "🗑", key=f"delete_conv_btn_{c.id}", use_container_width=True
-                    )
-                    st.markdown("</div>", unsafe_allow_html=True)
-                    if clicked:
-                        manager.delete_conversation(c.id)
-                        if st.session_state.get("conversation_id") == c.id:
-                            _clear_active_conversation()
-                        st.rerun()
-        except Exception:
-            st.error("Failed to load history")
+        _render_sidebar(manager)
 
     # Main Area
     st.title("VentureScope")
@@ -339,27 +490,35 @@ def main() -> None:
     if st.query_params.get("conv") != str(conv_id):
         st.query_params["conv"] = str(conv_id)
 
-    chat_tab, calculator_tab = st.tabs(["Chat", "Calculator"])
+    try:
+        history = manager.load_history(conv_id)
+    except Exception as e:
+        st.error(f"Error loading conversation: {e}")
+        st.stop()
+
+    has_user_messages = any(msg.role == "user" for msg in history.messages)
+
+    chat_tab: Any
+    calculator_tab: Any | None
+    if has_user_messages:
+        chat_tab, calculator_tab = st.tabs(["Chat", "Calculator"])
+    else:
+        chat_tab = st.container()
+        calculator_tab = None
 
     with chat_tab:
-        try:
-            history = manager.load_history(conv_id)
+        if not history.messages:
+            with st.chat_message("assistant"):
+                st.write(SEED_GREETING)
 
-            if not history.messages:
-                with st.chat_message("assistant"):
-                    st.write(SEED_GREETING)
+        for msg in history.messages:
+            with st.chat_message(msg.role):
+                st.write(msg.content)
 
-            for msg in history.messages:
-                with st.chat_message(msg.role):
-                    st.write(msg.content)
-
-            st.markdown(
-                f'<div data-testid="history-loaded" data-conversation-id="{conv_id}"></div>',
-                unsafe_allow_html=True,
-            )
-        except Exception as e:
-            st.error(f"Error loading conversation: {e}")
-            st.stop()
+        st.markdown(
+            f'<div data-testid="history-loaded" data-conversation-id="{conv_id}"></div>',
+            unsafe_allow_html=True,
+        )
 
         turn_in_flight = st.session_state.get("turn_in_flight", False)
         pending_prompt = st.session_state.get("pending_prompt")
@@ -427,10 +586,11 @@ def main() -> None:
                 _queue_prompt(prompt)
                 st.rerun()
 
-    with calculator_tab:
-        from venturescope.ui import render_calculator_panel
+    if calculator_tab is not None:
+        with calculator_tab:
+            from venturescope.ui import render_calculator_panel
 
-        render_calculator_panel(manager=manager, conversation_id=conv_id)
+            render_calculator_panel(manager=manager, conversation_id=conv_id)
 
 
 if __name__ == "__main__":
