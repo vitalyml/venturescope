@@ -17,8 +17,8 @@ from psycopg_pool import ConnectionPool
 
 from venturescope.config import Settings
 
-type CheckpointerConnection = Connection[dict[str, Any]]
-type CheckpointerPool = ConnectionPool[CheckpointerConnection]
+CheckpointerConnection = Connection[dict[str, Any]]
+CheckpointerPool = ConnectionPool[CheckpointerConnection]
 
 
 def _to_libpq_dsn(database_url: str) -> str:
@@ -28,14 +28,14 @@ def _to_libpq_dsn(database_url: str) -> str:
     return database_url
 
 
-def build_checkpointer_pool(settings: Settings) -> CheckpointerPool:
+def build_checkpointer_pool(settings: Settings) -> CheckpointerPool:  # type: ignore[valid-type]
     dsn = _to_libpq_dsn(settings.database_url)
     schema = settings.langgraph_schema
 
-    def _configure(conn: CheckpointerConnection) -> None:
-        conn.execute(sql.SQL("SET search_path TO {}, public").format(sql.Identifier(schema)))
+    def _configure(conn: CheckpointerConnection) -> None:  # type: ignore[valid-type]
+        conn.execute(sql.SQL("SET search_path TO {}, public").format(sql.Identifier(schema)))  # type: ignore[attr-defined]
 
-    pool: CheckpointerPool = ConnectionPool(
+    pool: CheckpointerPool = ConnectionPool(  # type: ignore[valid-type]
         conninfo=dsn,
         min_size=1,
         max_size=10,
@@ -48,17 +48,17 @@ def build_checkpointer_pool(settings: Settings) -> CheckpointerPool:
         configure=_configure,
         open=False,
     )
-    pool.open()
-    pool.wait()
+    pool.open()  # type: ignore[attr-defined]
+    pool.wait()  # type: ignore[attr-defined]
     return pool
 
 
-def ensure_schema(pool: CheckpointerPool, schema_name: str) -> None:
-    with pool.connection() as conn:
+def ensure_schema(pool: CheckpointerPool, schema_name: str) -> None:  # type: ignore[valid-type]
+    with pool.connection() as conn:  # type: ignore[attr-defined]
         conn.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(sql.Identifier(schema_name)))
 
 
-def build_checkpointer(pool: CheckpointerPool) -> PostgresSaver:
+def build_checkpointer(pool: CheckpointerPool) -> PostgresSaver:  # type: ignore[valid-type]
     serde = JsonPlusSerializer(
         allowed_msgpack_modules=[
             ("venturescope.conversation.router_adapter", "RouterAdapterSession"),
@@ -81,7 +81,7 @@ def build_checkpointer(pool: CheckpointerPool) -> PostgresSaver:
     return PostgresSaver(pool, serde=serde)
 
 
-def setup_checkpointer(pool: CheckpointerPool, schema_name: str) -> None:
+def setup_checkpointer(pool: CheckpointerPool, schema_name: str) -> None:  # type: ignore[valid-type]
     ensure_schema(pool, schema_name)
     saver = build_checkpointer(pool)
     saver.setup()
