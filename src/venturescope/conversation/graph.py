@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import date
 from typing import Any, cast
 from uuid import UUID
@@ -25,7 +25,7 @@ from venturescope.extraction.prompts import PromptBuilder
 from venturescope.llm.client import LLMClient
 from venturescope.llm.factory import build_llm
 from venturescope.observability.logging import get_logger
-from venturescope.planner import build_planner_graph, run_planner_step
+from venturescope.planner import SearchFinding, build_planner_graph, run_planner_step
 from venturescope.planner.schema import BusinessIdea
 from venturescope.schema.profiles import load_profile
 
@@ -203,6 +203,9 @@ def build_graph(
             )
             if result.soft_extraction_retry:
                 reply = f"{SOFT_NOTICE_PREFIX}{reply}"
+            findings_block = _format_search_findings(result.recent_search_findings)
+            if findings_block:
+                reply = f"{findings_block}\n\n{reply}"
             updates["assistant_reply"] = reply
 
         return updates
@@ -228,15 +231,35 @@ def build_graph(
     return workflow.compile(checkpointer=checkpointer)
 
 
+ProgressCallback = Callable[[str, dict[str, Any]], None]
+
+# Public node names users can switch on in a ProgressCallback. Listed here so
+# the UI layer doesn't have to inspect graph internals.
+GRAPH_NODE_NAMES: tuple[str, ...] = ("route_if_needed", "planner_step", "persist")
+
+
 def run_turn(
     graph: CompiledConversationGraph,
     state_in: Mapping[str, Any] | ConversationState | None,
     thread_id: str,
+    on_progress: ProgressCallback | None = None,
 ) -> dict[str, Any]:
     payload = _coerce_state_input(state_in, thread_id)
     config: RunnableConfig = {"configurable": {"thread_id": thread_id}}
     typed_payload = cast(ConversationState, cast(object, payload))
-    return cast(dict[str, Any], graph.invoke(typed_payload, config=config))
+
+    if on_progress is None:
+        return cast(dict[str, Any], graph.invoke(typed_payload, config=config))
+
+    for chunk in graph.stream(typed_payload, config=config, stream_mode="updates"):
+        if not isinstance(chunk, Mapping):
+            continue
+        for node_name, node_updates in chunk.items():
+            if isinstance(node_updates, Mapping):
+                on_progress(str(node_name), dict(node_updates))
+
+    snapshot = graph.get_state(config=config)
+    return dict(snapshot.values)
 
 
 def _coerce_state_input(
@@ -399,6 +422,30 @@ def _has_current_successful_subscription_calculation(schema: Mapping[str, Any] |
     return context.get("input_revision") == schema.get("input_revision")
 
 
+_SEARCH_OUTCOME_LABELS: dict[str, str] = {
+    "filled": "filled",
+    "low_confidence": "low confidence — needs your input",
+    "no_data": "no usable answer found",
+    "user_pending": "asked you",
+    "noted": "noted",
+}
+
+
+def _format_search_findings(findings: list[SearchFinding]) -> str:
+    """Render a compact 'I looked up' block to prepend to a planner question."""
+    if not findings:
+        return ""
+    lines = ["**I looked up these sources before asking:**"]
+    for finding in findings:
+        outcome_label = _SEARCH_OUTCOME_LABELS.get(finding.outcome, finding.outcome)
+        bullet = f'- "{finding.query}" → {outcome_label}'
+        if finding.source_urls:
+            sources = ", ".join(finding.source_urls[:3])
+            bullet += f" ({sources})"
+        lines.append(bullet)
+    return "\n".join(lines)
+
+
 def _build_unresolved_router_reply(
     *,
     resolution: str,
@@ -427,7 +474,9 @@ def _display_name(profile: Mapping[str, Any]) -> str:
 
 
 __all__ = [
+    "GRAPH_NODE_NAMES",
     "CompiledConversationGraph",
+    "ProgressCallback",
     "SOFT_NOTICE_PREFIX",
     "TURN_INPUT_KEYS",
     "build_graph",

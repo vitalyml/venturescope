@@ -45,6 +45,7 @@ class Attempt(BaseModel):
     query_or_question: str | None = None
     outcome: Literal["filled", "no_data", "low_confidence", "user_pending", "noted"]
     note: str | None = None
+    source_urls: list[str] = Field(default_factory=list)
 
 
 class SearchHit(BaseModel):

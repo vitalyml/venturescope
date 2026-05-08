@@ -218,21 +218,36 @@ def tornado_chart(sr: SubscriptionRecurringComputed, metric: str, *, x_title: st
     )
 
 
-def monte_carlo_ranges_chart(mc: SubscriptionRecurringMonteCarloSummary) -> alt.Chart:
-    rows = []
+_MC_METRIC_LABELS: dict[str, str] = {
+    "ending_cash": "Ending cash",
+    "minimum_capital_required": "Minimum capital required",
+    "runway_months": "Runway (months)",
+    "break_even_month": "Break-even month",
+    "ltv_to_cac_ratio": "LTV / CAC",
+}
+
+_MC_METRIC_GROUPS: list[tuple[str, str, list[str]]] = [
+    ("Cash ($)", "$,.0f", ["ending_cash", "minimum_capital_required"]),
+    ("Months", ".1f", ["runway_months", "break_even_month"]),
+    ("Ratio", ".2f", ["ltv_to_cac_ratio"]),
+]
+
+
+def monte_carlo_ranges_chart(
+    mc: SubscriptionRecurringMonteCarloSummary,
+) -> alt.Chart | alt.LayerChart | alt.FacetChart | alt.VConcatChart:
+    rows_by_metric: dict[str, dict[str, float | str | None]] = {}
     for metric in mc.metrics:
         if metric.p05 is None or metric.p95 is None:
             continue
-        rows.append(
-            {
-                "metric": metric.metric_name,
-                "p05": metric.p05,
-                "p50": metric.p50,
-                "p95": metric.p95,
-                "mean": metric.mean,
-            }
-        )
-    if not rows:
+        rows_by_metric[metric.metric_name] = {
+            "metric": _MC_METRIC_LABELS.get(metric.metric_name, metric.metric_name),
+            "p05": metric.p05,
+            "p50": metric.p50,
+            "p95": metric.p95,
+            "mean": metric.mean,
+        }
+    if not rows_by_metric:
         return (
             alt.Chart(pd.DataFrame({"msg": ["No Monte Carlo metrics"]}))
             .mark_text()
@@ -240,13 +255,28 @@ def monte_carlo_ranges_chart(mc: SubscriptionRecurringMonteCarloSummary) -> alt.
             .properties(height=120)
         )
 
-    df = pd.DataFrame(rows)
+    sub_charts: list[alt.LayerChart | alt.FacetChart] = []
+    for group_title, x_format, metric_names in _MC_METRIC_GROUPS:
+        group_rows = [rows_by_metric[name] for name in metric_names if name in rows_by_metric]
+        if not group_rows:
+            continue
+        sub_charts.append(_mc_range_subchart(pd.DataFrame(group_rows), group_title, x_format))
+
+    title = f"Monte Carlo P05-P95 ranges ({mc.runs:,} runs, seed={mc.random_seed})"
+    if len(sub_charts) == 1:
+        return sub_charts[0].properties(title=title)
+    return alt.vconcat(*sub_charts, spacing=12).properties(title=title)
+
+
+def _mc_range_subchart(
+    df: pd.DataFrame, x_title: str, x_format: str
+) -> alt.LayerChart | alt.FacetChart:
     base = alt.Chart(df).encode(y=alt.Y("metric:N", title=None, sort=None))
     interval = base.mark_bar(opacity=0.45, color="#a8c5da", size=14).encode(
-        x=alt.X("p05:Q", title="Value"),
+        x=alt.X("p05:Q", title=x_title, axis=alt.Axis(format=x_format)),
         x2="p95:Q",
         tooltip=[
-            alt.Tooltip("metric:N"),
+            alt.Tooltip("metric:N", title="Metric"),
             alt.Tooltip("p05:Q", format=",.2f"),
             alt.Tooltip("p50:Q", format=",.2f"),
             alt.Tooltip("p95:Q", format=",.2f"),
@@ -257,14 +287,7 @@ def monte_carlo_ranges_chart(mc: SubscriptionRecurringMonteCarloSummary) -> alt.
     mean = base.mark_point(color=C_ORANGE, shape="diamond", size=110, filled=True).encode(
         x="mean:Q"
     )
-    return (
-        alt.layer(interval, p50, mean)
-        .properties(
-            title=f"Monte Carlo P05-P95 ranges ({mc.runs:,} runs, seed={mc.random_seed})",
-            height=max(220, 32 * len(df) + 80),
-        )
-        .resolve_scale(x="shared")
-    )
+    return alt.layer(interval, p50, mean).properties(height=max(80, 32 * len(df) + 40))
 
 
 def monte_carlo_probabilities(mc: SubscriptionRecurringMonteCarloSummary) -> pd.DataFrame:

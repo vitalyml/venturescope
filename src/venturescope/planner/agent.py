@@ -938,6 +938,7 @@ def observe_node(state: State) -> dict[str, Any]:
                 query_or_question=decision.search_query,
                 outcome="no_data",
                 note=f"observer parse error: {e}",
+                source_urls=[h.url for h in obs.hits[:3] if h.url],
             ),
         )
         return {"attempts": attempts, "last_observation": None}
@@ -949,6 +950,7 @@ def observe_node(state: State) -> dict[str, Any]:
         source_action="search",
         query_or_question=decision.search_query,
         target_component=decision.target_component,
+        source_urls=[h.url for h in obs.hits[:3] if h.url],
     )
 
 
@@ -1115,11 +1117,13 @@ def _merge_evidence_into_state(
     query_or_question: str | None,
     clear_user_answer: bool = False,
     target_component: str | None = None,
+    source_urls: list[str] | None = None,
 ) -> dict[str, Any]:
     idea = state["idea"]
     attempts = dict(state["attempts"])
     schema_dict = state["schema"]
     out: dict[str, Any] = {"attempts": attempts}
+    urls = list(source_urls or [])
 
     if clear_user_answer:
         out["last_user_answer"] = None
@@ -1146,6 +1150,7 @@ def _merge_evidence_into_state(
                 query_or_question=query_or_question,
                 outcome="low_confidence" if evidence.confidence == "low" else "no_data",
                 note=rejected_reason,
+                source_urls=urls,
             ),
         )
         log.bind(**{"target_field": target, "rejected_reason": rejected_reason}).info(
@@ -1189,6 +1194,7 @@ def _merge_evidence_into_state(
                 query_or_question=query_or_question,
                 outcome="no_data",
                 note=f"merge error: {e}",
+                source_urls=urls,
             ),
         )
         return out
@@ -1204,6 +1210,7 @@ def _merge_evidence_into_state(
             query_or_question=query_or_question,
             outcome="filled",
             note=f"value={evidence.value} {evidence.unit or ''}".strip(),
+            source_urls=urls,
         ),
     )
     log.bind(

@@ -1,6 +1,9 @@
 """VentureScope Streamlit app."""
 
+import html
+from datetime import datetime
 from hashlib import blake2s
+from typing import Any
 from uuid import UUID, uuid4
 
 import streamlit as st
@@ -8,7 +11,7 @@ from sqlalchemy import text
 
 from venturescope.config import get_settings
 from venturescope.conversation.checkpointer import build_checkpointer, build_checkpointer_pool
-from venturescope.conversation.graph import build_graph
+from venturescope.conversation.graph import GRAPH_NODE_NAMES, build_graph
 from venturescope.conversation.manager import (
     SEED_GREETING,
     ConversationManager,
@@ -22,37 +25,233 @@ from venturescope.observability.logging import configure_logging
 _CHAT_INPUT_FOCUS_FLAG = "restore_chat_input_focus"
 _CHAT_INPUT_SELECTOR = 'textarea[aria-label="Your message"]:not([disabled])'
 
+_TURN_NODE_LABELS: dict[str, str] = {
+    "route_if_needed": "Detecting business profile",
+    "planner_step": "Planning the next question and extracting fields",
+    "persist": "Saving conversation state",
+}
+
+
+def _format_progress_log(node_name: str, updates: dict[str, Any]) -> list[str]:
+    """Translate a graph node event into bullet points for the live log."""
+    lines: list[str] = []
+    if node_name == "route_if_needed":
+        profile = updates.get("detected_profile")
+        if profile:
+            confidence = updates.get("detected_profile_confidence")
+            conf_str = (
+                f" ({confidence:.0%} confidence)" if isinstance(confidence, int | float) else ""
+            )
+            lines.append(f"detected profile: **{profile}**{conf_str}")
+        elif updates.get("assistant_reply") and updates.get("router_session"):
+            lines.append("router needs more info to pick a profile")
+    elif node_name == "planner_step":
+        target = updates.get("planner_target_field")
+        if target:
+            short = str(target).rsplit(".", 1)[-1]
+            lines.append(f"asking about: `{short}`")
+        suggestions = updates.get("suggested_answers")
+        if isinstance(suggestions, list) and suggestions:
+            lines.append(f"prepared {len(suggestions)} suggested answer(s)")
+        if updates.get("status") == "finalized":
+            lines.append("conversation finalized — all required fields collected")
+        elif updates.get("status") == "failed":
+            lines.append("planner aborted")
+    return lines
+
 
 def _inject_styles() -> None:
+    # Sidebar conversation list styling, modelled after ChatGPT/Claude.
+    #
+    # Theme-awareness: every colour overlay is built with
+    # `color-mix(in srgb, currentColor X%, transparent)`. `currentColor`
+    # resolves to the sidebar's inherited text colour at the rule site, so the
+    # same percentages produce dark overlays on a light theme and light
+    # overlays on a dark theme — no fallback hacks.
+    #
+    # DOM anchoring: per-widget styling uses `.st-key-<key>` classes that
+    # Streamlit 1.32+ emits when `st.container(key=...)` is used. This is the
+    # supported, version-stable way to style a specific widget; previous
+    # attempts wrapping the button in a raw `<div class="...">` markdown
+    # didn't work because Streamlit renders subsequent widgets as siblings,
+    # not children, of the markdown block.
     st.markdown(
         """
         <style>
+        /* ---------- sidebar layout: tighter spacing ---------- */
+        section[data-testid="stSidebar"] > div:first-child {
+            padding-top: 0.75rem;
+        }
+        section[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {
+            gap: 0.1rem;
+        }
+        section[data-testid="stSidebar"] [data-testid="stHorizontalBlock"] {
+            gap: 0.2rem;
+            align-items: center;
+        }
+
+        /* ---------- main-area buttons keep their multi-line behaviour ---------- */
         div[data-testid="stButton"] > button {
-            min-height: 2.75rem;
+            min-height: 2.4rem;
             height: auto;
             white-space: normal;
             text-align: left;
             justify-content: flex-start;
             border-radius: 0.5rem;
         }
-        .vs-delete-btn div[data-testid="stButton"] > button {
-            min-height: 2.75rem;
-            text-align: center;
+
+        /* ---------- sidebar buttons (default): flat, compact, single-line ----------
+           !important is used on layout-breaking properties only. Streamlit
+           applies button styles via Emotion CSS-in-JS injected into <head>;
+           those rules sometimes use inline-equivalent specificity that wins
+           over later <body> rules. Forcing layout props guarantees the
+           ChatGPT-style row regardless of Streamlit's defaults. */
+        section[data-testid="stSidebar"] [data-testid="stButton"] > button {
+            background: transparent !important;
+            border: 1px solid transparent !important;
+            box-shadow: none !important;
+            color: inherit !important;
+            font-weight: 400 !important;
+            font-size: 0.875rem !important;
+            line-height: 1.2 !important;
+            padding: 0.45rem 0.65rem !important;
+            min-height: 0 !important;
+            height: auto !important;
+            border-radius: 0.5rem !important;
+            text-align: left !important;
+            justify-content: flex-start !important;
+            white-space: nowrap !important;
+            transition: background-color 0.12s ease, border-color 0.12s ease,
+                        opacity 0.12s ease;
+        }
+        section[data-testid="stSidebar"] [data-testid="stButton"] > button > div {
+            min-width: 0 !important;
+            flex: 1 1 auto !important;
+            overflow: hidden !important;
+            justify-content: flex-start !important;
+        }
+        section[data-testid="stSidebar"] [data-testid="stButton"] > button p {
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
+            white-space: nowrap !important;
+            max-width: 100% !important;
+            margin: 0 !important;
+            text-align: left !important;
+        }
+        section[data-testid="stSidebar"] [data-testid="stButton"] > button:hover {
+            background: color-mix(in srgb, currentColor 10%, transparent) !important;
+        }
+        section[data-testid="stSidebar"] [data-testid="stButton"] > button:focus,
+        section[data-testid="stSidebar"] [data-testid="stButton"] > button:focus-visible {
+            box-shadow: none !important;
+            outline: none !important;
+        }
+        /* ---------- "+ New chat" — primary CTA at the top ---------- */
+        section[data-testid="stSidebar"] .st-key-vs_new_chat
+        [data-testid="stButton"] > button {
+            background: color-mix(in srgb, currentColor 12%, transparent) !important;
+            border: 1px solid color-mix(in srgb, currentColor 14%, transparent) !important;
+            font-weight: 600 !important;
+            font-size: 0.9rem !important;
+            padding: 0.55rem 0.8rem !important;
+        }
+        section[data-testid="stSidebar"] .st-key-vs_new_chat
+        [data-testid="stButton"] > button:hover {
+            background: color-mix(in srgb, currentColor 20%, transparent) !important;
+            border-color: color-mix(in srgb, currentColor 22%, transparent) !important;
+        }
+        section[data-testid="stSidebar"] .st-key-vs_new_chat {
+            margin-bottom: 0.5rem;
+        }
+
+        /* ---------- conversation list: pure HTML (no st.button) ----------
+           Rendered as a single block of <a> links via st.markdown. This
+           bypasses Streamlit's per-widget Emotion styling entirely, giving
+           us full ChatGPT-style control over rows, hover, truncation, and
+           the reveal-on-hover delete affordance. Navigation is via
+           ?conv=<uuid> URL param; deletion is via ?delete=<uuid> handled
+           server-side in _handle_pending_actions. */
+        .vs-conv-list {
+            display: flex;
+            flex-direction: column;
+            gap: 1px;
+            margin-top: 0.25rem;
+        }
+        .vs-bucket {
+            font-size: 0.72rem;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            opacity: 0.55;
+            padding: 0.95rem 0 0.25rem 0.65rem;
+            line-height: 1;
+        }
+        .vs-bucket:first-child {
+            padding-top: 0.4rem;
+        }
+        .vs-conv-row {
+            position: relative;
+            display: flex;
+            align-items: center;
+            border-radius: 0.5rem;
+            transition: background-color 0.12s ease;
+        }
+        .vs-conv-row:hover {
+            background: color-mix(in srgb, currentColor 10%, transparent);
+        }
+        .vs-conv-row.is-active {
+            background: color-mix(in srgb, currentColor 14%, transparent);
+        }
+        .vs-conv-row.is-active:hover {
+            background: color-mix(in srgb, currentColor 20%, transparent);
+        }
+        .vs-conv-link {
+            flex: 1 1 auto;
+            min-width: 0;
+            display: block;
+            padding: 0.5rem 0.65rem;
+            color: inherit !important;
+            text-decoration: none !important;
+            font-size: 0.875rem;
+            line-height: 1.25;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .vs-conv-row.is-active .vs-conv-link {
+            font-weight: 500;
+        }
+        .vs-conv-del {
+            flex: 0 0 auto;
+            display: flex;
+            align-items: center;
             justify-content: center;
-            padding: 0;
-            color: rgba(49, 51, 63, 0.45);
-            border-color: transparent;
-            background: transparent;
+            width: 1.85rem;
+            height: 1.85rem;
+            margin-right: 0.2rem;
+            border-radius: 0.4rem;
+            color: inherit !important;
+            text-decoration: none !important;
+            font-size: 1.05rem;
+            line-height: 1;
+            opacity: 0;
+            transition: opacity 0.12s ease, background-color 0.12s ease,
+                        color 0.12s ease;
         }
-        .vs-delete-btn div[data-testid="stButton"] > button:hover {
-            color: #e03c3c;
-            border-color: transparent;
-            background: rgba(224, 60, 60, 0.07);
+        .vs-conv-row:hover .vs-conv-del {
+            opacity: 0.55;
         }
+        .vs-conv-del:hover {
+            opacity: 1 !important;
+            color: #ef4444 !important;
+            background: color-mix(in srgb, #ef4444 16%, transparent);
+        }
+
+        /* ---------- suggested answers label ---------- */
         .vs-suggested-answers-label {
-            color: rgba(49, 51, 63, 0.68);
             font-size: 0.875rem;
             font-weight: 600;
+            opacity: 0.7;
             margin: 0.75rem 0 0.35rem;
         }
         </style>
@@ -170,21 +369,49 @@ def check_db() -> bool:
         return False
 
 
-def get_conversation_dates() -> dict[str, str]:
-    """Fetch creation dates for all conversations."""
-    date_map: dict[str, str] = {}
+def _conversation_creation_dates() -> dict[UUID, datetime]:
+    """Fetch creation timestamps for all conversations."""
+    out: dict[UUID, datetime] = {}
     try:
         engine = get_engine()
         with engine.connect() as conn:
             result = conn.execute(text("SELECT id, created_at FROM conversations"))
             for row in result:
-                id_str = str(row.id)
-                # row.created_at is a datetime
-                date_str = row.created_at.strftime("%Y-%m-%d %H:%M")
-                date_map[id_str] = date_str
+                created = row.created_at
+                if isinstance(created, datetime):
+                    out[row.id] = created
     except Exception:
         pass
-    return date_map
+    return out
+
+
+_BUCKET_TODAY = "Today"
+_BUCKET_YESTERDAY = "Yesterday"
+_BUCKET_LAST_WEEK = "Previous 7 days"
+_BUCKET_EARLIER = "Earlier"
+_BUCKET_UNKNOWN = "Unknown date"
+_BUCKET_ORDER: tuple[str, ...] = (
+    _BUCKET_TODAY,
+    _BUCKET_YESTERDAY,
+    _BUCKET_LAST_WEEK,
+    _BUCKET_EARLIER,
+    _BUCKET_UNKNOWN,
+)
+
+
+def _bucket_for(created: datetime | None, now: datetime) -> str:
+    if created is None:
+        return _BUCKET_UNKNOWN
+    today = now.date()
+    created_date = created.date()
+    delta_days = (today - created_date).days
+    if delta_days <= 0:
+        return _BUCKET_TODAY
+    if delta_days == 1:
+        return _BUCKET_YESTERDAY
+    if delta_days <= 7:
+        return _BUCKET_LAST_WEEK
+    return _BUCKET_EARLIER
 
 
 def _conversation_exists(conv_id: UUID) -> bool:
@@ -230,6 +457,95 @@ def _clear_active_conversation() -> None:
     st.query_params.clear()
 
 
+def _render_sidebar(manager: ConversationManager) -> None:
+    with st.container(key="vs_new_chat"):
+        new_chat_clicked = st.button("+ New chat", key="new_chat_btn", use_container_width=True)
+    if new_chat_clicked:
+        try:
+            _set_active_conversation(manager.start_conversation())
+        except Exception:
+            st.error("Failed to start conversation")
+            st.stop()
+        st.rerun()
+
+    try:
+        convs = manager.list_conversations()
+    except Exception:
+        st.error("Failed to load history")
+        return
+
+    if not convs:
+        return
+
+    date_map = _conversation_creation_dates()
+    now = datetime.now()
+    active_id = st.session_state.get("conversation_id")
+
+    st.markdown(_build_conv_list_html(convs, date_map, now, active_id), unsafe_allow_html=True)
+
+
+def _build_conv_list_html(
+    convs: list[Any],
+    date_map: dict[UUID, datetime],
+    now: datetime,
+    active_id: UUID | None,
+) -> str:
+    """Render the conversation list as a single block of HTML.
+
+    Each row is a plain <a> link to ?conv=<uuid> with a small × link to
+    ?delete=<uuid>. Server-side, _handle_pending_actions intercepts
+    ?delete=... before any rendering and runs the deletion.
+    """
+    grouped: dict[str, list[Any]] = {}
+    for c in convs:
+        bucket = _bucket_for(date_map.get(c.id), now)
+        grouped.setdefault(bucket, []).append(c)
+
+    parts: list[str] = ['<div class="vs-conv-list">']
+    for bucket in _BUCKET_ORDER:
+        items = grouped.get(bucket)
+        if not items:
+            continue
+        parts.append(f'<div class="vs-bucket">{html.escape(bucket)}</div>')
+        for c in items:
+            title = c.title or "Untitled"
+            title_safe = html.escape(title, quote=True)
+            cid = str(c.id)
+            row_cls = "vs-conv-row is-active" if c.id == active_id else "vs-conv-row"
+            parts.append(
+                f'<div class="{row_cls}">'
+                f'<a class="vs-conv-link" href="?conv={cid}" '
+                f'title="{title_safe}" target="_self">{title_safe}</a>'
+                f'<a class="vs-conv-del" href="?delete={cid}" '
+                f'title="Delete conversation" target="_self" '
+                f'aria-label="Delete conversation">&times;</a>'
+                f"</div>"
+            )
+    parts.append("</div>")
+    return "".join(parts)
+
+
+def _handle_pending_actions(manager: ConversationManager) -> None:
+    """Handle ?delete=<uuid> from sidebar link clicks before any rendering."""
+    delete_raw = st.query_params.get("delete")
+    if not delete_raw:
+        return
+    try:
+        delete_id = UUID(delete_raw)
+    except (ValueError, TypeError):
+        del st.query_params["delete"]
+        return
+    try:
+        manager.delete_conversation(delete_id)
+    except Exception:
+        pass
+    if st.session_state.get("conversation_id") == delete_id:
+        _clear_active_conversation()
+    if "delete" in st.query_params:
+        del st.query_params["delete"]
+    st.rerun()
+
+
 def main() -> None:
     st.set_page_config(page_title="VentureScope")
     configure_logging(get_settings())
@@ -242,89 +558,65 @@ def main() -> None:
     pool = get_checkpointer_pool()
     manager = get_manager(pool)
 
-    # Sidebar
-    with st.sidebar:
-        if st.button("+ New chat", key="new_chat_btn"):
-            try:
-                _set_active_conversation(manager.start_conversation())
-            except Exception:
-                st.error("Failed to start conversation")
-                st.stop()
-            st.rerun()
+    _handle_pending_actions(manager)
 
-        st.subheader("Prior Conversations")
-        try:
-            convs = manager.list_conversations()
-            date_map = get_conversation_dates()
-            for c in convs:
-                title = c.title if c.title else "Untitled"
-                date_str = date_map.get(str(c.id), "Unknown")
-                label = f"{title} ({date_str})"
-                conv_col, delete_col = st.columns([0.76, 0.24], gap="small")
-                with conv_col:
-                    if st.button(label, key=f"conv_btn_{c.id}", use_container_width=True):
-                        _set_active_conversation(c.id)
-                        st.rerun()
-                with delete_col:
-                    st.markdown('<div class="vs-delete-btn">', unsafe_allow_html=True)
-                    clicked = st.button(
-                        "🗑", key=f"delete_conv_btn_{c.id}", use_container_width=True
-                    )
-                    st.markdown("</div>", unsafe_allow_html=True)
-                    if clicked:
-                        manager.delete_conversation(c.id)
-                        if st.session_state.get("conversation_id") == c.id:
-                            _clear_active_conversation()
-                        st.rerun()
-        except Exception:
-            st.error("Failed to load history")
+    with st.sidebar:
+        _render_sidebar(manager)
 
     # Main Area
     st.title("VentureScope")
 
-    # Reload-safe conversation resolution: prefer URL param (survives full reload)
-    # over session_state, then load the latest conversation before creating one.
-    if "conversation_id" not in st.session_state:
-        from_url = _read_conv_from_query()
-        if from_url is not None:
-            st.session_state["conversation_id"] = from_url
-        else:
-            try:
-                latest_id = manager.latest_conversation_id()
-                conversation_id = (
-                    latest_id if latest_id is not None else manager.start_conversation()
-                )
-                st.session_state["conversation_id"] = conversation_id
-                st.query_params["conv"] = str(conversation_id)
-            except Exception:
-                st.error("Failed to start conversation")
-                st.stop()
+    # URL is the source of truth for the active conversation: clicking an
+    # <a href="?conv=<uuid>"> in the sidebar should switch context. If the URL
+    # carries a valid conv id that differs from session_state, adopt it and
+    # clear per-turn scratch state. Otherwise fall back to session_state, then
+    # to the latest conversation, then to creating a new one.
+    from_url = _read_conv_from_query()
+    if from_url is not None and st.session_state.get("conversation_id") != from_url:
+        _set_active_conversation(from_url)
+    elif "conversation_id" not in st.session_state:
+        try:
+            latest_id = manager.latest_conversation_id()
+            conversation_id = latest_id if latest_id is not None else manager.start_conversation()
+            st.session_state["conversation_id"] = conversation_id
+            st.query_params["conv"] = str(conversation_id)
+        except Exception:
+            st.error("Failed to start conversation")
+            st.stop()
 
     conv_id = st.session_state["conversation_id"]
     if st.query_params.get("conv") != str(conv_id):
         st.query_params["conv"] = str(conv_id)
 
-    chat_tab, calculator_tab = st.tabs(["Chat", "Calculator"])
+    try:
+        history = manager.load_history(conv_id)
+    except Exception as e:
+        st.error(f"Error loading conversation: {e}")
+        st.stop()
+
+    has_user_messages = any(msg.role == "user" for msg in history.messages)
+
+    chat_tab: Any
+    calculator_tab: Any | None
+    if has_user_messages:
+        chat_tab, calculator_tab = st.tabs(["Chat", "Calculator"])
+    else:
+        chat_tab = st.container()
+        calculator_tab = None
 
     with chat_tab:
-        try:
-            history = manager.load_history(conv_id)
+        if not history.messages:
+            with st.chat_message("assistant"):
+                st.write(SEED_GREETING)
 
-            if not history.messages:
-                with st.chat_message("assistant"):
-                    st.write(SEED_GREETING)
+        for msg in history.messages:
+            with st.chat_message(msg.role):
+                st.write(msg.content)
 
-            for msg in history.messages:
-                with st.chat_message(msg.role):
-                    st.write(msg.content)
-
-            st.markdown(
-                f'<div data-testid="history-loaded" data-conversation-id="{conv_id}"></div>',
-                unsafe_allow_html=True,
-            )
-        except Exception as e:
-            st.error(f"Error loading conversation: {e}")
-            st.stop()
+        st.markdown(
+            f'<div data-testid="history-loaded" data-conversation-id="{conv_id}"></div>',
+            unsafe_allow_html=True,
+        )
 
         turn_in_flight = st.session_state.get("turn_in_flight", False)
         pending_prompt = st.session_state.get("pending_prompt")
@@ -341,15 +633,42 @@ def main() -> None:
                 st.session_state[id_key] = uuid4().hex
             client_msg_id = st.session_state[id_key]
 
+            with st.chat_message("assistant"):
+                progress_status = st.status(
+                    "Working on your request…", expanded=True, state="running"
+                )
+                with progress_status:
+                    progress_bar = st.progress(0.0)
+                    log_placeholder = st.empty()
+
+                log_lines: list[str] = []
+                total_steps = max(len(GRAPH_NODE_NAMES), 1)
+                completed_steps = 0
+
+                def _on_progress(node_name: str, updates: dict[str, Any]) -> None:
+                    nonlocal completed_steps
+                    label = _TURN_NODE_LABELS.get(node_name, node_name)
+                    progress_status.update(label=label, state="running")
+                    completed_steps += 1
+                    progress_bar.progress(min(completed_steps / total_steps, 1.0))
+                    new_lines = _format_progress_log(node_name, updates)
+                    if new_lines:
+                        log_lines.extend(new_lines)
+                        log_placeholder.markdown("\n".join(f"- {line}" for line in log_lines))
+
             try:
                 manager.handle_user_message(
                     conversation_id=conv_id,
                     text=pending_prompt,
                     client_message_id=client_msg_id,
+                    on_progress=_on_progress,
                 )
+                progress_status.update(label="Done", state="complete", expanded=False)
             except TurnInProgressError:
+                progress_status.update(label="Still working…", state="running")
                 st.warning("The previous response is still being prepared...")
             except ManagerError as e:
+                progress_status.update(label="Failed", state="error", expanded=True)
                 st.error(f"Error: {e}. Please try again.")
             finally:
                 st.session_state.pop(id_key, None)
@@ -365,10 +684,11 @@ def main() -> None:
                 _queue_prompt(prompt)
                 st.rerun()
 
-    with calculator_tab:
-        from venturescope.ui import render_calculator_panel
+    if calculator_tab is not None:
+        with calculator_tab:
+            from venturescope.ui import render_calculator_panel
 
-        render_calculator_panel()
+            render_calculator_panel(manager=manager, conversation_id=conv_id)
 
 
 if __name__ == "__main__":

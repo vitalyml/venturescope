@@ -25,6 +25,16 @@ def planner_thread_id(conversation_id: UUID) -> str:
 
 
 @dataclass(frozen=True)
+class SearchFinding:
+    """One past search the planner ran for the field it is now asking about."""
+
+    query: str
+    outcome: str
+    source_urls: list[str] = field(default_factory=list)
+    note: str | None = None
+
+
+@dataclass(frozen=True)
 class PlannerStepResult:
     """Result of one outer-turn planner invocation."""
 
@@ -36,6 +46,7 @@ class PlannerStepResult:
     aborted: bool = False
     soft_extraction_retry: bool = False
     dynamic_decompositions: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    recent_search_findings: list[SearchFinding] = field(default_factory=list)
 
 
 def _extract_interrupt_payload(result: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -165,6 +176,12 @@ def run_planner_step(
             if last_outcome in {"low_confidence", "no_data"}:
                 soft_extraction_retry = True
 
+    recent_search_findings = (
+        _recent_search_findings(attempts, target_field, target_component)
+        if target_field is not None
+        else []
+    )
+
     return PlannerStepResult(
         new_schema=new_schema,
         question_text=question_text,
@@ -174,7 +191,64 @@ def run_planner_step(
         aborted=aborted,
         soft_extraction_retry=soft_extraction_retry,
         dynamic_decompositions=dynamic_decompositions,
+        recent_search_findings=recent_search_findings,
     )
+
+
+def _recent_search_findings(
+    attempts: Mapping[str, Any] | None,
+    target_field: str,
+    target_component: str | None,
+    *,
+    max_findings: int = 4,
+) -> list[SearchFinding]:
+    if not attempts:
+        return []
+    keys: list[str] = [target_field]
+    if target_component is not None:
+        keys.insert(0, f"{target_field}#{target_component}")
+    seen_queries: set[str] = set()
+    findings: list[SearchFinding] = []
+    for key in keys:
+        bucket = attempts.get(key)
+        if not bucket:
+            continue
+        for raw in reversed(bucket):
+            action = (
+                getattr(raw, "action", None) if not isinstance(raw, Mapping) else raw.get("action")
+            )
+            if action != "search":
+                continue
+            query = (
+                getattr(raw, "query_or_question", None)
+                if not isinstance(raw, Mapping)
+                else raw.get("query_or_question")
+            )
+            if not query or query in seen_queries:
+                continue
+            outcome = (
+                getattr(raw, "outcome", None)
+                if not isinstance(raw, Mapping)
+                else raw.get("outcome")
+            )
+            urls_raw = (
+                getattr(raw, "source_urls", None)
+                if not isinstance(raw, Mapping)
+                else raw.get("source_urls")
+            )
+            note = getattr(raw, "note", None) if not isinstance(raw, Mapping) else raw.get("note")
+            seen_queries.add(query)
+            findings.append(
+                SearchFinding(
+                    query=str(query),
+                    outcome=str(outcome) if outcome else "unknown",
+                    source_urls=[str(u) for u in (urls_raw or []) if u],
+                    note=str(note) if note else None,
+                )
+            )
+            if len(findings) >= max_findings:
+                return findings
+    return findings
 
 
 __all__ = [
@@ -184,6 +258,7 @@ __all__ = [
     "planner_thread_id",
     "run_planner_step",
     "PlannerStepResult",
+    "SearchFinding",
     "BusinessIdea",
     "PlannerDecision",
     "FieldEvidence",
