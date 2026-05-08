@@ -19,6 +19,7 @@ from openai import OpenAI  # type: ignore[attr-defined]
 from pydantic import BaseModel, Field
 
 from venturescope.config import get_settings
+from venturescope.llm.client import LLMClient
 from venturescope.observability.logging import configure_logging
 from venturescope.router.classifier import is_reasoning_model
 from venturescope.router.config import DEFAULT_AGENT_MODEL, DEFAULT_CLASSIFIER_MODEL
@@ -439,6 +440,7 @@ def run_eval_case(
     error: str | None = None
     result: RouterResult | None = None
     session = None
+    llm_client = _to_llm_client(client)
 
     try:
         session = start_router_dialog(
@@ -448,7 +450,7 @@ def run_eval_case(
             **({"max_questions": max_questions} if max_questions is not None else {}),
         )
         while True:
-            step = continue_router_dialog(session, client=client)
+            step = continue_router_dialog(session, client=llm_client)
             session = step.session
             if step.result is not None:
                 result = step.result
@@ -459,7 +461,7 @@ def run_eval_case(
                 break
 
             answer = answer_provider(step.question)
-            step = continue_router_dialog(session, answer, client=client)
+            step = continue_router_dialog(session, answer, client=llm_client)
             session = step.session
             if step.result is not None:
                 result = step.result
@@ -739,6 +741,24 @@ def _openai_client(client: Any | None) -> Any:
     if not settings.openai_api_key:
         raise RuntimeError(OPENAI_API_KEY_ERROR)
     return OpenAI(api_key=settings.openai_api_key)
+
+
+def _to_llm_client(raw: Any) -> LLMClient:
+    """Wrap a raw openai.OpenAI in OpenAIClient so the router gets a proper LLMClient.
+
+    If raw already satisfies LLMClient (has complete_with_tools), returns it as-is.
+    """
+    if hasattr(raw, "complete_with_tools"):
+        return raw  # type: ignore[return-value]
+    from venturescope.llm.openai_client import OpenAIClient
+
+    settings = get_settings()
+    return OpenAIClient(
+        model=settings.openai_model,
+        api_key=None,
+        timeout=settings.openai_timeout_s,
+        openai_client=raw,
+    )
 
 
 def _find_project_root() -> Path:

@@ -1,18 +1,7 @@
-"""Optional customer dynamics parameters."""
+"""Compatibility export for customer dynamics parameters."""
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from venturescope.contracts.customer_dynamics import CustomerDynamics
 
-from venturescope.schema.base import Parameter
-
-
-class CustomerDynamics(BaseModel):
-    acquisition_cost_per_customer: Parameter[float] = Field(
-        default_factory=lambda: Parameter[float]()
-    )
-    monthly_retention_rate: Parameter[float] = Field(default_factory=lambda: Parameter[float]())
-    monthly_churn_rate: Parameter[float] = Field(default_factory=lambda: Parameter[float]())
-    avg_customer_lifetime_months: Parameter[float] = Field(
-        default_factory=lambda: Parameter[float]()
-    )
+__all__ = ["CustomerDynamics"]

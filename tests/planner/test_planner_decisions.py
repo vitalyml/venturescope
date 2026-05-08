@@ -13,7 +13,9 @@ from venturescope.planner.agent import (
     _capex_sanity,
     _currency_mismatch,
     _merge_evidence_into_state,
+    calculate_node,
     plan_node,
+    search_node,
 )
 from venturescope.planner.config import PlannerSettings, get_planner_settings
 from venturescope.planner.schema import (
@@ -25,6 +27,7 @@ from venturescope.planner.schema import (
 )
 from venturescope.planner.schema_adapter import empty_schema_for_profile, merge_evidence
 from venturescope.schema.base import SourceType
+from venturescope.schema.profiles import load_profile
 
 
 @pytest.fixture(autouse=True)
@@ -61,20 +64,45 @@ def _idea(currency: str = "USD", capex_cap: float | None = None) -> BusinessIdea
 
 
 def _empty_state(idea: BusinessIdea | None = None) -> State:
+    # Pre-populate sentinel decompositions for the subscription profile's
+    # requires-components paths so plan_node's proactive-decomposition step
+    # doesn't consume scripted FakeLLM responses meant for the planner itself.
+    from venturescope.calculators.subscription_recurring import REQUIRES_COMPONENTS_PATHS
+
+    sentinel_decomps: dict[str, list[dict[str, Any]]] = {
+        path: [{"key": "main", "label": path.split(".")[-1], "web_query": None}]
+        for path in REQUIRES_COMPONENTS_PATHS
+    }
     return State(
         idea=idea or _idea(),
         schema=empty_schema_for_profile({"name": "subscription_recurring"}),
         profile_name="subscription_recurring",
         terminology={},
         critical_parameters=[],
+        dynamic_decompositions=sentinel_decomps,
         decision=None,
         last_observation=None,
         last_user_answer=None,
         notes=[],
         attempts={},
+        calculation_attempts=0,
+        last_calculation_status=None,
+        last_calculation_errors=[],
         iterations=0,
         status="running",
     )
+
+
+def _state_with_profile(name: str = "subscription_recurring") -> State:
+    profile = load_profile(name)
+    state = _empty_state()
+    state["schema"] = empty_schema_for_profile(profile)
+    state["profile_name"] = name
+    state["terminology"] = dict(profile.get("terminology", {}))
+    state["critical_parameters"] = list(profile.get("critical_parameters", []))
+    # _empty_state already pre-populates sentinel decompositions for the
+    # subscription_recurring requires-components paths.
+    return state
 
 
 def _filled_evidence(value: float, **kw: Any) -> FieldEvidence:
@@ -99,7 +127,7 @@ def _iter_leaves(obj: Any, prefix: str = "") -> Iterator[tuple[str, dict[str, An
             yield from _iter_leaves(v, f"{prefix}[{i}]")
 
 
-def test_plan_node_finishes_when_schema_complete(install_fake_llm: Any) -> None:
+def test_plan_node_calculates_subscription_before_finish(install_fake_llm: Any) -> None:
     state = _empty_state()
     schema = state["schema"]
     for _path, leaf in list(_iter_leaves(schema)):
@@ -113,8 +141,21 @@ def test_plan_node_finishes_when_schema_complete(install_fake_llm: Any) -> None:
     out = plan_node(state)
     decision = out["decision"]
     assert isinstance(decision, PlannerDecision)
-    assert decision.action == "finish"
+    assert decision.action == "calculate"
     assert out["status"] == "running"
+
+
+def test_calculate_node_records_blocked_result_for_missing_inputs() -> None:
+    state = _empty_state()
+
+    out = calculate_node(state)
+
+    assert out["last_calculation_status"] == "BLOCKED"
+    assert out["calculation_attempts"] == 1
+    assert out["last_calculation_errors"]
+    computed = out["schema"]["computed"]["subscription_recurring"]
+    assert computed["status"] == "BLOCKED"
+    assert computed["calculation_context"]["input_revision"] == state["schema"]["input_revision"]
 
 
 def test_plan_node_search_cap_forces_ask_user(install_fake_llm: Any) -> None:
@@ -146,6 +187,91 @@ def test_plan_node_search_cap_forces_ask_user(install_fake_llm: Any) -> None:
     assert decision.target_field == target
     assert decision.user_question is not None
     assert "couldn't find reliable data" in decision.user_question.lower()
+
+
+def test_plan_node_redirects_direct_ask_for_derived_field_to_component(
+    install_fake_llm: Any,
+) -> None:
+    # When a dynamic decomposition already exists for a field, the planner
+    # uses the recipe rather than the LLM's aggregate ask.
+    state = _state_with_profile("subscription_recurring")
+    target = "revenue_streams[0].variable_cost_per_unit"
+    state["dynamic_decompositions"][target] = [
+        {"key": "platform_fee", "label": "Platform fee", "web_query": "app store fee"},
+        {"key": "servicing_cost", "label": "Servicing cost per subscriber", "web_query": None},
+    ]
+    aggregate_question = PlannerDecision(
+        action="ask_user",
+        target_field=target,
+        user_question="What variable cost per subscriber should we assume?",
+        reasoning="bad aggregate question",
+    )
+    install_fake_llm(FakeLLMClient(structured_responses=[aggregate_question]))
+
+    out = plan_node(state)
+    decision = out["decision"]
+
+    assert decision.action == "search"
+    assert decision.target_field == target
+    assert decision.target_component == "platform_fee"
+    assert "variable cost per subscriber" not in (decision.user_question or "").lower()
+
+
+def test_plan_node_after_blocked_search_fallback_asks_component_question() -> None:
+    state = _state_with_profile("subscription_recurring")
+    target = "revenue_streams[0].variable_cost_per_unit"
+    state["dynamic_decompositions"][target] = [
+        {"key": "platform_fee", "label": "Platform fee", "web_query": "app store fee"},
+        {"key": "servicing_cost", "label": "Servicing cost per subscriber", "web_query": None},
+    ]
+    state["last_calculation_status"] = "BLOCKED"
+    state["last_calculation_errors"] = [f"{target} requires components but source is USER"]
+    state["attempts"][f"{target}#platform_fee"] = [
+        Attempt(
+            iteration=1,
+            action="search",
+            target_field=target,
+            target_component="platform_fee",
+            query_or_question="app store fee",
+            outcome="no_data",
+        )
+    ]
+
+    out = plan_node(state)
+    decision = out["decision"]
+
+    assert decision.action == "ask_user"
+    assert decision.target_field == target
+    assert decision.target_component == "platform_fee"
+    assert decision.user_question is not None
+    assert "platform" in decision.user_question.lower()
+    assert "variable cost per subscriber" not in decision.user_question.lower()
+
+
+def test_search_node_records_no_data_when_search_is_unconfigured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from venturescope.planner.search import NoopSearch
+
+    monkeypatch.setattr(planner_agent, "_search", lambda: NoopSearch())
+
+    state = _state_with_profile("subscription_recurring")
+    target = "revenue_streams[0].variable_cost_per_unit"
+    state["iterations"] = 1
+    state["decision"] = PlannerDecision(
+        action="search",
+        target_field=target,
+        target_component="platform_fee_pct",
+        search_query="app store subscription commission",
+    )
+
+    out = search_node(state)
+
+    assert out["last_observation"] is None
+    bucket = out["attempts"][f"{target}#platform_fee_pct"]
+    assert bucket[-1].action == "search"
+    assert bucket[-1].outcome == "no_data"
+    assert bucket[-1].target_component == "platform_fee_pct"
 
 
 def test_low_confidence_evidence_rejected_no_merge() -> None:
@@ -193,6 +319,77 @@ def test_merge_evidence_numeric_merge_into_revenue_stream() -> None:
     leaf = new_schema["revenue_streams"][0]["price_per_unit"]
     assert leaf["value"] == pytest.approx(49.0)
     assert leaf["unit"] == "USD/month"
+    assert leaf["currency"] == "USD"
+    assert leaf["status"] == "FOUND"
+    assert out["last_user_answer"] is None
+    assert out["attempts"][target][-1].outcome == "filled"
+
+
+def test_merge_component_evidence_composes_subscription_variable_cost() -> None:
+    state = _state_with_profile("subscription_recurring")
+    variable_cost_target = "revenue_streams[0].variable_cost_per_unit"
+    state["dynamic_decompositions"] = {
+        variable_cost_target: [
+            {"key": "platform_fee", "label": "Platform fee", "web_query": None},
+            {"key": "payment_processing_fee", "label": "Payment processing fee", "web_query": None},
+            {"key": "servicing_cost", "label": "Servicing cost per subscriber", "web_query": None},
+        ]
+    }
+    state["iterations"] = 1
+
+    for component, value in [
+        ("platform_fee", 3.0),
+        ("payment_processing_fee", 0.0),
+        ("servicing_cost", 1.0),
+    ]:
+        out = _merge_evidence_into_state(
+            state,
+            variable_cost_target,
+            _filled_evidence(value, unit="money/month", source=SourceType.USER),
+            source_action="ask_user",
+            query_or_question=f"question for {component}",
+            target_component=component,
+            clear_user_answer=True,
+        )
+        state["schema"] = out["schema"]
+        state["attempts"] = out["attempts"]
+
+    leaf = state["schema"]["revenue_streams"][0]["variable_cost_per_unit"]
+    assert leaf["value"] == pytest.approx(4.0)
+    assert leaf["unit"] == "money/month"
+    assert leaf["source"] == "CALCULATED"
+    assert leaf["status"] == "CALCULATED"
+    assert [component["key"] for component in leaf["components"]] == [
+        "platform_fee",
+        "payment_processing_fee",
+        "servicing_cost",
+    ]
+
+
+def test_merge_evidence_allows_zero_active_subscribers() -> None:
+    state = _empty_state()
+    target = "revenue_streams[0].units_per_month_initial"
+    state["decision"] = PlannerDecision(
+        action="ask_user",
+        target_field=target,
+        user_question="How many active subscribers do you expect to have at launch?",
+    )
+    state["iterations"] = 1
+    evidence = _filled_evidence(0.0, unit="subscribers", source=SourceType.USER)
+
+    out = _merge_evidence_into_state(
+        state,
+        target,
+        evidence,
+        source_action="ask_user",
+        query_or_question="How many active subscribers do you expect to have at launch?",
+        clear_user_answer=True,
+    )
+
+    new_schema = out["schema"]
+    leaf = new_schema["revenue_streams"][0]["units_per_month_initial"]
+    assert leaf["value"] == pytest.approx(0.0)
+    assert leaf["unit"] == "subscribers"
     assert leaf["status"] == "FOUND"
     assert out["last_user_answer"] is None
     assert out["attempts"][target][-1].outcome == "filled"

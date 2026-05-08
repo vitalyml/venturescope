@@ -86,7 +86,8 @@ def _attempts_block(attempts: dict[str, list[Attempt]]) -> str:
         for a in history:
             q = a.query_or_question or ""
             q = (q[:120] + "…") if len(q) > 120 else q
-            lines.append(f"    [iter={a.iteration}] {a.action} → {a.outcome} | {q}")
+            component = f"#{a.target_component}" if a.target_component else ""
+            lines.append(f"    [iter={a.iteration}] {a.action}{component} → {a.outcome} | {q}")
     return "\n".join(lines)
 
 
@@ -115,9 +116,12 @@ def planner_prompt(
     max_iters: int,
     field_sources: dict[str, str],
     missing: list[str],
+    acquisition_tasks: list[str] | None = None,
     profile_name: str = "",
     terminology: dict[str, str] | None = None,
     critical_parameters: list[str] | None = None,
+    last_calculation_status: str | None = None,
+    last_calculation_errors: list[str] | None = None,
 ) -> tuple[str, str]:
     system = """You are a research planner for a business feasibility analysis. The ReAct loop \
 collects RAW INPUTS only into a BusinessSchema (dotted/indexed paths like \
@@ -125,10 +129,19 @@ collects RAW INPUTS only into a BusinessSchema (dotted/indexed paths like \
 (margin, breakeven, payback) are computed deterministically downstream — do NOT try to \
 fill them.
 
-NOTE: web search is currently unavailable; treat all source='web' fields as 'either' and \
-prefer ask_user.
+Canonical schema fields are calculator-facing model inputs, not necessarily user-facing \
+questions. When an open acquisition task names a component for a derived field, ask/search \
+for that component in business language and do not ask the user for the aggregate field.
 
-=== Decide ONE action ===
+=== Source-driven action selection ===
+For every missing field, choose the action based on its source label:
+- source="web"    → ALWAYS pick "search" first. Only fall back to "ask_user" after one \
+search attempt has failed (low_confidence / no_data outcome on the same target_field).
+- source="either" → Pick "search" first. Fall back to "ask_user" after one failed search.
+- source="user"   → Pick "ask_user". Do not search.
+Do NOT ask the user about a "web" or "either" field before attempting a search at least once.
+
+=== Action descriptions ===
 - "search": research a missing field on the web. Set target_field (dotted path) and \
 search_query. The query MUST include the location and the currency code or local term \
 (so results return prices in the right currency). Do NOT hardcode any year unless trend \
@@ -142,7 +155,13 @@ one failed web search. Use the profile terminology (when provided) for natural-s
 labels, but target_field MUST always be the dotted path. Do not anchor the user with example \
 numbers or canned options unless the field is genuinely categorical and there are only a few \
 natural choices.
+- "calculate": run the deterministic calculator when the profile has one and inputs look \
+sufficient. Do not emit this for unsupported profiles.
 - "finish": all needed fields are filled OR remaining gaps are user-only and have been asked.
+
+If the last calculator status is BLOCKED, use its errors to decide the next missing input. \
+When asking the user after BLOCKED, explicitly say that the financial model was already \
+attempted and still needs the requested input.
 
 Most ask_user questions should be open-ended. suggested_answers should usually be an empty \
 list. Only emit suggested_answers when a short fixed-choice list is genuinely helpful, such as \
@@ -153,8 +172,18 @@ Return only the structured decision."""
 
     notes_block = "\n".join(f"- {n}" for n in notes[-5:]) if notes else "(no notes yet)"
     sources_block = "\n".join(f"- {f}: source={s}" for f, s in field_sources.items())
+    acquisition_block = (
+        "\n".join(f"- {task}" for task in acquisition_tasks)
+        if acquisition_tasks
+        else "(no open component tasks)"
+    )
     profile_block = _profile_context_block(
         profile_name, terminology or {}, critical_parameters or []
+    )
+    calculation_errors = last_calculation_errors or []
+    calculation_block = (
+        f"last_calculation_status: {last_calculation_status or '(not attempted)'}\n"
+        f"last_calculation_errors: {calculation_errors or '(none)'}"
     )
 
     user = f"""=== Business idea ===
@@ -170,6 +199,12 @@ Return only the structured decision."""
 {_schema_block(schema_dict)}
 
 Missing fields: {missing}
+
+Open acquisition component tasks:
+{acquisition_block}
+
+=== Calculator feedback ===
+{calculation_block}
 
 === Attempt history ===
 {_attempts_block(attempts)}
@@ -201,6 +236,8 @@ will reject it).
 - Freshness: prefer the result with the most recent published_date. If multiple results give \
 different values, prefer the most recent and most authoritative source.
 - Range: if a range is given, use the midpoint.
+- PERCENT COMPONENTS: if Field meaning includes value_kind=percent, store percentage values \
+as 0-100, not decimal fractions. For example, "1%" becomes 1.0 and "30%" becomes 30.0.
 - Unit: include a unit string like "{idea.currency}/month", "{idea.currency}", "units/month", \
 or whatever fits the field.
 - Source: copy the source URL and published_date verbatim if present.
@@ -221,6 +258,51 @@ Field meaning: {field_doc}
     return system, user
 
 
+def observer_multi_component_prompt(
+    idea: BusinessIdea,
+    target_field: str,
+    field_doc: str,
+    user_answer: str,
+    components: list[tuple[str, str]],
+) -> tuple[str, str]:
+    """Prompt for extracting values for several components from a single user message.
+
+    ``components`` is a list of ``(key, label)`` pairs. The model should return one
+    entry per key it can find a numeric value for; absent components must be
+    omitted (not zero-filled).
+    """
+    component_lines = "\n".join(f"- key={key}: {label}" for key, label in components)
+    system = f"""Parse the user's free-text answer into per-component numeric values.
+
+The user was asked about a composite parameter that has been broken into several \
+sub-components. The user may answer for one component, several, or all of them in a \
+single message — extract every numeric value that maps to one of the provided keys.
+
+=== Rules ===
+- For each component the user provided a value for, return one entry with:
+  * key — exactly one of the provided keys, copied verbatim
+  * value — numeric (int or float) in {idea.currency}
+  * confidence — "high" if the user named the component clearly, "medium" if you had \
+to infer the mapping, "low" if uncertain
+- DO NOT invent components that aren't in the provided list.
+- DO NOT include components the user didn't mention — leave them out entirely.
+- ZERO IS A VALID ANSWER — "0", "$0", "zero", "none", "n/a" → value=0, confidence="high".
+- If the user wrote a different currency, convert if obvious; otherwise omit that component.
+- If the answer is unparseable or refuses to answer ("don't know", "skip"), return an \
+empty list.
+
+Return only the structured object."""
+    user = (
+        "=== Context ===\n"
+        f"{_idea_block(idea)}\n"
+        f"Target field (dotted path): {target_field}\n"
+        f"Field meaning: {field_doc}\n\n"
+        f"Components to extract (key — label):\n{component_lines}\n\n"
+        f'User answer: "{user_answer}"'
+    )
+    return system, user
+
+
 def observer_user_answer_prompt(
     idea: BusinessIdea,
     target_field: str,
@@ -233,12 +315,23 @@ def observer_user_answer_prompt(
 - If the target field is numeric, return a numeric value (int or float). Currency-sensitive \
 numeric fields must be in {idea.currency}. If the user wrote a different currency, convert if \
 obvious; otherwise return value=0 with confidence="low" and a note.
+- FRACTION FIELDS — any field whose path contains "_rate", "_fraction", or "_tax_rate" \
+(e.g. churn_rate, effective_tax_rate) must be stored as a decimal fraction between 0 and 1. \
+If the user gives "3" meaning 3%, store 0.03. If the user gives "97" meaning 97%, store 0.97. \
+If the user already gives a value between 0 and 1 (e.g. "0.97"), keep it as-is.
+- PERCENT COMPONENTS — if Field meaning includes value_kind=percent, store percentage values \
+as 0-100, not decimal fractions. This overrides fraction-field handling for acquisition \
+components: "1%" becomes 1.0 and "30%" becomes 30.0.
 - If the target field is textual or categorical, return a short normalized string value copied \
 from the user's answer. For such fields, leave unit=None.
+- ZERO IS A VALID ANSWER — if the user writes "0", "$0", "zero", "none", "N/A", \
+"not applicable", or any equivalent, return value=0, confidence="high". \
+Do NOT mark this as low confidence.
 - Set source_url=None, source_date=today ({idea.today.isoformat()}), confidence="high" \
 unless the user expressed uncertainty.
-- If the user declined to answer or the answer is unparseable, return value=0, \
-confidence="low", note explaining.
+- If the user explicitly refuses to answer (e.g. "I don't know", "skip", "no idea") \
+or the answer is completely unparseable gibberish, return value=0, confidence="low", \
+note explaining.
 
 Return only a single FieldEvidence object."""
 
@@ -284,6 +377,7 @@ Iteration: {iterations}/{max_iters}"""
 __all__ = [
     "PROFILE_FIELD_DOCS",
     "field_doc_for",
+    "observer_multi_component_prompt",
     "observer_prompt",
     "observer_user_answer_prompt",
     "planner_prompt",

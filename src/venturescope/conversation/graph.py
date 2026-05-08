@@ -14,6 +14,13 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from venturescope.config import get_settings
+from venturescope.contracts import (
+    BusinessDocument,
+    BusinessSchemaPatch,
+    FieldPatch,
+    SchemaActor,
+    apply_schema_patch,
+)
 from venturescope.extraction.prompts import PromptBuilder
 from venturescope.llm.client import LLMClient
 from venturescope.llm.factory import build_llm
@@ -30,7 +37,7 @@ SOFT_NOTICE_PREFIX = "I couldn't fully parse that — let's try again. "
 
 logger = get_logger(__name__)
 
-CompiledConversationGraph = CompiledStateGraph[
+type CompiledConversationGraph = CompiledStateGraph[
     ConversationState,
     None,
     ConversationState,
@@ -108,10 +115,9 @@ def build_graph(
             return updates
 
         logger.info(
-            "router rationale: profile={} confidence={} rationale={}",
+            "router rationale: profile={} confidence={}",
             routing_result.profile_name,
             routing_result.confidence,
-            routing_result.rationale,
         )
 
         idea = _build_business_idea(state)
@@ -121,6 +127,10 @@ def build_graph(
                 "detected_profile_confidence": routing_result.confidence,
                 "router_session": None,
                 "router_rationale": routing_result.rationale,
+                "new_schema": _apply_router_profile_patch(
+                    state.prior_schema,
+                    routing_result.profile_name,
+                ),
                 "business_idea": idea,
                 "planner_initialized": False,
             }
@@ -145,9 +155,10 @@ def build_graph(
                 conversation_id=state.conversation_id,
                 idea=idea,
                 profile=profile,
-                prior_schema=None,
+                prior_schema=_active_schema(state),
                 user_message=None,
                 previous_target_field=state.planner_target_field,
+                prior_dynamic_decompositions=state.planner_dynamic_decompositions or None,
             )
         else:
             result = run_planner_step(
@@ -165,17 +176,26 @@ def build_graph(
             "planner_initialized": True,
             "planner_target_field": result.target_field,
             "suggested_answers": list(result.suggested_answers),
+            # Persist decompositions so they survive an abort+rebootstrap.
+            "planner_dynamic_decompositions": dict(result.dynamic_decompositions),
         }
 
         if result.finalized:
             updates["status"] = "finalized"
             updates["assistant_reply"] = _compose_finalized_reply(profile, result.new_schema)
         elif result.aborted:
+            # Reset planner so the next user message triggers a fresh bootstrap
+            # rather than leaving the conversation stuck. Decompositions are
+            # preserved on conversation state and replayed on bootstrap.
             updates["status"] = "failed"
+            updates["planner_initialized"] = False
+            updates["planner_target_field"] = None
             updates["assistant_reply"] = (
                 "I couldn't gather enough information to complete the analysis."
             )
         else:
+            if state.status == "failed":
+                updates["status"] = "active"
             short = _short_name(result.target_field) or result.target_field or ""
             reply = result.question_text or PromptBuilder().build_question_text(
                 dict(profile),
@@ -236,6 +256,30 @@ def _coerce_state_input(
         payload["conversation_id"] = UUID(thread_id)
 
     return payload
+
+
+def _active_schema(state: ConversationState) -> dict[str, Any]:
+    if isinstance(state.new_schema, dict):
+        return state.new_schema
+    return state.prior_schema if isinstance(state.prior_schema, dict) else {}
+
+
+def _apply_router_profile_patch(
+    prior_schema: Mapping[str, Any] | None,
+    profile_name: str,
+) -> dict[str, Any]:
+    base_schema = prior_schema or BusinessDocument.empty().model_dump(mode="json")
+    result = apply_schema_patch(
+        base_schema,
+        BusinessSchemaPatch(
+            actor=SchemaActor.ROUTER,
+            changes=[FieldPatch(path="active_profile_name", payload=profile_name)],
+            reason="router selected active business profile",
+        ),
+    )
+    if not result.accepted:
+        raise RuntimeError(f"router profile schema patch rejected: {result.rejected_reason}")
+    return result.new_document.model_dump(mode="json")
 
 
 def _build_business_idea(state: ConversationState) -> BusinessIdea:
@@ -332,7 +376,27 @@ def _compose_finalized_reply(profile: Mapping[str, Any], schema: Mapping[str, An
     if not bullets:
         bullets.append("- No structured parameters were collected.")
 
-    return f"Profile: {display_name}. Key parameters collected:\n" + "\n".join(bullets)
+    reply = f"Profile: {display_name}. Key parameters collected:\n" + "\n".join(bullets)
+    if _has_current_successful_subscription_calculation(schema):
+        reply += "\n\nFinancial model calculated. Report generation is not implemented yet."
+    return reply
+
+
+def _has_current_successful_subscription_calculation(schema: Mapping[str, Any] | None) -> bool:
+    if not schema:
+        return False
+    computed = schema.get("computed")
+    if not isinstance(computed, Mapping):
+        return False
+    subscription = computed.get("subscription_recurring")
+    if not isinstance(subscription, Mapping):
+        return False
+    if subscription.get("status") != "SUCCESS":
+        return False
+    context = subscription.get("calculation_context")
+    if not isinstance(context, Mapping):
+        return False
+    return context.get("input_revision") == schema.get("input_revision")
 
 
 def _build_unresolved_router_reply(

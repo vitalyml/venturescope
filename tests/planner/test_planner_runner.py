@@ -73,8 +73,8 @@ def _idea() -> BusinessIdea:
     )
 
 
-def _profile() -> dict[str, Any]:
-    return load_profile("subscription_recurring")
+def _profile(name: str = "subscription_recurring") -> dict[str, Any]:
+    return load_profile(name)
 
 
 def _ask_decision(target: str, question: str) -> PlannerDecision:
@@ -133,7 +133,7 @@ def test_run_planner_step_happy_path_returns_question(install_fake_llm: Any) -> 
             graph,
             conversation_id=conversation_id,
             idea=_idea(),
-            profile=_profile(),
+            profile=_profile("generic"),
             prior_schema=None,
             user_message=None,
             previous_target_field=None,
@@ -173,7 +173,7 @@ def test_restart_safety(install_fake_llm: Any) -> None:
             graph1,
             conversation_id=conversation_id,
             idea=_idea(),
-            profile=_profile(),
+            profile=_profile("generic"),
             prior_schema=None,
             user_message=None,
             previous_target_field=None,
@@ -192,7 +192,7 @@ def test_restart_safety(install_fake_llm: Any) -> None:
         assert snapshot is not None
         values = dict(snapshot.values)
         assert values.get("idea") is not None
-        assert values.get("profile_name") == "subscription_recurring"
+        assert values.get("profile_name") == "generic"
 
         second = run_planner_step(
             graph2,
@@ -237,7 +237,7 @@ def test_run_planner_step_finalizes_when_planner_decides_finish(
             graph,
             conversation_id=conversation_id,
             idea=_idea(),
-            profile=_profile(),
+            profile=_profile("generic"),
             prior_schema=None,
             user_message=None,
             previous_target_field=None,

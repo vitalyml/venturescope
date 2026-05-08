@@ -35,6 +35,7 @@ class PlannerStepResult:
     finalized: bool = False
     aborted: bool = False
     soft_extraction_retry: bool = False
+    dynamic_decompositions: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
 
 def _extract_interrupt_payload(result: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -57,6 +58,13 @@ def _last_attempt_outcome(
         return None
     bucket = attempts.get(target_field)
     if not bucket:
+        prefix = f"{target_field}#"
+        component_keys = sorted(
+            key for key in attempts if isinstance(key, str) and key.startswith(prefix)
+        )
+        if component_keys:
+            bucket = attempts.get(component_keys[-1])
+    if not bucket:
         return None
     last = bucket[-1]
     outcome = getattr(last, "outcome", None)
@@ -76,18 +84,27 @@ def run_planner_step(
     prior_schema: dict[str, Any] | None,
     user_message: str | None,
     previous_target_field: str | None,
+    prior_dynamic_decompositions: Mapping[str, list[dict[str, Any]]] | None = None,
 ) -> PlannerStepResult:
     """Drive one outer-turn step of the planner subgraph.
 
-    First call after profile detection: pass ``idea`` and ``profile`` with
-    ``prior_schema=None`` and ``user_message=None``. Subsequent calls pass
+    First call after profile detection: pass ``idea`` and ``profile``; optional
+    ``prior_schema`` is used as the bootstrap BusinessDocument. Subsequent calls pass
     ``user_message`` (the user's reply to the prior ask_user interrupt) and
     leave ``idea``/``profile`` as ``None``.
+
+    ``prior_dynamic_decompositions`` carries decompositions across an abort+rebootstrap
+    so the user's component-level progress is not erased.
     """
     config: dict[str, Any] = {"configurable": {"thread_id": planner_thread_id(conversation_id)}}
 
-    if idea is not None and prior_schema is None:
-        bootstrap_state = initial_state(idea, profile)
+    if idea is not None:
+        bootstrap_state = initial_state(
+            idea,
+            profile,
+            prior_schema=prior_schema,
+            prior_dynamic_decompositions=prior_dynamic_decompositions,
+        )
         result = graph.invoke(bootstrap_state, config=config)
     elif user_message is not None:
         result = graph.invoke(Command(resume=user_message), config=config)
@@ -107,6 +124,9 @@ def run_planner_step(
     new_schema: dict[str, Any] = result.get("schema") or snapshot_values.get("schema") or {}
     attempts = result.get("attempts") or snapshot_values.get("attempts") or {}
     status = result.get("status") or snapshot_values.get("status") or "running"
+    dynamic_decompositions: dict[str, list[dict[str, Any]]] = dict(
+        result.get("dynamic_decompositions") or snapshot_values.get("dynamic_decompositions") or {}
+    )
 
     question_text: str | None = None
     suggested_answers: list[str] = []
@@ -114,9 +134,11 @@ def run_planner_step(
     finalized = False
     aborted = False
 
+    target_component: str | None = None
     if interrupt_payload is not None:
         question_text = interrupt_payload.get("question")
         target_field = interrupt_payload.get("field")
+        target_component = interrupt_payload.get("component")
         raw_suggestions = interrupt_payload.get("suggested_answers") or []
         suggested_answers = [str(s) for s in raw_suggestions]
     else:
@@ -131,9 +153,17 @@ def run_planner_step(
         and previous_target_field is not None
         and target_field == previous_target_field
     ):
-        last_outcome = _last_attempt_outcome(attempts, target_field)
-        if last_outcome in {"low_confidence", "no_data"}:
-            soft_extraction_retry = True
+        # For composite fields (components), check only the specific component being asked —
+        # not the alphabetically last one — to avoid false retries when moving between components.
+        specific_key = f"{target_field}#{target_component}" if target_component else target_field
+        bucket = attempts.get(specific_key) if attempts else None
+        if bucket:
+            last = bucket[-1]
+            last_outcome = getattr(last, "outcome", None)
+            if last_outcome is None and isinstance(last, Mapping):
+                last_outcome = last.get("outcome")
+            if last_outcome in {"low_confidence", "no_data"}:
+                soft_extraction_retry = True
 
     return PlannerStepResult(
         new_schema=new_schema,
@@ -143,6 +173,7 @@ def run_planner_step(
         finalized=finalized,
         aborted=aborted,
         soft_extraction_retry=soft_extraction_retry,
+        dynamic_decompositions=dynamic_decompositions,
     )
 
 

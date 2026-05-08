@@ -15,6 +15,8 @@ VentureScope is a Poetry-managed Python 3.12 Streamlit app for explainable start
 ├── src/venturescope/app.py          # Streamlit runtime entry point
 ├── src/venturescope/config.py       # cached Settings from .env + env vars
 ├── src/venturescope/conversation/   # SQL/graph orchestration boundary
+├── src/venturescope/contracts/      # canonical BusinessDocument + patch ownership
+├── src/venturescope/calculators/    # deterministic financial calculators
 ├── src/venturescope/planner/        # nested planner subgraph; own AGENTS.md
 ├── src/venturescope/router/         # agent/classifier routing subsystem; own AGENTS.md
 ├── src/venturescope/db/             # SQLAlchemy public-schema models/repos
@@ -35,11 +37,13 @@ VentureScope is a Poetry-managed Python 3.12 Streamlit app for explainable start
 | Add config | `src/venturescope/config.py`, `.env.example` | Use `VENTURESCOPE_` prefix except `OPENAI_API_KEY`. |
 | Change chat flow | `src/venturescope/conversation/graph.py` | Outer graph is intentionally linear: route -> planner -> persist. |
 | Change turn persistence | `src/venturescope/conversation/manager.py`, `src/venturescope/db/repositories.py` | Manager choreographs sessions, idempotency, graph call, reply/snapshot persistence. |
-| Change planner behavior | `src/venturescope/planner/agent.py`, `src/venturescope/planner/runner.py` | Nested graph owns iterative extraction and user-question interrupts. |
+| Change planner behavior | `src/venturescope/planner/agent.py`, `src/venturescope/planner/__init__.py` | Nested graph owns acquisition, calculator action loop, and user-question interrupts. |
 | Add planner search | `src/venturescope/planner/search.py` | `NoopSearch` currently raises; implement `SearchProtocol` before enabling search actions. |
+| Change business document contract | `src/venturescope/contracts/IMPLEMENTATION.md`, `docs/adr/adr-0002-business-document-contracts.md` | Read these before changing `BusinessDocument`, `Parameter`, computed metrics, profile policy, or patching. |
+| Change calculators | `src/venturescope/calculators/` | Deterministic calculators write `computed.*` through `SchemaActor.CALCULATOR`. |
 | Change routing | `src/venturescope/router/dialog.py`, `classifier.py`, `tools.py` | Agent controls tool flow; classifier owns profile probabilities. |
 | Run router calibration | `src/venturescope/router/evaluator.py`, `notebooks/router/` | `poetry run venturescope-router-eval` writes reproducible JSON summaries. |
-| Change schema fields | `src/venturescope/schema/`, `schema/profiles/*.json` | Update Pydantic models, profile paths, prompts, and tests together. |
+| Change schema fields | `src/venturescope/contracts/`, `src/venturescope/schema/`, `schema/profiles/*.json` | Contracts are canonical; `schema/` keeps compatibility exports and profile JSON. |
 | Change DB schema | `src/venturescope/db/models.py`, `alembic/` | Alembic manages `public` only; checkpointer setup is separate. |
 | LLM behavior | `src/venturescope/llm/` | `FakeLLMClient` enables deterministic tests and local fake mode. |
 | Browser smoke tests | `tests/e2e/` | Fixtures reset DB and run Streamlit on port `8799`; Chromium installed via `make browsers`. |
@@ -60,7 +64,9 @@ VentureScope is a Poetry-managed Python 3.12 Streamlit app for explainable start
 | `run_and_save_evaluation` | function | `router/evaluator.py` | Scripted router calibration and metric report. |
 | `Conversation`, `Message`, `SchemaSnapshot` | ORM classes | `db/models.py` | Product-facing `public` persistence. |
 | `MessageRepo.next_seq` | method | `db/repositories.py` | Locks parent conversation row before sequence allocation. |
-| `BusinessSchema` | model | `schema/business.py` | Canonical financial schema and completeness calculation. |
+| `BusinessSchema` | alias | `schema/business.py` | Compatibility export for the canonical business document. |
+| `BusinessDocument` | model | `contracts/business.py` | Shared business document; `BusinessSchema` remains compatibility alias during migration. |
+| `BusinessSchemaExtractor` | class | `extraction/extractor.py` | Legacy structured extraction library; not called by production chat flow. |
 
 ## CONVENTIONS
 
@@ -83,6 +89,7 @@ VentureScope is a Poetry-managed Python 3.12 Streamlit app for explainable start
 - Do not add Russian/Cyrillic text to UI, prompts, assistant replies, or agent docs; tests enforce English-only output.
 - Do not infer a revenue profile from product category alone; explicit monetization evidence is required.
 - Do not manually edit `poetry.lock`; regenerate with `make lock`.
+- Do not change `BusinessSchema`, `Parameter`, computed metrics, profile field policy, or schema patching without first reading `src/venturescope/contracts/IMPLEMENTATION.md`.
 - Do not add AI attribution footers or co-author trailers in commit messages unless explicitly requested.
 
 ## COMMANDS
@@ -103,6 +110,7 @@ poetry run venturescope-router-eval  # router calibration dataset
 ## NOTES
 
 - `README.md` is outdated versus the actual module layout; prefer this file plus `docs/conversation-manager-spec.md` and ADRs.
+- `src/venturescope/contracts/IMPLEMENTATION.md` and `docs/adr/adr-0002-business-document-contracts.md` define the `BusinessDocument` contract migration.
 - `.gitlab-ci.yml`, `Dockerfile`, and production compose are placeholders; dev compose is functional.
 - `streamlit*.log` files may be tracked despite `*.log` ignore rules; avoid adding new log artifacts.
 - Router `README.md` currently contains Russian prose; keep newly generated agent-facing guidance English-only.

@@ -59,6 +59,9 @@ class Settings(BaseModel):
     default_location: str = "Unknown"
     default_currency: str = "USD"
     default_language: str = "en"
+    calculator_projection_months: int = 24
+    calculator_monte_carlo_runs: int = 500
+    calculator_random_seed: int = 42
 
     def require_openai_api_key(self) -> str:
         if self.fake_llm:
@@ -100,4 +103,11 @@ def get_settings() -> Settings:
         default_location=os.getenv("VENTURESCOPE_DEFAULT_LOCATION", "Unknown"),
         default_currency=_validate_currency_code(os.getenv("VENTURESCOPE_DEFAULT_CURRENCY", "USD")),
         default_language=os.getenv("VENTURESCOPE_DEFAULT_LANGUAGE", "en"),
+        calculator_projection_months=int(
+            os.getenv("VENTURESCOPE_CALCULATOR_PROJECTION_MONTHS", "24")
+        ),
+        calculator_monte_carlo_runs=int(
+            os.getenv("VENTURESCOPE_CALCULATOR_MONTE_CARLO_RUNS", "500")
+        ),
+        calculator_random_seed=int(os.getenv("VENTURESCOPE_CALCULATOR_RANDOM_SEED", "42")),
     )

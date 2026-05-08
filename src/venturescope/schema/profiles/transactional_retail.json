@@ -17,9 +17,18 @@
     "core.inventory_turnover_ratio"
   ],
   "sanity_ranges": {
-    "gross_margin_implied": [0.25, 0.75],
-    "rent_to_revenue_ratio": [0.05, 0.18],
-    "labor_to_revenue_ratio": [0.15, 0.30]
+    "gross_margin_implied": [
+      0.25,
+      0.75
+    ],
+    "rent_to_revenue_ratio": [
+      0.05,
+      0.18
+    ],
+    "labor_to_revenue_ratio": [
+      0.15,
+      0.3
+    ]
   },
   "suggested_question_order": [
     "revenue_streams[0].price_per_unit",

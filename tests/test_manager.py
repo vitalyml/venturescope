@@ -182,7 +182,7 @@ def _evidence_zero() -> FieldEvidence:
         value=0.0,
         unit="USD/month",
         source=SourceType.USER,
-        confidence="medium",
+        confidence="low",
         note="no parseable value",
     )
 
@@ -234,7 +234,13 @@ def test_turn_in_progress_rejected(install_fake_llm: Any, scrubber: list[uuid.UU
         pool.close()
 
 
-def test_planner_finalizes_conversation(install_fake_llm: Any, scrubber: list[uuid.UUID]) -> None:
+def test_planner_finalizes_conversation(
+    install_fake_llm: Any,
+    scrubber: list[uuid.UUID],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Disable calculator to isolate conversation lifecycle from calculator logic.
+    monkeypatch.setattr(planner_agent, "_profile_has_calculator", lambda _: False)
     install_fake_llm(
         FakeLLMClient(
             structured_responses=[

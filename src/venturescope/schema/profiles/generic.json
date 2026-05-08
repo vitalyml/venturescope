@@ -17,7 +17,10 @@
     "core.founding_capital"
   ],
   "sanity_ranges": {
-    "gross_margin_implied": [0.05, 0.95]
+    "gross_margin_implied": [
+      0.05,
+      0.95
+    ]
   },
   "suggested_question_order": [
     "price_per_unit",
@@ -29,7 +32,7 @@
   ],
   "defaults_hints": {
     "growth_pattern": "LINEAR",
-    "effective_tax_rate": 0.20,
+    "effective_tax_rate": 0.2,
     "customer_dynamics_applicable": false
   },
   "routing": {

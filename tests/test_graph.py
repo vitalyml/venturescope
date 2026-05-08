@@ -181,12 +181,12 @@ def _evidence_high(value: float, *, unit: str = "USD/month") -> FieldEvidence:
 
 
 def _evidence_zero() -> FieldEvidence:
-    """Evidence the planner will reject (value==0) → records 'no_data'."""
+    """Evidence the planner will reject as unusable no-data output."""
     return FieldEvidence(
         value=0.0,
         unit="USD/month",
         source=SourceType.USER,
-        confidence="medium",
+        confidence="low",
         note="user gave nothing parseable",
     )
 
@@ -365,6 +365,10 @@ def test_router_multi_turn_dialog_then_planner_asks(install_fake_llm: Any) -> No
     )
 
     assert second["detected_profile"] == "subscription_recurring"
+    assert second["new_schema"]["active_profile_name"] == "subscription_recurring"
+    assert second["new_schema"]["domain_profile_name"] == "subscription_recurring"
+    assert second["new_schema"]["schema_revision"] == 1
+    assert second["new_schema"]["input_revision"] == 1
     assert second["assistant_reply"] == "What is your monthly subscription price?"
     _assert_english(second["assistant_reply"])
 
@@ -394,6 +398,10 @@ def test_first_turn_routes_then_planner_asks_field(install_fake_llm: Any) -> Non
     )
 
     assert state_out["detected_profile"] == "subscription_recurring"
+    assert state_out["new_schema"]["active_profile_name"] == "subscription_recurring"
+    assert state_out["new_schema"]["domain_profile_name"] == "subscription_recurring"
+    assert state_out["new_schema"]["schema_revision"] == 1
+    assert state_out["new_schema"]["input_revision"] == 1
     assert state_out["assistant_reply"] == "What is your monthly subscription price?"
     assert state_out["planner_target_field"] == target
     _assert_english(state_out["assistant_reply"])
@@ -412,7 +420,7 @@ def test_soft_extraction_retry_prefixes_notice(install_fake_llm: Any) -> None:
         )
     )
 
-    graph, _ = _build_outer(router_profile="subscription_recurring")
+    graph, _ = _build_outer(router_profile="generic")
     conversation_id = uuid4()
     thread_id = str(conversation_id)
 
@@ -420,8 +428,8 @@ def test_soft_extraction_retry_prefixes_notice(install_fake_llm: Any) -> None:
         graph,
         {
             "conversation_id": conversation_id,
-            "messages": [{"role": "user", "content": "I run a SaaS", "seq": 0}],
-            "last_user_message": "I run a SaaS",
+            "messages": [{"role": "user", "content": "I sell consulting packages", "seq": 0}],
+            "last_user_message": "I sell consulting packages",
         },
         thread_id=thread_id,
     )
@@ -456,7 +464,7 @@ def test_finalizes_when_planner_decides_finish(install_fake_llm: Any) -> None:
         )
     )
 
-    graph, _ = _build_outer(router_profile="subscription_recurring")
+    graph, _ = _build_outer(router_profile="generic")
     conversation_id = uuid4()
     thread_id = str(conversation_id)
 
@@ -464,8 +472,8 @@ def test_finalizes_when_planner_decides_finish(install_fake_llm: Any) -> None:
         graph,
         {
             "conversation_id": conversation_id,
-            "messages": [{"role": "user", "content": "I run a SaaS", "seq": 0}],
-            "last_user_message": "I run a SaaS",
+            "messages": [{"role": "user", "content": "I sell consulting packages", "seq": 0}],
+            "last_user_message": "I sell consulting packages",
         },
         thread_id=thread_id,
     )
@@ -482,7 +490,7 @@ def test_finalizes_when_planner_decides_finish(install_fake_llm: Any) -> None:
     )
 
     assert second["status"] == "finalized"
-    assert second["assistant_reply"].startswith("Profile: Subscription / Recurring Model.")
+    assert second["assistant_reply"].startswith("Profile: Generic (fallback).")
     assert "Key parameters collected:" in second["assistant_reply"]
     _assert_english(second["assistant_reply"])
 

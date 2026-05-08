@@ -17,8 +17,14 @@
     "core.opex_salaries_monthly"
   ],
   "sanity_ranges": {
-    "gross_margin_implied": [0.25, 0.60],
-    "labor_to_revenue_ratio": [0.40, 0.75]
+    "gross_margin_implied": [
+      0.25,
+      0.6
+    ],
+    "labor_to_revenue_ratio": [
+      0.4,
+      0.75
+    ]
   },
   "suggested_question_order": [
     "revenue_streams[0].price_per_unit",
@@ -29,7 +35,7 @@
   ],
   "defaults_hints": {
     "growth_pattern": "LINEAR",
-    "effective_tax_rate": 0.20,
+    "effective_tax_rate": 0.2,
     "customer_dynamics_applicable": true
   },
   "routing": {

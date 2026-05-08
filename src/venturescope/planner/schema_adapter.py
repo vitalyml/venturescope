@@ -13,17 +13,38 @@ import re
 from collections.abc import Iterator
 from typing import Any
 
-from venturescope.schema.base import ParameterStatus, SourceType
-from venturescope.schema.business import BusinessSchema
+from venturescope.contracts import (
+    BusinessDocument,
+    BusinessSchemaPatch,
+    FieldPatch,
+    ParameterStatus,
+    SchemaActor,
+    SourceType,
+    apply_schema_patch,
+)
 
 from .schema import FieldEvidence, FieldSource
 
 _PATH_SEGMENT_RE = re.compile(r"^(?P<name>[a-zA-Z_]\w*)(?:\[(?P<index>\d+)\])?$")
 
+_PLANNER_SKIP_RE = re.compile(r"^revenue_streams\[\d+\]\.name$")
+
 _WEB_LEAF_TOKENS: tuple[str, ...] = (
     "price_per_unit",
-    "variable_cost_per_unit",
     "units_per_month_initial",
+    "acquisition_cost_per_customer",
+)
+
+_MONETARY_LEAF_TOKENS: tuple[str, ...] = (
+    "founding_capital",
+    "capex_initial",
+    "opex_salaries_monthly",
+    "opex_rent_utilities_monthly",
+    "opex_software_tools_monthly",
+    "opex_marketing_monthly",
+    "opex_other_monthly",
+    "price_per_unit",
+    "variable_cost_per_unit",
     "acquisition_cost_per_customer",
 )
 
@@ -57,7 +78,7 @@ def missing_leaves(schema_dict: dict[str, Any]) -> list[str]:
     return [
         path
         for path, leaf in iter_schema_leaves(schema_dict)
-        if leaf is None or leaf.get("value") is None
+        if (leaf is None or leaf.get("value") is None) and not _PLANNER_SKIP_RE.match(path)
     ]
 
 
@@ -71,7 +92,7 @@ def field_source(path: str) -> FieldSource:
     return "user"
 
 
-def _confidence_to_float(confidence: str | float) -> float:
+def confidence_to_float(confidence: str | float) -> float:
     if isinstance(confidence, int | float):
         return float(confidence)
     mapping = {"high": 0.9, "medium": 0.6, "low": 0.3}
@@ -86,7 +107,7 @@ def _status_for(confidence_label: str | float) -> ParameterStatus:
     return ParameterStatus.FOUND
 
 
-def _navigate(
+def navigate_schema_path(
     schema_dict: dict[str, Any],
     path: str,
     *,
@@ -140,14 +161,17 @@ def merge_evidence(
     schema_dict: dict[str, Any],
     dotted_path: str,
     evidence: FieldEvidence,
+    *,
+    expected_currency: str | None = None,
 ) -> dict[str, Any]:
-    new_schema = BusinessSchema.model_validate(schema_dict).model_dump(mode="python")
-    leaf = _navigate(new_schema, dotted_path)
+    document = BusinessDocument.model_validate(schema_dict)
+    new_schema = document.model_dump(mode="json")
+    leaf = navigate_schema_path(new_schema, dotted_path)
     if leaf is None:
         raise KeyError(f"Schema path not found: {dotted_path!r}")
 
     source: SourceType = evidence.source
-    confidence_value = _confidence_to_float(evidence.confidence)
+    confidence_value = confidence_to_float(evidence.confidence)
     status = _status_for(evidence.confidence)
 
     source_ref: str | None
@@ -158,30 +182,68 @@ def merge_evidence(
     else:
         source_ref = leaf.get("source_ref")
 
-    leaf["value"] = evidence.value
+    payload = dict(leaf)
+    payload["value"] = evidence.value
     if evidence.unit is not None:
-        leaf["unit"] = evidence.unit
-    leaf["source"] = source.value if isinstance(source, SourceType) else str(source)
-    leaf["source_ref"] = source_ref
-    leaf["confidence"] = confidence_value
-    leaf["status"] = status.value
-    leaf["notes"] = evidence.note
+        payload["unit"] = evidence.unit
+    if expected_currency is not None and is_monetary_path(dotted_path):
+        payload["currency"] = expected_currency
+    payload["source"] = source.value if isinstance(source, SourceType) else str(source)
+    payload["source_ref"] = source_ref
+    payload["confidence"] = confidence_value
+    payload["status"] = status.value
+    payload["notes"] = evidence.note
 
-    BusinessSchema.model_validate(new_schema)
-    return new_schema
+    patch_result = apply_schema_patch(
+        document,
+        BusinessSchemaPatch(
+            actor=SchemaActor.ACQUISITION,
+            changes=[FieldPatch(path=dotted_path, payload=payload)],
+            reason="planner merged field evidence",
+        ),
+    )
+    if not patch_result.accepted:
+        raise ValueError(patch_result.rejected_reason)
+    return patch_result.new_document.model_dump(mode="json")
 
 
-def empty_schema_for_profile(profile: dict[str, Any]) -> dict[str, Any]:
-    schema = BusinessSchema.empty()
+def empty_schema_for_profile(
+    profile: dict[str, Any],
+    *,
+    currency: str | None = None,
+) -> dict[str, Any]:
+    schema = BusinessDocument.empty()
+    changes: list[FieldPatch] = []
     if profile and isinstance(profile.get("name"), str):
-        schema.domain_profile_name = profile["name"]
-    return schema.model_dump(mode="python")
+        changes.append(FieldPatch(path="active_profile_name", payload=profile["name"]))
+    if currency is not None:
+        changes.append(FieldPatch(path="core.currency", payload=currency))
+    if changes:
+        patch_result = apply_schema_patch(
+            schema,
+            BusinessSchemaPatch(
+                actor=SchemaActor.SYSTEM,
+                changes=changes,
+                reason="planner empty schema profile bootstrap",
+            ),
+        )
+        if not patch_result.accepted:
+            raise ValueError(patch_result.rejected_reason)
+        schema = patch_result.new_document
+    return schema.model_dump(mode="json")
+
+
+def is_monetary_path(path: str) -> bool:
+    return any(token in path for token in _MONETARY_LEAF_TOKENS)
 
 
 __all__ = [
+    "confidence_to_float",
     "empty_schema_for_profile",
     "field_source",
+    "is_monetary_path",
     "iter_schema_leaves",
     "merge_evidence",
     "missing_leaves",
+    "navigate_schema_path",
 ]

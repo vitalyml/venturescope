@@ -426,12 +426,12 @@ def test_ask_user_uses_default_options_when_options_are_empty() -> None:
     assert step.question is not None
     assert step.question.question_kind == QuestionKind.MONETIZATION
     assert [option.label for option in step.question.options] == [
-        "Пользователи платят регулярную подписку",
-        "Клиент платит разово за настройку или разработку",
-        "Оплата идет за объем использования",
-        "Доход идет через рекламу или спонсорство",
-        "Пока монетизации нет",
-        "Схема еще не определена",
+        "Customers pay a recurring subscription",
+        "Customers pay once for setup or development",
+        "Customers pay based on usage volume",
+        "Revenue comes from ads or sponsorships",
+        "There is no monetization yet",
+        "The monetization model is not decided yet",
     ]
 
 
@@ -457,8 +457,8 @@ def test_ask_user_uses_default_options_when_options_are_omitted() -> None:
     assert step.question is not None
     assert step.question.question_kind == QuestionKind.FINISH_OR_CONTINUE
     assert [option.label for option in step.question.options] == [
-        "Уточнить еще раз",
-        "Завершить как схема пока не определена",
+        "Ask one more clarification",
+        "Finish as monetization not decided",
     ]
 
 
