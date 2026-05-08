@@ -1,8 +1,7 @@
 """Build a BusinessDocument from edited scalar inputs and run the calculator.
 
-Defaults reproduce the FitTrack example from
-``notebooks/calculator/fittrack_calculation.py``: a single $9.99/mo subscription
-in the US with a 4-month pre-launch horizon.
+Inputs are seeded from the latest dialog SchemaSnapshot (when available); any
+field the dialog has not produced is left empty for the user to fill manually.
 """
 
 from __future__ import annotations
@@ -47,7 +46,6 @@ class InputSpec:
     group: str
     label: str
     unit: str
-    default: float
     confidence: float
     valid_range: tuple[float, float] | None = None
     scale: float = 1.0
@@ -61,7 +59,6 @@ CURRENCY_DEFAULT = "USD"
 REGION_DEFAULT = "US"
 
 
-# Defaults mirror notebooks/calculator/fittrack_calculation.py.
 INPUT_SPECS: list[InputSpec] = [
     # ── Revenue stream ──────────────────────────────────────────────
     InputSpec(
@@ -69,7 +66,6 @@ INPUT_SPECS: list[InputSpec] = [
         group="Revenue",
         label="Price per subscriber",
         unit="USD / subscriber / month",
-        default=9.99,
         confidence=0.92,
         valid_range=(7.99, 12.99),
         currency=CURRENCY_DEFAULT,
@@ -80,7 +76,6 @@ INPUT_SPECS: list[InputSpec] = [
         group="Revenue",
         label="Starting subscribers",
         unit="subscribers",
-        default=0.0,
         confidence=1.0,
         description=(
             "Active subscribers before month 1. Must be 0 when "
@@ -92,7 +87,6 @@ INPUT_SPECS: list[InputSpec] = [
         group="Revenue",
         label="Organic new subs / month",
         unit="subscribers / month",
-        default=0.0,
         confidence=0.90,
         description="Flat monthly organic adds. 0 means pure paid acquisition.",
     ),
@@ -101,7 +95,6 @@ INPUT_SPECS: list[InputSpec] = [
         group="Revenue",
         label="Variable cost / subscriber",
         unit="USD / subscriber / month",
-        default=3.30,
         confidence=0.85,
         valid_range=(2.80, 4.20),
         currency=CURRENCY_DEFAULT,
@@ -113,7 +106,6 @@ INPUT_SPECS: list[InputSpec] = [
         group="Customer dynamics",
         label="CAC",
         unit="USD / new subscriber",
-        default=28.0,
         confidence=0.65,
         valid_range=(18.0, 45.0),
         currency=CURRENCY_DEFAULT,
@@ -124,7 +116,6 @@ INPUT_SPECS: list[InputSpec] = [
         group="Customer dynamics",
         label="Monthly churn",
         unit="% / month",
-        default=0.08,
         confidence=0.70,
         valid_range=(0.05, 0.15),
         scale=100.0,
@@ -136,7 +127,6 @@ INPUT_SPECS: list[InputSpec] = [
         group="Monthly OPEX",
         label="Salaries",
         unit="USD / month",
-        default=1_000.0,
         confidence=0.78,
         valid_range=(800.0, 4_000.0),
         currency=CURRENCY_DEFAULT,
@@ -147,7 +137,6 @@ INPUT_SPECS: list[InputSpec] = [
         group="Monthly OPEX",
         label="Rent and utilities",
         unit="USD / month",
-        default=280.0,
         confidence=0.90,
         currency=CURRENCY_DEFAULT,
         description="Workspace, internet, mobile.",
@@ -157,7 +146,6 @@ INPUT_SPECS: list[InputSpec] = [
         group="Monthly OPEX",
         label="Software and tools",
         unit="USD / month",
-        default=940.0,
         confidence=0.82,
         valid_range=(700.0, 1_400.0),
         currency=CURRENCY_DEFAULT,
@@ -168,7 +156,6 @@ INPUT_SPECS: list[InputSpec] = [
         group="Monthly OPEX",
         label="Marketing",
         unit="USD / month",
-        default=5_000.0,
         confidence=0.70,
         valid_range=(3_000.0, 7_000.0),
         currency=CURRENCY_DEFAULT,
@@ -179,7 +166,6 @@ INPUT_SPECS: list[InputSpec] = [
         group="Monthly OPEX",
         label="Other OPEX",
         unit="USD / month",
-        default=430.0,
         confidence=0.85,
         currency=CURRENCY_DEFAULT,
         description="Accounting, payment admin, insurance.",
@@ -190,7 +176,6 @@ INPUT_SPECS: list[InputSpec] = [
         group="Capital and timing",
         label="Initial CAPEX",
         unit="USD",
-        default=11_200.0,
         confidence=0.85,
         valid_range=(8_000.0, 15_000.0),
         currency=CURRENCY_DEFAULT,
@@ -201,7 +186,6 @@ INPUT_SPECS: list[InputSpec] = [
         group="Capital and timing",
         label="Starting capital",
         unit="USD",
-        default=50_000.0,
         confidence=0.90,
         valid_range=(40_000.0, 70_000.0),
         currency=CURRENCY_DEFAULT,
@@ -212,7 +196,6 @@ INPUT_SPECS: list[InputSpec] = [
         group="Capital and timing",
         label="Launch horizon",
         unit="months",
-        default=4.0,
         confidence=0.85,
         is_int=True,
         description="Pre-revenue months before first paying subscriber.",
@@ -222,7 +205,6 @@ INPUT_SPECS: list[InputSpec] = [
         group="Capital and timing",
         label="Target runway",
         unit="months",
-        default=12.0,
         confidence=0.85,
         is_int=True,
         min_value=1.0,
@@ -233,7 +215,6 @@ INPUT_SPECS: list[InputSpec] = [
         group="Capital and timing",
         label="Effective tax rate",
         unit="%",
-        default=0.21,
         confidence=0.80,
         valid_range=(0.15, 0.27),
         scale=100.0,
@@ -242,8 +223,62 @@ INPUT_SPECS: list[InputSpec] = [
 ]
 
 
-def default_params() -> dict[str, float]:
-    return {spec.key: spec.default for spec in INPUT_SPECS}
+def empty_params() -> dict[str, float | None]:
+    return {spec.key: None for spec in INPUT_SPECS}
+
+
+def _param_value_or_none(param: Parameter[Any] | None) -> float | None:
+    if param is None or param.value is None or param.status == ParameterStatus.MISSING:
+        return None
+    try:
+        return float(param.value)
+    except (TypeError, ValueError):
+        return None
+
+
+def params_from_document(doc: BusinessDocument | None) -> dict[str, float | None]:
+    """Project a BusinessDocument onto the calculator input keys.
+
+    Missing parameters (status=MISSING or value=None) come back as None so the
+    UI can render empty cells; the user can then fill them manually.
+    """
+    out = empty_params()
+    if doc is None:
+        return out
+
+    core = doc.core
+    out["launch_horizon_months"] = _param_value_or_none(core.launch_horizon_months)
+    out["target_runway_months"] = _param_value_or_none(core.target_runway_months)
+    out["founding_capital"] = _param_value_or_none(core.founding_capital)
+    out["capex_initial"] = _param_value_or_none(core.capex_initial)
+    out["opex_salaries_monthly"] = _param_value_or_none(core.opex_salaries_monthly)
+    out["opex_rent_utilities_monthly"] = _param_value_or_none(core.opex_rent_utilities_monthly)
+    out["opex_software_tools_monthly"] = _param_value_or_none(core.opex_software_tools_monthly)
+    out["opex_marketing_monthly"] = _param_value_or_none(core.opex_marketing_monthly)
+    out["opex_other_monthly"] = _param_value_or_none(core.opex_other_monthly)
+    out["effective_tax_rate"] = _param_value_or_none(core.effective_tax_rate)
+
+    if doc.revenue_streams:
+        rs = doc.revenue_streams[0]
+        out["price_per_unit"] = _param_value_or_none(rs.price_per_unit)
+        out["units_per_month_initial"] = _param_value_or_none(rs.units_per_month_initial)
+        out["organic_new_subscribers_per_month"] = _param_value_or_none(
+            rs.organic_new_subscribers_per_month
+        )
+        out["variable_cost_per_unit"] = _param_value_or_none(rs.variable_cost_per_unit)
+
+    if doc.customer_dynamics is not None:
+        cd = doc.customer_dynamics
+        out["acquisition_cost_per_customer"] = _param_value_or_none(
+            cd.acquisition_cost_per_customer
+        )
+        out["monthly_churn_rate"] = _param_value_or_none(cd.monthly_churn_rate)
+
+    return out
+
+
+def missing_input_specs(params: dict[str, float | None]) -> list[InputSpec]:
+    return [spec for spec in INPUT_SPECS if params.get(spec.key) is None]
 
 
 def _spec_by_key(key: str) -> InputSpec:
@@ -437,7 +472,7 @@ def build_document(params: dict[str, float]) -> BusinessDocument:
 
 
 def run_calculation(
-    params: dict[str, float],
+    params: dict[str, float | None],
     *,
     projection_months: int,
     monte_carlo_runs: int,
@@ -448,7 +483,13 @@ def run_calculation(
     Not cached: ``@st.cache_data`` rejects ``BusinessDocument`` returns, and
     the calculator is fast enough (~1–3 s with default Monte Carlo runs).
     """
-    document = build_document(params)
+    missing = missing_input_specs(params)
+    if missing:
+        raise ValueError("Missing required inputs: " + ", ".join(spec.label for spec in missing))
+    complete: dict[str, float] = {
+        key: float(value) for key, value in params.items() if value is not None
+    }
+    document = build_document(complete)
     return calculate_subscription_recurring(
         document,
         projection_months=projection_months,
@@ -462,14 +503,21 @@ def run_calculation(
 
 _PARAMS_KEY = "ui_calculator_params"
 _EDITOR_VERSION_KEY = "ui_calculator_editor_version"
+_SOURCE_FINGERPRINT_KEY = "ui_calculator_source_fingerprint"
 
 
-def _input_rows(params: dict[str, float]) -> list[dict[str, Any]]:
+def _scaled_for_display(value: float | None, scale: float) -> float | None:
+    if value is None:
+        return None
+    return float(value) * scale
+
+
+def _input_rows(params: dict[str, float | None]) -> list[dict[str, Any]]:
     return [
         {
             "Group": spec.group,
             "Variable": spec.label,
-            "Value": float(params[spec.key]) * spec.scale,
+            "Value": _scaled_for_display(params.get(spec.key), spec.scale),
             "Unit": spec.unit,
             "Description": spec.description,
             "key": spec.key,
@@ -478,16 +526,21 @@ def _input_rows(params: dict[str, float]) -> list[dict[str, Any]]:
     ]
 
 
-def _params_from_rows(rows: pd.DataFrame) -> tuple[dict[str, float], list[str]]:
-    params = default_params()
+def _params_from_rows(rows: pd.DataFrame) -> tuple[dict[str, float | None], list[str]]:
+    params: dict[str, float | None] = empty_params()
     warnings: list[str] = []
     for _, row in rows.iterrows():
         key = str(row["key"])
         spec = _spec_by_key(key)
+        raw = row["Value"]
+        if raw is None or (isinstance(raw, float) and math.isnan(raw)) or raw == "":
+            params[key] = None
+            continue
         try:
-            value = float(row["Value"])
+            value = float(raw)
         except (TypeError, ValueError):
             warnings.append(f"{spec.label}: ignored non-numeric input.")
+            params[key] = None
             continue
         if value < spec.min_value:
             warnings.append(f"{spec.label} raised to minimum {spec.min_value:g}.")
@@ -496,16 +549,38 @@ def _params_from_rows(rows: pd.DataFrame) -> tuple[dict[str, float], list[str]]:
     return params, warnings
 
 
-def render_input_editor() -> dict[str, float]:
-    if _PARAMS_KEY not in st.session_state:
-        st.session_state[_PARAMS_KEY] = default_params()
+def render_input_editor(
+    initial_params: dict[str, float | None],
+    *,
+    source_fingerprint: str | None = None,
+) -> dict[str, float | None]:
+    """Render the editable inputs table.
+
+    ``initial_params`` seeds the table on first render and whenever
+    ``source_fingerprint`` changes (e.g. a new SchemaSnapshot from the dialog).
+    User edits between reseeds are preserved.
+    """
+    if (
+        _PARAMS_KEY not in st.session_state
+        or st.session_state.get(_SOURCE_FINGERPRINT_KEY) != source_fingerprint
+    ):
+        st.session_state[_PARAMS_KEY] = dict(initial_params)
+        st.session_state[_SOURCE_FINGERPRINT_KEY] = source_fingerprint
+        st.session_state[_EDITOR_VERSION_KEY] = st.session_state.get(_EDITOR_VERSION_KEY, 0) + 1
     if _EDITOR_VERSION_KEY not in st.session_state:
         st.session_state[_EDITOR_VERSION_KEY] = 0
 
-    if st.button("Reset to FitTrack defaults", key="ui_calc_reset"):
-        st.session_state[_PARAMS_KEY] = default_params()
-        st.session_state[_EDITOR_VERSION_KEY] += 1
-        st.rerun()
+    cols = st.columns([1, 1, 4])
+    with cols[0]:
+        if st.button("Reload from dialog", key="ui_calc_reload"):
+            st.session_state[_PARAMS_KEY] = dict(initial_params)
+            st.session_state[_EDITOR_VERSION_KEY] += 1
+            st.rerun()
+    with cols[1]:
+        if st.button("Clear all", key="ui_calc_clear"):
+            st.session_state[_PARAMS_KEY] = empty_params()
+            st.session_state[_EDITOR_VERSION_KEY] += 1
+            st.rerun()
 
     edited = st.data_editor(
         pd.DataFrame(_input_rows(st.session_state[_PARAMS_KEY])),
@@ -525,11 +600,13 @@ def render_input_editor() -> dict[str, float]:
     )
 
     params, warnings = _params_from_rows(edited)
-    st.session_state[_PARAMS_KEY] = params.copy()
+    st.session_state[_PARAMS_KEY] = dict(params)
     for message in warnings:
         st.warning(message)
 
-    if params["launch_horizon_months"] > 0 and params["units_per_month_initial"] > 0:
+    launch = params.get("launch_horizon_months")
+    units = params.get("units_per_month_initial")
+    if launch is not None and units is not None and launch > 0 and units > 0:
         st.warning(
             "V1 constraint: starting subscribers must be 0 when launch horizon > 0. "
             "Forcing starting subscribers to 0 for the calculation."

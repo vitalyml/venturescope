@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import date
 from typing import Any, cast
 from uuid import UUID
@@ -228,15 +228,35 @@ def build_graph(
     return workflow.compile(checkpointer=checkpointer)
 
 
+ProgressCallback = Callable[[str, dict[str, Any]], None]
+
+# Public node names users can switch on in a ProgressCallback. Listed here so
+# the UI layer doesn't have to inspect graph internals.
+GRAPH_NODE_NAMES: tuple[str, ...] = ("route_if_needed", "planner_step", "persist")
+
+
 def run_turn(
     graph: CompiledConversationGraph,
     state_in: Mapping[str, Any] | ConversationState | None,
     thread_id: str,
+    on_progress: ProgressCallback | None = None,
 ) -> dict[str, Any]:
     payload = _coerce_state_input(state_in, thread_id)
     config: RunnableConfig = {"configurable": {"thread_id": thread_id}}
     typed_payload = cast(ConversationState, cast(object, payload))
-    return cast(dict[str, Any], graph.invoke(typed_payload, config=config))
+
+    if on_progress is None:
+        return cast(dict[str, Any], graph.invoke(typed_payload, config=config))
+
+    for chunk in graph.stream(typed_payload, config=config, stream_mode="updates"):
+        if not isinstance(chunk, Mapping):
+            continue
+        for node_name, node_updates in chunk.items():
+            if isinstance(node_updates, Mapping):
+                on_progress(str(node_name), dict(node_updates))
+
+    snapshot = graph.get_state(config=config)
+    return dict(snapshot.values)
 
 
 def _coerce_state_input(
@@ -427,7 +447,9 @@ def _display_name(profile: Mapping[str, Any]) -> str:
 
 
 __all__ = [
+    "GRAPH_NODE_NAMES",
     "CompiledConversationGraph",
+    "ProgressCallback",
     "SOFT_NOTICE_PREFIX",
     "TURN_INPUT_KEYS",
     "build_graph",

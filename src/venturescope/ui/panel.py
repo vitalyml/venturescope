@@ -1,16 +1,25 @@
 """Compose the calculator + charts into a single Streamlit panel.
 
 Call ``render_calculator_panel()`` from anywhere in a Streamlit app to render
-the full FitTrack-style calculator UI (inputs, summary metrics, charts, data).
+the full calculator UI (inputs, summary metrics, charts, data) seeded from the
+latest dialog SchemaSnapshot when a conversation is active.
 """
 
 from __future__ import annotations
+
+from hashlib import blake2s
+from typing import TYPE_CHECKING
+from uuid import UUID
 
 import pandas as pd
 import streamlit as st
 
 from venturescope.ui import calculator as calc
 from venturescope.ui import charts
+
+if TYPE_CHECKING:
+    from venturescope.contracts import BusinessDocument
+    from venturescope.conversation.manager import ConversationManager
 
 
 def _runtime_controls() -> tuple[int, int, int]:
@@ -29,7 +38,7 @@ def _runtime_controls() -> tuple[int, int, int]:
             "Monte Carlo runs",
             min_value=0,
             max_value=5_000,
-            value=500,
+            value=1500,
             step=50,
             help="Set to 0 to skip Monte Carlo for faster reruns.",
         )
@@ -82,17 +91,53 @@ def _render_data(sr, monthly: pd.DataFrame) -> None:
         st.dataframe(monthly.round(2), use_container_width=True, hide_index=True)
 
 
-def render_calculator_panel() -> None:
-    """Render the full calculator UI in the current Streamlit container."""
-    st.subheader("Inputs")
-    st.caption(
-        "FitTrack subscription/recurring example. Edit the Value column and the simulation reruns. "
-        "Percentages (churn, tax) are entered as percent."
+def _document_fingerprint(doc: BusinessDocument | None) -> str | None:
+    if doc is None:
+        return None
+    return blake2s(doc.model_dump_json().encode(), digest_size=12).hexdigest()
+
+
+def render_calculator_panel(
+    manager: ConversationManager | None = None,
+    conversation_id: UUID | None = None,
+) -> None:
+    """Render the full calculator UI in the current Streamlit container.
+
+    When ``manager`` and ``conversation_id`` are provided, inputs are seeded
+    from the conversation's latest SchemaSnapshot; otherwise all inputs render
+    empty and must be filled manually.
+    """
+    document = (
+        manager.latest_business_document(conversation_id)
+        if manager is not None and conversation_id is not None
+        else None
     )
-    params = calc.render_input_editor()
+    initial_params = calc.params_from_document(document)
+
+    if document is not None:
+        filled = sum(1 for value in initial_params.values() if value is not None)
+        st.caption(
+            f"Loaded {filled}/{len(initial_params)} inputs from the dialog. "
+            "Edit any cell to override; empty cells must be filled manually."
+        )
+    else:
+        st.caption("No dialog data yet. Fill the inputs manually or continue the conversation.")
+
+    st.subheader("Inputs")
+    params = calc.render_input_editor(
+        initial_params, source_fingerprint=_document_fingerprint(document)
+    )
 
     st.subheader("Run settings")
     projection_months, monte_carlo_runs, random_seed = _runtime_controls()
+
+    missing = calc.missing_input_specs(params)
+    if missing:
+        st.info(
+            "Waiting for these inputs before running the calculation:\n\n"
+            + "\n".join(f"- **{spec.label}** ({spec.group})" for spec in missing)
+        )
+        return
 
     try:
         result = calc.run_calculation(

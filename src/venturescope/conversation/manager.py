@@ -22,8 +22,10 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from venturescope.contracts import BusinessDocument
 from venturescope.conversation.graph import (
     CompiledConversationGraph,
+    ProgressCallback,
     run_turn,
 )
 from venturescope.conversation.router_adapter import ConversationRouter
@@ -136,6 +138,23 @@ class ConversationManager:
                 raise ManagerError(f"Conversation {conversation_id} not found.")
             return self._conversation_view(session, conversation, include_messages=True)
 
+    def latest_business_document(self, conversation_id: UUID) -> BusinessDocument | None:
+        """Return the latest SchemaSnapshot as a BusinessDocument, or None if absent."""
+        with self._session_factory() as session:
+            snapshot = SnapshotRepo.latest(session, conversation_id)
+            if snapshot is None:
+                return None
+            try:
+                return BusinessDocument.model_validate(snapshot.business_schema)
+            except Exception:
+                logger.bind(
+                    **{
+                        "conversation_id": str(conversation_id),
+                        "snapshot_id": str(snapshot.id),
+                    }
+                ).warning("conversation.snapshot_invalid")
+                return None
+
     def active_suggested_answers(self, conversation_id: UUID) -> list[str]:
         """Return suggested answers for the currently pending assistant question."""
         try:
@@ -175,6 +194,7 @@ class ConversationManager:
         conversation_id: UUID,
         text: str,
         client_message_id: str,
+        on_progress: ProgressCallback | None = None,
     ) -> AssistantReply:
         user_message_id, is_duplicate = self._persist_user_or_short_circuit(
             conversation_id, text, client_message_id
@@ -197,7 +217,7 @@ class ConversationManager:
         }
 
         try:
-            state_out = self._invoke_graph(conversation_id, state_in)
+            state_out = self._invoke_graph(conversation_id, state_in, on_progress=on_progress)
         except Exception as exc:  # hard failure path
             self._record_hard_failure(conversation_id, user_message_id, exc)
             raise ManagerError(str(exc)) from exc
@@ -208,15 +228,20 @@ class ConversationManager:
     # Internal helpers
     # ------------------------------------------------------------------
 
-    def _invoke_graph(self, conversation_id: UUID, state_in: dict[str, Any]) -> dict[str, Any]:
+    def _invoke_graph(
+        self,
+        conversation_id: UUID,
+        state_in: dict[str, Any],
+        on_progress: ProgressCallback | None = None,
+    ) -> dict[str, Any]:
         thread_id = str(conversation_id)
         try:
-            return run_turn(self._graph, state_in, thread_id=thread_id)
+            return run_turn(self._graph, state_in, thread_id=thread_id, on_progress=on_progress)
         except LLMTimeoutError:
             logger.bind(**{"conversation_id": thread_id, "error_class": "LLMTimeoutError"}).warning(
                 "graph.timeout.retry"
             )
-            return run_turn(self._graph, state_in, thread_id=thread_id)
+            return run_turn(self._graph, state_in, thread_id=thread_id, on_progress=on_progress)
 
     def _persist_user_or_short_circuit(
         self,

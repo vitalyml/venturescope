@@ -1,6 +1,7 @@
 """VentureScope Streamlit app."""
 
 from hashlib import blake2s
+from typing import Any
 from uuid import UUID, uuid4
 
 import streamlit as st
@@ -8,7 +9,7 @@ from sqlalchemy import text
 
 from venturescope.config import get_settings
 from venturescope.conversation.checkpointer import build_checkpointer, build_checkpointer_pool
-from venturescope.conversation.graph import build_graph
+from venturescope.conversation.graph import GRAPH_NODE_NAMES, build_graph
 from venturescope.conversation.manager import (
     SEED_GREETING,
     ConversationManager,
@@ -21,6 +22,40 @@ from venturescope.observability.logging import configure_logging
 
 _CHAT_INPUT_FOCUS_FLAG = "restore_chat_input_focus"
 _CHAT_INPUT_SELECTOR = 'textarea[aria-label="Your message"]:not([disabled])'
+
+_TURN_NODE_LABELS: dict[str, str] = {
+    "route_if_needed": "Detecting business profile",
+    "planner_step": "Planning the next question and extracting fields",
+    "persist": "Saving conversation state",
+}
+
+
+def _format_progress_log(node_name: str, updates: dict[str, Any]) -> list[str]:
+    """Translate a graph node event into bullet points for the live log."""
+    lines: list[str] = []
+    if node_name == "route_if_needed":
+        profile = updates.get("detected_profile")
+        if profile:
+            confidence = updates.get("detected_profile_confidence")
+            conf_str = (
+                f" ({confidence:.0%} confidence)" if isinstance(confidence, int | float) else ""
+            )
+            lines.append(f"detected profile: **{profile}**{conf_str}")
+        elif updates.get("assistant_reply") and updates.get("router_session"):
+            lines.append("router needs more info to pick a profile")
+    elif node_name == "planner_step":
+        target = updates.get("planner_target_field")
+        if target:
+            short = str(target).rsplit(".", 1)[-1]
+            lines.append(f"asking about: `{short}`")
+        suggestions = updates.get("suggested_answers")
+        if isinstance(suggestions, list) and suggestions:
+            lines.append(f"prepared {len(suggestions)} suggested answer(s)")
+        if updates.get("status") == "finalized":
+            lines.append("conversation finalized — all required fields collected")
+        elif updates.get("status") == "failed":
+            lines.append("planner aborted")
+    return lines
 
 
 def _inject_styles() -> None:
@@ -341,15 +376,42 @@ def main() -> None:
                 st.session_state[id_key] = uuid4().hex
             client_msg_id = st.session_state[id_key]
 
+            with st.chat_message("assistant"):
+                progress_status = st.status(
+                    "Working on your request…", expanded=True, state="running"
+                )
+                with progress_status:
+                    progress_bar = st.progress(0.0)
+                    log_placeholder = st.empty()
+
+                log_lines: list[str] = []
+                total_steps = max(len(GRAPH_NODE_NAMES), 1)
+                completed_steps = 0
+
+                def _on_progress(node_name: str, updates: dict[str, Any]) -> None:
+                    nonlocal completed_steps
+                    label = _TURN_NODE_LABELS.get(node_name, node_name)
+                    progress_status.update(label=label, state="running")
+                    completed_steps += 1
+                    progress_bar.progress(min(completed_steps / total_steps, 1.0))
+                    new_lines = _format_progress_log(node_name, updates)
+                    if new_lines:
+                        log_lines.extend(new_lines)
+                        log_placeholder.markdown("\n".join(f"- {line}" for line in log_lines))
+
             try:
                 manager.handle_user_message(
                     conversation_id=conv_id,
                     text=pending_prompt,
                     client_message_id=client_msg_id,
+                    on_progress=_on_progress,
                 )
+                progress_status.update(label="Done", state="complete", expanded=False)
             except TurnInProgressError:
+                progress_status.update(label="Still working…", state="running")
                 st.warning("The previous response is still being prepared...")
             except ManagerError as e:
+                progress_status.update(label="Failed", state="error", expanded=True)
                 st.error(f"Error: {e}. Please try again.")
             finally:
                 st.session_state.pop(id_key, None)
@@ -368,7 +430,7 @@ def main() -> None:
     with calculator_tab:
         from venturescope.ui import render_calculator_panel
 
-        render_calculator_panel()
+        render_calculator_panel(manager=manager, conversation_id=conv_id)
 
 
 if __name__ == "__main__":
