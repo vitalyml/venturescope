@@ -9,7 +9,6 @@ from venturescope.contracts.parameters import Parameter
 
 class RevenueStream(BaseModel):
     name: Parameter[str] = Field(default_factory=lambda: Parameter[str]())
-    unit_name: Parameter[str] = Field(default_factory=lambda: Parameter[str]())
     price_per_unit: Parameter[float] = Field(default_factory=lambda: Parameter[float]())
     units_per_month_initial: Parameter[float] = Field(default_factory=lambda: Parameter[float]())
     organic_new_subscribers_per_month: Parameter[float] = Field(

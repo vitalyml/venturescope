@@ -249,6 +249,10 @@ def observer_user_answer_prompt(
 - If the target field is numeric, return a numeric value (int or float). Currency-sensitive \
 numeric fields must be in {idea.currency}. If the user wrote a different currency, convert if \
 obvious; otherwise return value=0 with confidence="low" and a note.
+- FRACTION FIELDS — any field whose path contains "_rate", "_fraction", or "_tax_rate" \
+(e.g. churn_rate, effective_tax_rate) must be stored as a decimal fraction between 0 and 1. \
+If the user gives "3" meaning 3%, store 0.03. If the user gives "97" meaning 97%, store 0.97. \
+If the user already gives a value between 0 and 1 (e.g. "0.97"), keep it as-is.
 - If the target field is textual or categorical, return a short normalized string value copied \
 from the user's answer. For such fields, leave unit=None.
 - Set source_url=None, source_date=today ({idea.today.isoformat()}), confidence="high" \

@@ -600,44 +600,15 @@ def _resolve_churn(
     *,
     errors: list[str],
 ) -> _InputValue | None:
-    churn = customer_dynamics.monthly_churn_rate
-    retention = customer_dynamics.monthly_retention_rate
     churn_value = _optional_float(
         "customer_dynamics.monthly_churn_rate",
-        churn,
+        customer_dynamics.monthly_churn_rate,
         errors=errors,
     )
-    retention_value = _optional_float(
-        "customer_dynamics.monthly_retention_rate",
-        retention,
-        errors=errors,
-    )
-
-    if churn_value is None and retention_value is None:
-        errors.append(
-            "customer_dynamics.monthly_churn_rate or "
-            "customer_dynamics.monthly_retention_rate is required."
-        )
+    if churn_value is None:
+        errors.append("customer_dynamics.monthly_churn_rate is required.")
         return None
-
-    if churn_value is not None and retention_value is not None:
-        implied_churn = 1.0 - retention_value.value
-        if abs(churn_value.value - implied_churn) > CHURN_RETENTION_TOLERANCE:
-            errors.append(
-                "customer_dynamics.monthly_churn_rate conflicts with "
-                "customer_dynamics.monthly_retention_rate."
-            )
-        return churn_value
-
-    if churn_value is not None:
-        return churn_value
-
-    assert retention_value is not None
-    return _InputValue(
-        path="customer_dynamics.monthly_churn_rate",
-        parameter=retention_value.parameter,
-        value=1.0 - retention_value.value,
-    )
+    return churn_value
 
 
 def _validate_positive(input_value: _InputValue, errors: list[str]) -> None:
@@ -887,6 +858,18 @@ def _build_summary(
             unit="ratio",
             confidence=summary_confidence,
         ),
+    )
+
+    churn = inputs.churn_rate_monthly.value
+    summary.monthly_retention_rate = _calculated_parameter(
+        1.0 - churn,
+        unit="fraction",
+        confidence=summary_confidence,
+    )
+    summary.avg_customer_lifetime_months = (
+        _calculated_parameter(1.0 / churn, unit="month", confidence=summary_confidence)
+        if churn > 0
+        else _unavailable_parameter("monthly churn is zero.")
     )
 
     if gross_margin_pct is None:

@@ -206,14 +206,23 @@ def merge_evidence(
     return patch_result.new_document.model_dump(mode="json")
 
 
-def empty_schema_for_profile(profile: dict[str, Any]) -> dict[str, Any]:
+def empty_schema_for_profile(
+    profile: dict[str, Any],
+    *,
+    currency: str | None = None,
+) -> dict[str, Any]:
     schema = BusinessDocument.empty()
+    changes: list[FieldPatch] = []
     if profile and isinstance(profile.get("name"), str):
+        changes.append(FieldPatch(path="active_profile_name", payload=profile["name"]))
+    if currency is not None:
+        changes.append(FieldPatch(path="core.currency", payload=currency))
+    if changes:
         patch_result = apply_schema_patch(
             schema,
             BusinessSchemaPatch(
-                actor=SchemaActor.ROUTER,
-                changes=[FieldPatch(path="active_profile_name", payload=profile["name"])],
+                actor=SchemaActor.SYSTEM,
+                changes=changes,
                 reason="planner empty schema profile bootstrap",
             ),
         )

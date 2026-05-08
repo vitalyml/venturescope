@@ -274,44 +274,6 @@ def test_subscription_recurring_launch_horizon_pre_launch_months_have_no_revenue
     assert third_row.new_organic == 10.0
 
 
-def test_subscription_recurring_can_derive_churn_from_retention() -> None:
-    document = _document()
-    assert document.customer_dynamics is not None
-    document.customer_dynamics.monthly_churn_rate = Parameter[float]()
-    document.customer_dynamics.monthly_retention_rate = _rate(0.95)
-
-    result = calculate_subscription_recurring(
-        document,
-        projection_months=1,
-        monte_carlo_runs=0,
-        random_seed=42,
-    )
-
-    computed = _subscription_computed(result)
-    assert computed.status == "SUCCESS"
-    assert computed.monthly_rows[0].churned == pytest.approx(5.0)
-
-
-def test_subscription_recurring_blocks_conflicting_churn_and_retention() -> None:
-    document = _document()
-    assert document.customer_dynamics is not None
-    document.customer_dynamics.monthly_retention_rate = _rate(0.90)
-
-    result = calculate_subscription_recurring(
-        document,
-        projection_months=1,
-        monte_carlo_runs=0,
-        random_seed=42,
-    )
-
-    computed = _subscription_computed(result)
-    assert computed.status == "BLOCKED"
-    assert (
-        "customer_dynamics.monthly_churn_rate conflicts with "
-        "customer_dynamics.monthly_retention_rate."
-    ) in computed.errors
-
-
 def test_subscription_recurring_marks_ltv_unavailable_when_churn_is_zero() -> None:
     document = _document()
     assert document.customer_dynamics is not None

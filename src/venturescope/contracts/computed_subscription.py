@@ -47,6 +47,10 @@ class SubscriptionRecurringSummary(BaseModel):
     gross_margin_per_subscriber: Parameter[float] = Field(
         default_factory=lambda: Parameter[float]()
     )
+    monthly_retention_rate: Parameter[float] = Field(default_factory=lambda: Parameter[float]())
+    avg_customer_lifetime_months: Parameter[float] = Field(
+        default_factory=lambda: Parameter[float]()
+    )
     ltv: Parameter[float] = Field(default_factory=lambda: Parameter[float]())
     ltv_to_cac_ratio: Parameter[float] = Field(default_factory=lambda: Parameter[float]())
     cac_payback_months: Parameter[float] = Field(default_factory=lambda: Parameter[float]())

@@ -738,7 +738,7 @@ def initial_state(
     if prior_schema is not None:
         schema_dict = BusinessDocument.model_validate(prior_schema).model_dump(mode="json")
     else:
-        schema_dict = empty_schema_for_profile(profile_dict)
+        schema_dict = empty_schema_for_profile(profile_dict, currency=idea.currency)
     profile_name = str(profile_dict.get("name", "")) if profile_dict else ""
     terminology_raw = profile_dict.get("terminology") if profile_dict else None
     terminology = (
