@@ -49,6 +49,15 @@ class ConversationState(BaseModel):
             return v.model_dump(mode="python")
         return v
 
+    @field_validator("business_idea", mode="before")
+    @classmethod
+    def _coerce_business_idea(cls, v: Any) -> Any:
+        if v is None or isinstance(v, dict):
+            return v
+        if hasattr(v, "model_dump"):
+            return v.model_dump(mode="python")
+        return v
+
 
 __all__ = [
     "ConversationState",
