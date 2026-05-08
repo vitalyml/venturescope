@@ -24,7 +24,7 @@ class PlannerSettings(BaseModel):
 
     llm_model: str = "gpt-5.4"
     llm_timeout_s: float = 30.0
-    max_iters: int = 12
+    max_iters: int = 50
     max_attempts_per_field: int = 3
     max_calculation_attempts: int = 5
     checkpointer: Literal["memory", "postgres"] = "postgres"

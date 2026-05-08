@@ -181,12 +181,12 @@ def _evidence_high(value: float, *, unit: str = "USD/month") -> FieldEvidence:
 
 
 def _evidence_zero() -> FieldEvidence:
-    """Evidence the planner will reject (value==0) → records 'no_data'."""
+    """Evidence the planner will reject as unusable no-data output."""
     return FieldEvidence(
         value=0.0,
         unit="USD/month",
         source=SourceType.USER,
-        confidence="medium",
+        confidence="low",
         note="user gave nothing parseable",
     )
 

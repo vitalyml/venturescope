@@ -38,7 +38,7 @@ planner/
 
 ## PLANNER RULES
 
-- `PlannerSettings` is dedicated: default model `gpt-5.4`, timeout `30.0`, `max_iters=12`, `max_attempts_per_field=3`.
+- `PlannerSettings` is dedicated: default model `gpt-5.4`, timeout `30.0`, `max_iters=50`, `max_attempts_per_field=3`.
 - Do not reuse application-wide model settings or generic constructors unless the dedicated planner config changes.
 - Focus on one field/sub-task per iteration.
 - Search is currently unavailable through `NoopSearch`; do not let planner choose live search unless a real `SearchProtocol` exists.

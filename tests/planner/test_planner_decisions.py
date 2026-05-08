@@ -216,6 +216,35 @@ def test_merge_evidence_numeric_merge_into_revenue_stream() -> None:
     assert out["attempts"][target][-1].outcome == "filled"
 
 
+def test_merge_evidence_allows_zero_active_subscribers() -> None:
+    state = _empty_state()
+    target = "revenue_streams[0].units_per_month_initial"
+    state["decision"] = PlannerDecision(
+        action="ask_user",
+        target_field=target,
+        user_question="How many active subscribers do you expect to have at launch?",
+    )
+    state["iterations"] = 1
+    evidence = _filled_evidence(0.0, unit="subscribers", source=SourceType.USER)
+
+    out = _merge_evidence_into_state(
+        state,
+        target,
+        evidence,
+        source_action="ask_user",
+        query_or_question="How many active subscribers do you expect to have at launch?",
+        clear_user_answer=True,
+    )
+
+    new_schema = out["schema"]
+    leaf = new_schema["revenue_streams"][0]["units_per_month_initial"]
+    assert leaf["value"] == pytest.approx(0.0)
+    assert leaf["unit"] == "subscribers"
+    assert leaf["status"] == "FOUND"
+    assert out["last_user_answer"] is None
+    assert out["attempts"][target][-1].outcome == "filled"
+
+
 def test_merge_evidence_text_merge_into_core_region() -> None:
     state = _empty_state()
     target = "core.region"

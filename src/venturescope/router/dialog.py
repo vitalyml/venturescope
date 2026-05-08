@@ -126,7 +126,8 @@ def _inject_context_anchor(session: RouterSession) -> None:
             "role": "system",
             "content": (
                 f"Goal: classify revenue model. Questions remaining: {remaining}. "
-                "Ask only classification questions (revenue mechanics, product, customers)."
+                "Ask only classification questions (revenue mechanics, product, customers). "
+                "All user-facing question text, option labels, and reasons must be English."
             ),
         }
     )
@@ -211,7 +212,10 @@ def continue_router_dialog(
 
     # Layer 3: pre-filter off-topic answers
     if pending_q is not None and not _check_answer_on_topic(pending_q, raw_answer_text, llm_client):
-        logger.info("router answer off-topic, injecting redirect for question: {}", pending_q.text)
+        logger.info(
+            "router answer off-topic, injecting redirect",
+            question_kind=pending_q.question_kind.value if pending_q.question_kind else "",
+        )
         _inject_off_topic_redirect(session, pending_q)
 
     # Layer 4: context anchor before every agent call sequence
@@ -228,7 +232,9 @@ def continue_router_dialog(
 
         if agent_turn.text:
             logger.info(
-                "router agent reasoning; iteration={}: {}", session.iteration_count, agent_turn.text
+                "router agent produced text",
+                iteration=session.iteration_count,
+                text_length=len(agent_turn.text),
             )
 
         if not agent_turn.tool_calls:
@@ -331,10 +337,8 @@ def _handle_tool_call(
         session.last_distribution = result["distribution"]
         session.needs_classification = False
         logger.info(
-            "router classify: scores={} agent_reasoning={!r} result_reasoning={}",
+            "router classify: scores={}",
             args.get("profile_scores"),
-            args.get("reasoning"),
-            result.get("reasoning"),
         )
         _append_tool_result(session, tool_call.id, json.dumps(result, ensure_ascii=False))
         return None
@@ -427,8 +431,11 @@ def _handle_ask_user(
         return None
 
     question_text = args["question"]
+    question_kind = QuestionKind(args.get("question_kind") or QuestionKind.PRODUCT_CONTEXT.value)
+    option_labels = args.get("options") or _default_options_for_question_kind(question_kind)
+    reason = args.get("reason")
     if not _check_question_is_classification(question_text, client):
-        logger.warning("router rejected non-classification ask_user question: {!r}", question_text)
+        logger.warning("router rejected non-classification ask_user question")
         _append_tool_result(
             session,
             tool_call_id,
@@ -446,8 +453,6 @@ def _handle_ask_user(
         )
         return None
 
-    question_kind = QuestionKind(args.get("question_kind") or QuestionKind.PRODUCT_CONTEXT.value)
-    option_labels = args.get("options") or _default_options_for_question_kind(question_kind)
     question = RouterQuestion(
         text=question_text,
         options=[
@@ -455,7 +460,7 @@ def _handle_ask_user(
             for index, label in enumerate(option_labels)
         ],
         allow_free_text=True,
-        reason=args.get("reason"),
+        reason=reason,
         question_kind=question_kind,
     )
     session.pending_question = question
@@ -471,7 +476,12 @@ def _handle_ask_user(
             question_kind=question.question_kind,
         )
     )
-    logger.info("router asked question: {}", question.model_dump())
+    logger.info(
+        "router asked question",
+        question_kind=question.question_kind.value if question.question_kind else "",
+        option_count=len(question.options),
+        allow_free_text=question.allow_free_text,
+    )
     return RouterStep(status=RouterStepStatus.QUESTION, session=session, question=question)
 
 
@@ -495,8 +505,9 @@ def _handle_ask_open(
         return None
 
     question_text = args["question"]
+    reason = args.get("reason")
     if not _check_question_is_classification(question_text, client):
-        logger.warning("router rejected non-classification ask_open question: {!r}", question_text)
+        logger.warning("router rejected non-classification ask_open question")
         _append_tool_result(
             session,
             tool_call_id,
@@ -519,7 +530,7 @@ def _handle_ask_open(
         text=question_text,
         options=[],
         allow_free_text=True,
-        reason=args.get("reason"),
+        reason=reason,
         question_kind=question_kind,
     )
     session.pending_question = question
@@ -535,7 +546,11 @@ def _handle_ask_open(
             question_kind=question.question_kind,
         )
     )
-    logger.info("router asked open question: {}", question.model_dump())
+    logger.info(
+        "router asked open question",
+        question_kind=question.question_kind.value if question.question_kind else "",
+        allow_free_text=question.allow_free_text,
+    )
     return RouterStep(status=RouterStepStatus.QUESTION, session=session, question=question)
 
 
@@ -704,17 +719,17 @@ def _block_submit_final_without_revenue_evidence(
 def _default_options_for_question_kind(question_kind: QuestionKind) -> list[str]:
     if question_kind == QuestionKind.MONETIZATION:
         return [
-            "Пользователи платят регулярную подписку",
-            "Клиент платит разово за настройку или разработку",
-            "Оплата идет за объем использования",
-            "Доход идет через рекламу или спонсорство",
-            "Пока монетизации нет",
-            "Схема еще не определена",
+            "Customers pay a recurring subscription",
+            "Customers pay once for setup or development",
+            "Customers pay based on usage volume",
+            "Revenue comes from ads or sponsorships",
+            "There is no monetization yet",
+            "The monetization model is not decided yet",
         ]
     if question_kind == QuestionKind.FINISH_OR_CONTINUE:
         return [
-            "Уточнить еще раз",
-            "Завершить как схема пока не определена",
+            "Ask one more clarification",
+            "Finish as monetization not decided",
         ]
     if question_kind == QuestionKind.CUSTOMER_CONTEXT:
         return ["Consumers", "Businesses", "Both"]
@@ -897,7 +912,12 @@ def _record_user_answer(
             "content": answer_text,
         }
     )
-    logger.info("router user answer recorded: {}", answer.model_dump())
+    logger.info(
+        "router user answer recorded",
+        answer_kind=answer.kind.value,
+        selected_option_id=selected_option_id or "",
+        has_text=bool(answer.text),
+    )
     session.pending_question = None
     session.pending_tool_call_id = None
     session.needs_classification = True

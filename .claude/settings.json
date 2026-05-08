@@ -5,7 +5,12 @@
       "mcp__jupyter__read_notebook",
       "mcp__jupyter__connect_to_jupyter",
       "mcp__jupyter__list_files",
-      "Bash(PATH=/usr/local/opt/python@3.12/bin:__TRACKED_VAR__ '~/.local/bin/poetry' add --group dev jupyter-collaboration)"
+      "Bash(PATH=/usr/local/opt/python@3.12/bin:__TRACKED_VAR__ '~/.local/bin/poetry' add --group dev jupyter-collaboration)",
+      "Bash(grep -n \"pydantic\\\\|BaseModel\\\\|model_dump\\\\|model_validate\\\\|extra\" /Users/vitalybelov/Library/Caches/pypoetry/virtualenvs/venturescope-SxkTPvjt-py3.12/lib/python3.12/site-packages/langgraph/checkpoint/serde/jsonplus.py | head -40)",
+      "Read(//Users/vitalybelov/Library/Caches/pypoetry/virtualenvs/venturescope-SxkTPvjt-py3.12/lib/python3.12/site-packages/langgraph/checkpoint/serde/**)",
+      "Bash(grep -n \"pydantic\\\\|BaseModel\\\\|model_dump\\\\|model_validate\\\\|extra\" /Users/vitalybelov/Library/Caches/pypoetry/virtualenvs/venturescope-SxkTPvjt-py3.12/lib/python3.12/site-packages/langgraph/checkpoint/serde/_msgpack.py | head -50)",
+      "Bash(sed -n '1320,1415p' /Users/vitalybelov/Library/Caches/pypoetry/virtualenvs/venturescope-SxkTPvjt-py3.12/lib/python3.12/site-packages/langgraph/graph/state.py)",
+      "Read(//Users/vitalybelov/Library/Caches/pypoetry/virtualenvs/venturescope-SxkTPvjt-py3.12/lib/python3.12/site-packages/langgraph/graph/**)"
     ]
   }
 }

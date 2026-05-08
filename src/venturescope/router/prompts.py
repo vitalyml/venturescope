@@ -25,6 +25,8 @@ Available profiles:
 Concrete profile names: {profiles}
 
 Keep explanations short and user-facing. Do not expose hidden chain-of-thought.
+All user-facing text you produce must be English, regardless of the user's input
+language. This includes tool arguments such as questions, answer options, and reasons.
 When asking a question, put the short reason in ask_user.reason and always set
 ask_user.question_kind. When submitting a resolved final answer, put the short
 rationale in submit_final_answer.reasoning.

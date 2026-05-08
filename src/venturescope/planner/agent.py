@@ -336,6 +336,35 @@ def plan_node(state: State) -> dict[str, Any]:
                 reasoning="Per-field search cap reached.",
             )
 
+    if decision.action == "ask_user" and decision.target_field:
+        same = [a for a in _attempts_for(state, decision.target_field) if a.action == "ask_user"]
+        if len(same) >= settings.max_attempts_per_field:
+            log.bind(
+                **{
+                    "target_field": decision.target_field,
+                    "attempts": len(same),
+                }
+            ).info(
+                "field %s ask_user cap reached (attempts=%d) → finishing"  # noqa: UP031
+                % (decision.target_field, len(same))
+            )
+            decision = PlannerDecision(
+                action="finish",
+                reasoning=(
+                    f"Ask-user cap {settings.max_attempts_per_field} reached for "
+                    f"{decision.target_field}."
+                ),
+            )
+            decision = _adjust_calculation_decision(state, decision)
+            log.bind(
+                **{
+                    "iteration": iters,
+                    "action": decision.action,
+                    "reasoning": decision.reasoning,
+                }
+            ).info("[%d] plan → %s | %s" % (iters, decision.action, decision.reasoning))  # noqa: UP031
+            return {"decision": decision, "iterations": iters, "status": "aborted"}
+
     decision = _adjust_calculation_decision(state, decision)
     log.bind(
         **{
@@ -511,9 +540,8 @@ def _merge_evidence_into_state(
         out["last_observation"] = None
 
     rejected_reason: str | None = None
-    numeric_value = evidence.value if isinstance(evidence.value, int | float) else None
-    if evidence.confidence == "low" or numeric_value == 0:
-        rejected_reason = "low confidence or zero value"
+    if evidence.confidence == "low":
+        rejected_reason = "low confidence"
     elif _currency_mismatch(idea.currency, target, evidence):
         rejected_reason = f"currency mismatch (expected {idea.currency})"
     elif _capex_sanity(idea, schema_dict, target, evidence):

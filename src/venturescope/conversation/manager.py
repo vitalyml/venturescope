@@ -149,7 +149,7 @@ class ConversationManager:
             return []
 
         values = dict(snapshot.values)
-        if values.get("status") == "finalized":
+        if values.get("status") in ("finalized", "failed"):
             return []
 
         raw_options = values.get("suggested_answers")

@@ -17,8 +17,8 @@ from psycopg_pool import ConnectionPool
 
 from venturescope.config import Settings
 
-CheckpointerConnection = Connection[dict[str, Any]]
-CheckpointerPool = ConnectionPool[CheckpointerConnection]
+type CheckpointerConnection = Connection[dict[str, Any]]
+type CheckpointerPool = ConnectionPool[CheckpointerConnection]
 
 
 def _to_libpq_dsn(database_url: str) -> str:

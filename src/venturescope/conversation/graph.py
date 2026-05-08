@@ -115,10 +115,9 @@ def build_graph(
             return updates
 
         logger.info(
-            "router rationale: profile={} confidence={} rationale={}",
+            "router rationale: profile={} confidence={}",
             routing_result.profile_name,
             routing_result.confidence,
-            routing_result.rationale,
         )
 
         idea = _build_business_idea(state)
@@ -182,11 +181,17 @@ def build_graph(
             updates["status"] = "finalized"
             updates["assistant_reply"] = _compose_finalized_reply(profile, result.new_schema)
         elif result.aborted:
+            # Reset planner so the next user message triggers a fresh bootstrap
+            # rather than leaving the conversation stuck.
             updates["status"] = "failed"
+            updates["planner_initialized"] = False
+            updates["planner_target_field"] = None
             updates["assistant_reply"] = (
                 "I couldn't gather enough information to complete the analysis."
             )
         else:
+            if state.status == "failed":
+                updates["status"] = "active"
             short = _short_name(result.target_field) or result.target_field or ""
             reply = result.question_text or PromptBuilder().build_question_text(
                 dict(profile),

@@ -35,6 +35,20 @@ def _inject_styles() -> None:
             justify-content: flex-start;
             border-radius: 0.5rem;
         }
+        .vs-delete-btn div[data-testid="stButton"] > button {
+            min-height: 2.75rem;
+            text-align: center;
+            justify-content: center;
+            padding: 0;
+            color: rgba(49, 51, 63, 0.45);
+            border-color: transparent;
+            background: transparent;
+        }
+        .vs-delete-btn div[data-testid="stButton"] > button:hover {
+            color: #e03c3c;
+            border-color: transparent;
+            background: rgba(224, 60, 60, 0.07);
+        }
         .vs-suggested-answers-label {
             color: rgba(49, 51, 63, 0.68);
             font-size: 0.875rem;
@@ -252,7 +266,12 @@ def main() -> None:
                         _set_active_conversation(c.id)
                         st.rerun()
                 with delete_col:
-                    if st.button("Delete", key=f"delete_conv_btn_{c.id}", use_container_width=True):
+                    st.markdown('<div class="vs-delete-btn">', unsafe_allow_html=True)
+                    clicked = st.button(
+                        "🗑", key=f"delete_conv_btn_{c.id}", use_container_width=True
+                    )
+                    st.markdown("</div>", unsafe_allow_html=True)
+                    if clicked:
                         manager.delete_conversation(c.id)
                         if st.session_state.get("conversation_id") == c.id:
                             _clear_active_conversation()

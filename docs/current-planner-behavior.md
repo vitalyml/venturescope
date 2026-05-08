@@ -296,7 +296,7 @@ Current defaults:
 
 - `llm_model = "gpt-5.4"`
 - `llm_timeout_s = 30.0`
-- `max_iters = 12`
+- `max_iters = 50`
 - `max_attempts_per_field = 3`
 - `checkpointer = "postgres"`
 
