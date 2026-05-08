@@ -242,3 +242,4 @@ tmp/
 .opencode/
 .playwright-mcp/
 range/
+debug_last_conversation.json
