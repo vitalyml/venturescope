@@ -427,14 +427,13 @@ def _collect_inputs(
     if errors or churn_rate_monthly is None or currency is None:
         return None
 
-    # V1 blocking: launch_horizon > 0 with current paid subscribers is ambiguous.
-    if launch_horizon_months > 0 and subscribers_initial.value > 0:
-        errors.append(
-            "launch_horizon_months > 0 combined with units_per_month_initial > 0 is ambiguous. "
-            "Either set launch_horizon_months = 0 (business already launched), or set "
-            "units_per_month_initial to the expected number of paid subscribers at launch."
-        )
-        return None
+    # ``units_per_month_initial`` is documented as "subscribers at the first operating
+    # revenue month". With ``launch_horizon_months > 0`` the simulator already treats it
+    # as the at-launch count (see _simulate_path: subscribers_start = subscribers_initial
+    # is set on the first post-pre-launch month). Previously this combination was blocked
+    # as "ambiguous", but that produced an unresolvable planner loop: the planner could
+    # not communicate "the user means at-launch, not today" back to the validator. The
+    # planner question explicitly asks for the at-launch count, so we trust the value.
 
     used_parameters: list[_InputValue] = [
         price_per_unit,

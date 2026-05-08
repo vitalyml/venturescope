@@ -216,7 +216,11 @@ def test_subscription_recurring_blocks_multiple_revenue_streams() -> None:
     assert any("single revenue stream" in e for e in computed.errors)
 
 
-def test_subscription_recurring_blocks_launch_horizon_with_existing_subscribers() -> None:
+def test_subscription_recurring_treats_initial_subscribers_as_at_launch() -> None:
+    """``units_per_month_initial`` is interpreted as the at-launch count even when
+    ``launch_horizon_months > 0``. Pre-launch months stay zeroed; the launch month
+    seeds ``subscribers_start`` with the configured initial value.
+    """
     document = _document()
     document.core.launch_horizon_months = Parameter[int](
         value=3,
@@ -234,8 +238,15 @@ def test_subscription_recurring_blocks_launch_horizon_with_existing_subscribers(
     )
 
     computed = _subscription_computed(result)
-    assert computed.status == "BLOCKED"
-    assert any("launch_horizon_months" in e and "ambiguous" in e for e in computed.errors)
+    assert computed.status == "SUCCESS"
+    monthly = computed.monthly_rows
+    # Pre-launch months: no subscribers, no revenue.
+    for row in monthly[:3]:
+        assert row.subscribers_start == 0.0
+        assert row.recognized_revenue == 0.0
+    # Launch month: subscribers_start matches the configured initial value.
+    initial_value = float(document.revenue_streams[0].units_per_month_initial.value or 0.0)
+    assert monthly[3].subscribers_start == initial_value
 
 
 def test_subscription_recurring_launch_horizon_pre_launch_months_have_no_revenue() -> None:
