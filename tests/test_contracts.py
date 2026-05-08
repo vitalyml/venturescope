@@ -298,13 +298,7 @@ def test_profile_spec_loader_maps_legacy_keys() -> None:
         "core.opex_salaries_monthly",
     ]
     assert profile.question_order
-    assert profile.field_acquisition
-    variable_cost_recipe = profile.field_acquisition["revenue_streams[0].variable_cost_per_unit"]
-    assert variable_cost_recipe.mode == "percent_of_reference_plus_sum"
-    assert variable_cost_recipe.reference_path == "revenue_streams[0].price_per_unit"
-    assert variable_cost_recipe.components[0].key == "platform_fee_pct"
     assert "revenue_streams[0].price_per_unit" in profile.active_parameters
-    assert "revenue_streams[0].variable_cost_per_unit" in profile.active_parameters
 
 
 def test_all_current_profiles_load_as_profile_specs() -> None:

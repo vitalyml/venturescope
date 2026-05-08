@@ -483,7 +483,9 @@ def test_subscription_recurring_marks_unit_economics_unavailable_with_negative_g
     None
 ):
     document = _document()
-    document.revenue_streams[0].variable_cost_per_unit = _money(60.0, unit="money/subscriber")
+    document.revenue_streams[0].variable_cost_per_unit = _money(
+        60.0, unit="money/subscriber", components=True
+    )
 
     result = calculate_subscription_recurring(
         document,
@@ -627,7 +629,7 @@ def _document() -> BusinessDocument:
     stream = document.revenue_streams[0]
     stream.price_per_unit = _money(50.0, unit="money/month")
     stream.units_per_month_initial = _number(100.0, unit="subscribers")
-    stream.variable_cost_per_unit = _money(10.0, unit="money/subscriber")
+    stream.variable_cost_per_unit = _money(10.0, unit="money/subscriber", components=True)
     stream.organic_new_subscribers_per_month = _number(10.0, unit="subscribers/month")
 
     assert document.customer_dynamics is not None

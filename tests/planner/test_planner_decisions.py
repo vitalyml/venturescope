@@ -70,7 +70,6 @@ def _empty_state(idea: BusinessIdea | None = None) -> State:
         profile_name="subscription_recurring",
         terminology={},
         critical_parameters=[],
-        field_acquisition={},
         decision=None,
         last_observation=None,
         last_user_answer=None,
@@ -91,7 +90,6 @@ def _state_with_profile(name: str = "subscription_recurring") -> State:
     state["profile_name"] = name
     state["terminology"] = dict(profile.get("terminology", {}))
     state["critical_parameters"] = list(profile.get("critical_parameters", []))
-    state["field_acquisition"] = dict(profile.get("field_acquisition", {}))
     return state
 
 
@@ -182,8 +180,16 @@ def test_plan_node_search_cap_forces_ask_user(install_fake_llm: Any) -> None:
 def test_plan_node_redirects_direct_ask_for_derived_field_to_component(
     install_fake_llm: Any,
 ) -> None:
+    # When a dynamic decomposition already exists for a field, the planner
+    # uses the recipe rather than the LLM's aggregate ask.
     state = _state_with_profile("subscription_recurring")
     target = "revenue_streams[0].variable_cost_per_unit"
+    state["dynamic_decompositions"] = {
+        target: [
+            {"key": "platform_fee", "label": "Platform fee", "web_query": "app store fee"},
+            {"key": "servicing_cost", "label": "Servicing cost per subscriber", "web_query": None},
+        ]
+    }
     aggregate_question = PlannerDecision(
         action="ask_user",
         target_field=target,
@@ -197,21 +203,27 @@ def test_plan_node_redirects_direct_ask_for_derived_field_to_component(
 
     assert decision.action == "search"
     assert decision.target_field == target
-    assert decision.target_component == "platform_fee_pct"
+    assert decision.target_component == "platform_fee"
     assert "variable cost per subscriber" not in (decision.user_question or "").lower()
 
 
 def test_plan_node_after_blocked_search_fallback_asks_component_question() -> None:
     state = _state_with_profile("subscription_recurring")
     target = "revenue_streams[0].variable_cost_per_unit"
+    state["dynamic_decompositions"] = {
+        target: [
+            {"key": "platform_fee", "label": "Platform fee", "web_query": "app store fee"},
+            {"key": "servicing_cost", "label": "Servicing cost per subscriber", "web_query": None},
+        ]
+    }
     state["last_calculation_status"] = "BLOCKED"
-    state["last_calculation_errors"] = [f"{target} is required."]
-    state["attempts"][f"{target}#platform_fee_pct"] = [
+    state["last_calculation_errors"] = [f"{target} requires components but source is USER"]
+    state["attempts"][f"{target}#platform_fee"] = [
         Attempt(
             iteration=1,
             action="search",
             target_field=target,
-            target_component="platform_fee_pct",
+            target_component="platform_fee",
             query_or_question="app store fee",
             outcome="no_data",
         )
@@ -222,7 +234,7 @@ def test_plan_node_after_blocked_search_fallback_asks_component_question() -> No
 
     assert decision.action == "ask_user"
     assert decision.target_field == target
-    assert decision.target_component == "platform_fee_pct"
+    assert decision.target_component == "platform_fee"
     assert decision.user_question is not None
     assert "platform" in decision.user_question.lower()
     assert "variable cost per subscriber" not in decision.user_question.lower()
@@ -301,25 +313,25 @@ def test_merge_evidence_numeric_merge_into_revenue_stream() -> None:
 
 def test_merge_component_evidence_composes_subscription_variable_cost() -> None:
     state = _state_with_profile("subscription_recurring")
-    price_target = "revenue_streams[0].price_per_unit"
     variable_cost_target = "revenue_streams[0].variable_cost_per_unit"
-    state["schema"] = merge_evidence(
-        state["schema"],
-        price_target,
-        _filled_evidence(10.0, unit="USD/subscriber/month"),
-        expected_currency="USD",
-    )
+    state["dynamic_decompositions"] = {
+        variable_cost_target: [
+            {"key": "platform_fee", "label": "Platform fee", "web_query": None},
+            {"key": "payment_processing_fee", "label": "Payment processing fee", "web_query": None},
+            {"key": "servicing_cost", "label": "Servicing cost per subscriber", "web_query": None},
+        ]
+    }
     state["iterations"] = 1
 
-    for component, value, unit in [
-        ("platform_fee_pct", 30.0, "percent"),
-        ("payment_processing_pct", 0.0, "percent"),
-        ("servicing_cost_per_subscriber", 1.0, "USD/subscriber/month"),
+    for component, value in [
+        ("platform_fee", 3.0),
+        ("payment_processing_fee", 0.0),
+        ("servicing_cost", 1.0),
     ]:
         out = _merge_evidence_into_state(
             state,
             variable_cost_target,
-            _filled_evidence(value, unit=unit, source=SourceType.USER),
+            _filled_evidence(value, unit="money/month", source=SourceType.USER),
             source_action="ask_user",
             query_or_question=f"question for {component}",
             target_component=component,
@@ -330,14 +342,13 @@ def test_merge_component_evidence_composes_subscription_variable_cost() -> None:
 
     leaf = state["schema"]["revenue_streams"][0]["variable_cost_per_unit"]
     assert leaf["value"] == pytest.approx(4.0)
-    assert leaf["unit"] == "money/subscriber/month"
-    assert leaf["currency"] == "USD"
+    assert leaf["unit"] == "money/month"
     assert leaf["source"] == "CALCULATED"
     assert leaf["status"] == "CALCULATED"
     assert [component["key"] for component in leaf["components"]] == [
-        "platform_fee_pct",
-        "payment_processing_pct",
-        "servicing_cost_per_subscriber",
+        "platform_fee",
+        "payment_processing_fee",
+        "servicing_cost",
     ]
 
 
