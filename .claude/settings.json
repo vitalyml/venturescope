@@ -10,7 +10,14 @@
       "Read(//Users/vitalybelov/Library/Caches/pypoetry/virtualenvs/venturescope-SxkTPvjt-py3.12/lib/python3.12/site-packages/langgraph/checkpoint/serde/**)",
       "Bash(grep -n \"pydantic\\\\|BaseModel\\\\|model_dump\\\\|model_validate\\\\|extra\" /Users/vitalybelov/Library/Caches/pypoetry/virtualenvs/venturescope-SxkTPvjt-py3.12/lib/python3.12/site-packages/langgraph/checkpoint/serde/_msgpack.py | head -50)",
       "Bash(sed -n '1320,1415p' /Users/vitalybelov/Library/Caches/pypoetry/virtualenvs/venturescope-SxkTPvjt-py3.12/lib/python3.12/site-packages/langgraph/graph/state.py)",
-      "Read(//Users/vitalybelov/Library/Caches/pypoetry/virtualenvs/venturescope-SxkTPvjt-py3.12/lib/python3.12/site-packages/langgraph/graph/**)"
+      "Read(//Users/vitalybelov/Library/Caches/pypoetry/virtualenvs/venturescope-SxkTPvjt-py3.12/lib/python3.12/site-packages/langgraph/graph/**)",
+      "Bash(PATH=/usr/local/opt/python@3.12/bin:__TRACKED_VAR__ /Users/vitalybelov/.local/bin/poetry run ruff check src/venturescope/)",
+      "Bash(PATH=/usr/local/opt/python@3.12/bin:__TRACKED_VAR__ /Users/vitalybelov/.local/bin/poetry run pytest tests/ -q --ignore=tests/e2e --ignore=tests/test_repositories.py --ignore=tests/test_manager.py --ignore=tests/test_router_session_checkpoint.py)",
+      "Bash(PATH=/usr/local/opt/python@3.12/bin:__TRACKED_VAR__ /Users/vitalybelov/.local/bin/poetry run pytest tests/ -q --ignore=tests/e2e --ignore=tests/test_repositories.py --ignore=tests/test_manager.py --ignore=tests/test_router_session_checkpoint.py --ignore=tests/test_db_models.py --ignore=tests/test_fixed_profile_router.py)",
+      "Bash(PATH=/usr/local/opt/python@3.12/bin:__TRACKED_VAR__ /Users/vitalybelov/.local/bin/poetry run pytest tests/observability/test_entrypoint_logging_startup.py -q)",
+      "Bash(git stash *)",
+      "Bash(PATH=/usr/local/opt/python@3.12/bin:__TRACKED_VAR__ /Users/vitalybelov/.local/bin/poetry run pytest tests/planner/test_decompose.py -v)",
+      "Bash(PATH=/usr/local/opt/python@3.12/bin:__TRACKED_VAR__ /Users/vitalybelov/.local/bin/poetry run ruff check tests/)"
     ]
   }
 }

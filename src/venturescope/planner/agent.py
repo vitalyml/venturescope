@@ -11,7 +11,6 @@ from langgraph.types import Command, interrupt
 from pydantic import BaseModel, Field, ValidationError
 
 from venturescope.calculators import calculate_subscription_recurring
-from venturescope.calculators.subscription_recurring import REQUIRES_COMPONENTS_PATHS
 from venturescope.checkpoint_serde import build_serializer
 from venturescope.config import get_settings as get_app_settings
 from venturescope.contracts import BusinessDocument, CalculatorRunStatus, SourceType
@@ -314,14 +313,16 @@ def _profile_has_calculator(profile_name: str | None) -> bool:
     return profile_name == "subscription_recurring"
 
 
-def _requires_components_paths(profile_name: str | None) -> tuple[str, ...]:
-    if profile_name == "subscription_recurring":
-        return REQUIRES_COMPONENTS_PATHS
-    return ()
+def _requires_components_paths(
+    static_field_acquisition: Mapping[str, Any] | None,
+) -> tuple[str, ...]:
+    if not static_field_acquisition:
+        return ()
+    return tuple(static_field_acquisition.keys())
 
 
 def _proactive_decompositions(
-    profile_name: str | None,
+    static_field_acquisition: Mapping[str, Any] | None,
     schema_dict: dict[str, Any],
     dynamic_decomps: dict[str, list[dict[str, Any]]],
     idea: BusinessIdea,
@@ -337,7 +338,7 @@ def _proactive_decompositions(
     """
     needs_decomp: list[str] = []
     updated = dict(dynamic_decomps)
-    for path in _requires_components_paths(profile_name):
+    for path in _requires_components_paths(static_field_acquisition):
         if path in updated:
             continue
         leaf = navigate_schema_path(schema_dict, path, create_missing=False)
@@ -349,10 +350,14 @@ def _proactive_decompositions(
             updated[path] = existing_specs
             continue
         needs_decomp.append(path)
+    # Lazy: only one fresh LLM decomposition per plan tick. The first loop above
+    # still does free reuse for every path; only LLM calls are rate-limited so the
+    # decomposition checklist grows incrementally as the planner walks paths.
     for path in needs_decomp:
         specs = generate_decomposition(path, idea, _llm())
         if specs:
             updated[path] = specs
+            break
     return updated
 
 
@@ -514,12 +519,14 @@ def plan_node(state: State) -> dict[str, Any]:
     # Without this, the user is asked twice: once for the total, then again
     # broken into components after the calculator blocks.
     dynamic_decomps = _proactive_decompositions(
-        state.get("profile_name"),
+        state.get("static_field_acquisition") or {},
         state["schema"],
         dynamic_decomps,
         state["idea"],
     )
-    all_recipes = build_dynamic_recipes(dynamic_decomps)
+    all_recipes = build_dynamic_recipes(
+        dynamic_decomps, state.get("static_field_acquisition") or {}
+    )
     try:
         schema_dict = compose_ready_fields(
             state["schema"],
@@ -580,7 +587,10 @@ def plan_node(state: State) -> dict[str, Any]:
                 # Store even empty specs as sentinel to prevent retrying on next iteration.
                 dynamic_decomps = {**dynamic_decomps, blocked_path: specs or []}
                 if specs:
-                    all_recipes = build_dynamic_recipes(dynamic_decomps)
+                    all_recipes = build_dynamic_recipes(
+                        dynamic_decomps,
+                        state.get("static_field_acquisition") or {},
+                    )
             if blocked_path and blocked_path in dynamic_decomps:
                 acquisition_task = next_acquisition_task(
                     recipes=all_recipes,
@@ -687,14 +697,18 @@ def plan_node(state: State) -> dict[str, Any]:
         decision.action in {"search", "ask_user"}
         and decision.target_field
         and decision.target_component is None
-        and decision.target_field in _requires_components_paths(state.get("profile_name"))
+        and decision.target_field
+        in _requires_components_paths(state.get("static_field_acquisition") or {})
         and decision.target_field not in dynamic_decomps
     ):
         specs = generate_decomposition(decision.target_field, state["idea"], _llm())
         # Store even empty specs as sentinel to prevent retrying on next iteration.
         dynamic_decomps = {**dynamic_decomps, decision.target_field: specs or []}
         if specs:
-            all_recipes = build_dynamic_recipes(dynamic_decomps)
+            all_recipes = build_dynamic_recipes(
+                dynamic_decomps,
+                state.get("static_field_acquisition") or {},
+            )
             recipes = all_recipes
 
     decision = _redirect_derived_direct_decision(planning_state, recipes, decision)
@@ -906,7 +920,10 @@ def observe_node(state: State) -> dict[str, Any]:
     assert decision and decision.target_field and obs is not None
     target = decision.target_field
     field_doc = field_doc_for(target, state.get("terminology"))
-    recipes = build_dynamic_recipes(dict(state.get("dynamic_decompositions") or {}))
+    recipes = build_dynamic_recipes(
+        dict(state.get("dynamic_decompositions") or {}),
+        state.get("static_field_acquisition") or {},
+    )
     component_context = component_prompt_context(recipes, target, decision.target_component)
     if component_context is not None:
         field_doc = f"{component_context} for {field_doc}"
@@ -971,7 +988,10 @@ def observe_user_node(state: State) -> dict[str, Any]:
     assert decision and decision.target_field and answer is not None
     target = decision.target_field
     field_doc = field_doc_for(target, state.get("terminology"))
-    recipes = build_dynamic_recipes(dict(state.get("dynamic_decompositions") or {}))
+    recipes = build_dynamic_recipes(
+        dict(state.get("dynamic_decompositions") or {}),
+        state.get("static_field_acquisition") or {},
+    )
     component_context = component_prompt_context(recipes, target, decision.target_component)
     field_doc_with_component = (
         f"{component_context} for {field_doc}" if component_context is not None else field_doc
@@ -1160,7 +1180,10 @@ def _merge_evidence_into_state(
 
     try:
         if target_component is not None:
-            all_recipes = build_dynamic_recipes(dict(state.get("dynamic_decompositions") or {}))
+            all_recipes = build_dynamic_recipes(
+                dict(state.get("dynamic_decompositions") or {}),
+                state.get("static_field_acquisition") or {},
+            )
             recipe = all_recipes.get(target)
             if recipe is None:
                 raise KeyError(f"field acquisition recipe not found: {target}")
@@ -1238,7 +1261,10 @@ def _merge_evidence_into_state(
 def reflect_node(state: State) -> dict[str, Any]:
     settings = get_planner_settings()
     schema_dict = state["schema"]
-    recipes = build_dynamic_recipes(dict(state.get("dynamic_decompositions") or {}))
+    recipes = build_dynamic_recipes(
+        dict(state.get("dynamic_decompositions") or {}),
+        state.get("static_field_acquisition") or {},
+    )
     system, user = reflector_prompt(
         idea=state["idea"],
         schema_dict=schema_dict,
@@ -1290,7 +1316,10 @@ def finish_node(state: State) -> dict[str, Any]:
     settings = get_planner_settings()
     if state.get("status") == "aborted":
         return {"status": "aborted"}
-    recipes = build_dynamic_recipes(dict(state.get("dynamic_decompositions") or {}))
+    recipes = build_dynamic_recipes(
+        dict(state.get("dynamic_decompositions") or {}),
+        state.get("static_field_acquisition") or {},
+    )
     missing = actionable_missing_fields(missing_leaves(state["schema"]), recipes)
     open_tasks = acquisition_task_summary(recipes, state["schema"])
     if state["iterations"] >= settings.max_iters and (missing or open_tasks):
@@ -1378,6 +1407,12 @@ def initial_state(
     )
     critical_raw = profile_dict.get("critical_parameters") if profile_dict else None
     critical_parameters = [str(p) for p in critical_raw] if isinstance(critical_raw, list) else []
+    static_field_acquisition_raw = profile_dict.get("field_acquisition") if profile_dict else None
+    static_field_acquisition: dict[str, dict[str, Any]] = (
+        {str(k): dict(v) for k, v in static_field_acquisition_raw.items() if isinstance(v, Mapping)}
+        if isinstance(static_field_acquisition_raw, Mapping)
+        else {}
+    )
     decomps: dict[str, list[dict[str, Any]]] = (
         {k: list(v) for k, v in prior_dynamic_decompositions.items()}
         if prior_dynamic_decompositions
@@ -1389,6 +1424,7 @@ def initial_state(
         profile_name=profile_name,
         terminology=terminology,
         critical_parameters=critical_parameters,
+        static_field_acquisition=static_field_acquisition,
         dynamic_decompositions=decomps,
         decision=None,
         last_observation=None,

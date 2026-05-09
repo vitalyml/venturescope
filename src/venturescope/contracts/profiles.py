@@ -45,13 +45,13 @@ AcquisitionMode = Literal[
 
 ComponentValueKind = Literal["money", "percent", "number"]
 
+DEFAULT_SOURCE_PREFERENCE: tuple[SourceType, ...] = (SourceType.WEB, SourceType.USER)
+
 
 class AcquisitionComponent(BaseModel):
     key: str
     label: str
-    source_preference: list[SourceType] = Field(
-        default_factory=lambda: [SourceType.WEB, SourceType.USER]
-    )
+    source_preference: list[SourceType] | None = None
     unit: str | None = None
     query_template: str | None = None
     question_template: str | None = None
@@ -78,17 +78,23 @@ class AcquisitionComponent(BaseModel):
 class FieldAcquisition(BaseModel):
     mode: AcquisitionMode = "direct"
     components: list[AcquisitionComponent] = Field(default_factory=list)
+    source_preference: list[SourceType] | None = None
     reference_path: str | None = None
     output_unit: str | None = None
     allow_direct: bool = False
 
     @model_validator(mode="after")
     def validate_recipe(self) -> FieldAcquisition:
-        if self.mode != "direct" and not self.components:
-            raise ValueError("derived field acquisition requires components")
         if self.mode == "percent_of_reference_plus_sum" and not self.reference_path:
             raise ValueError("percent_of_reference_plus_sum requires reference_path")
         return self
+
+    def effective_source_preference(self, component: AcquisitionComponent) -> list[SourceType]:
+        if component.source_preference is not None:
+            return component.source_preference
+        if self.source_preference is not None:
+            return self.source_preference
+        return list(DEFAULT_SOURCE_PREFERENCE)
 
 
 class ProfileSpec(BaseModel):
@@ -101,6 +107,7 @@ class ProfileSpec(BaseModel):
     sanity_ranges: dict[str, tuple[float, float]] = Field(default_factory=dict)
     defaults_hints: dict[str, Any] = Field(default_factory=dict)
     field_policy: dict[str, FieldPolicy] = Field(default_factory=dict)
+    field_acquisition: dict[str, FieldAcquisition] = Field(default_factory=dict)
     routing: dict[str, Any] | None = None
 
     @model_validator(mode="before")
@@ -152,6 +159,7 @@ def load_all_profile_specs(profile_directory: Path | None = None) -> list[Profil
 
 
 __all__ = [
+    "DEFAULT_SOURCE_PREFERENCE",
     "AcquisitionComponent",
     "AcquisitionMode",
     "ComponentValueKind",

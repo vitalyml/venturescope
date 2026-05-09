@@ -67,11 +67,12 @@ def _empty_state(idea: BusinessIdea | None = None) -> State:
     # Pre-populate sentinel decompositions for the subscription profile's
     # requires-components paths so plan_node's proactive-decomposition step
     # doesn't consume scripted FakeLLM responses meant for the planner itself.
-    from venturescope.calculators.subscription_recurring import REQUIRES_COMPONENTS_PATHS
+    from venturescope.contracts.profiles import load_profile_spec
 
+    profile_spec = load_profile_spec("subscription_recurring")
     sentinel_decomps: dict[str, list[dict[str, Any]]] = {
         path: [{"key": "main", "label": path.split(".")[-1], "web_query": None}]
-        for path in REQUIRES_COMPONENTS_PATHS
+        for path in profile_spec.field_acquisition
     }
     return State(
         idea=idea or _idea(),
@@ -79,6 +80,7 @@ def _empty_state(idea: BusinessIdea | None = None) -> State:
         profile_name="subscription_recurring",
         terminology={},
         critical_parameters=[],
+        static_field_acquisition={},
         dynamic_decompositions=sentinel_decomps,
         decision=None,
         last_observation=None,

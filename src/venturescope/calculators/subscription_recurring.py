@@ -1585,15 +1585,4 @@ def _elapsed_ms(started_at: float) -> float:
     return (perf_counter() - started_at) * 1000.0
 
 
-# Paths that must be broken into sub-components before the calculator can use them.
-# Planner uses this to proactively create dynamic decompositions rather than waiting
-# for a BLOCKED run to surface the error.
-REQUIRES_COMPONENTS_PATHS: tuple[str, ...] = (
-    "revenue_streams[0].variable_cost_per_unit",
-    "core.opex_salaries_monthly",
-    "core.opex_marketing_monthly",
-    "core.opex_other_monthly",
-    "core.capex_initial",
-)
-
-__all__ = ["REQUIRES_COMPONENTS_PATHS", "calculate_subscription_recurring"]
+__all__ = ["calculate_subscription_recurring"]

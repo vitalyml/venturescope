@@ -37,6 +37,7 @@ from venturescope.db.repositories import (
 )
 from venturescope.llm.errors import LLMTimeoutError
 from venturescope.observability.logging import get_logger
+from venturescope.planner import planner_thread_id
 
 SEED_GREETING = "Describe your business idea in plain words."
 ERROR_BANNER_TEMPLATE = "An error occurred: {detail}. Please try again."
@@ -88,6 +89,24 @@ class ConversationView:
     latest_schema: dict[str, Any] | None
 
 
+@dataclass(frozen=True)
+class DecompositionComponent:
+    key: str
+    label: str
+    answered: bool
+    value: float | None
+
+
+@dataclass(frozen=True)
+class DecompositionEntry:
+    """One composite parameter and its 2-3 LLM-generated sub-questions."""
+
+    path: str
+    title: str
+    source_preference: list[str]
+    components: list[DecompositionComponent]
+
+
 class ConversationManager:
     """Façade the UI uses to run conversations."""
 
@@ -97,11 +116,13 @@ class ConversationManager:
         graph: CompiledConversationGraph,
         checkpointer_pool: Any,
         router: ConversationRouter,
+        planner_graph: Any | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._graph = graph
         self._checkpointer_pool = checkpointer_pool
         self._router = router
+        self._planner_graph = planner_graph
 
     # ------------------------------------------------------------------
     # Read-side API
@@ -154,6 +175,71 @@ class ConversationManager:
                     }
                 ).warning("conversation.snapshot_invalid")
                 return None
+
+    def active_decomposition_plan(self, conversation_id: UUID) -> list[DecompositionEntry]:
+        """Return the planner's current per-path checklist of 2-3 sub-questions.
+
+        Reads the planner subgraph state for ``static_field_acquisition`` and
+        ``dynamic_decompositions``, joins them with the latest BusinessDocument
+        leaves, and reports which sub-components are answered. Empty list if the
+        planner has not produced any decomposition yet (or if no planner graph
+        was wired into the manager).
+        """
+        if self._planner_graph is None:
+            return []
+        try:
+            snapshot = self._planner_graph.get_state(
+                config={"configurable": {"thread_id": planner_thread_id(conversation_id)}}
+            )
+        except Exception:
+            logger.bind(**{"conversation_id": str(conversation_id)}).warning(
+                "conversation.decomposition_plan_unavailable"
+            )
+            return []
+
+        values = dict(snapshot.values) if snapshot is not None and snapshot.values else {}
+        static_fa = values.get("static_field_acquisition") or {}
+        dynamic = values.get("dynamic_decompositions") or {}
+        schema_dict = values.get("schema") or {}
+
+        if not static_fa:
+            return []
+
+        entries: list[DecompositionEntry] = []
+        for path, parent_raw in static_fa.items():
+            specs = dynamic.get(path) or []
+            if not specs:
+                continue
+            parent = parent_raw if isinstance(parent_raw, dict) else {}
+            raw_pref = parent.get("source_preference") or []
+            source_pref = [str(item) for item in raw_pref if item]
+            leaf_components = _leaf_component_map(schema_dict, path)
+            components: list[DecompositionComponent] = []
+            for spec in specs:
+                key = str(spec.get("key", "")).strip()
+                label = str(spec.get("label", "")).strip()
+                if not key or not label:
+                    continue
+                value = _component_numeric_value(leaf_components.get(key))
+                components.append(
+                    DecompositionComponent(
+                        key=key,
+                        label=label,
+                        answered=value is not None,
+                        value=value,
+                    )
+                )
+            if not components:
+                continue
+            entries.append(
+                DecompositionEntry(
+                    path=path,
+                    title=_path_title(path),
+                    source_preference=source_pref,
+                    components=components,
+                )
+            )
+        return entries
 
     def active_suggested_answers(self, conversation_id: UUID) -> list[str]:
         """Return suggested answers for the currently pending assistant question."""
@@ -470,10 +556,63 @@ def _clean_suggested_answers(raw_options: list[Any]) -> list[str]:
     return [option.strip() for option in raw_options if isinstance(option, str) and option.strip()]
 
 
+def _path_title(path: str) -> str:
+    """Render a dotted schema path as a short human-readable title."""
+    leaf = path.rsplit(".", 1)[-1]
+    leaf = leaf.split("[")[0]
+    return leaf.replace("_", " ").strip().capitalize() or path
+
+
+def _leaf_component_map(schema_dict: dict[str, Any], path: str) -> dict[str, dict[str, Any]]:
+    """Walk ``schema_dict`` to ``path`` and return its components keyed by name.
+
+    Mirrors the navigation logic in ``planner.acquisition`` but lives here so
+    the manager doesn't depend on planner internals for a read-only operation.
+    """
+    import re
+
+    segment_re = re.compile(r"^(?P<name>[a-zA-Z_]\w*)(?:\[(?P<index>\d+)\])?$")
+    cursor: Any = schema_dict
+    for segment in path.split("."):
+        match = segment_re.match(segment)
+        if match is None or not isinstance(cursor, dict):
+            return {}
+        name = match.group("name")
+        cursor = cursor.get(name)
+        index = match.group("index")
+        if index is not None:
+            if not isinstance(cursor, list) or int(index) >= len(cursor):
+                return {}
+            cursor = cursor[int(index)]
+    if not isinstance(cursor, dict):
+        return {}
+    components = cursor.get("components")
+    if not isinstance(components, list):
+        return {}
+    return {str(c.get("key")): c for c in components if isinstance(c, dict) and c.get("key")}
+
+
+def _component_numeric_value(payload: dict[str, Any] | None) -> float | None:
+    if not isinstance(payload, dict):
+        return None
+    value_payload = payload.get("value")
+    if not isinstance(value_payload, dict):
+        return None
+    raw = value_payload.get("value")
+    if raw is None:
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
 __all__ = [
     "AssistantReply",
     "ConversationManager",
     "ConversationView",
+    "DecompositionComponent",
+    "DecompositionEntry",
     "ERROR_BANNER_TEMPLATE",
     "ManagerError",
     "MessageView",

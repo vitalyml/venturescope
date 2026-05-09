@@ -115,6 +115,7 @@ class State(TypedDict):
     profile_name: str
     terminology: dict[str, str]
     critical_parameters: list[str]
+    static_field_acquisition: dict[str, dict[str, Any]]
     dynamic_decompositions: dict[str, list[dict[str, Any]]]
     decision: PlannerDecision | None
     last_observation: SearchResult | None
@@ -138,6 +139,7 @@ class PlannerState(BaseModel):
     profile_name: str = ""
     terminology: dict[str, str] = Field(default_factory=dict)
     critical_parameters: list[str] = Field(default_factory=list)
+    static_field_acquisition: dict[str, dict[str, Any]] = Field(default_factory=dict)
     dynamic_decompositions: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
     decision: PlannerDecision | None = None
     last_observation: SearchResult | None = None
