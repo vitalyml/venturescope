@@ -17,18 +17,9 @@
     "core.opex_salaries_monthly"
   ],
   "sanity_ranges": {
-    "gross_margin_implied": [
-      0.5,
-      0.9
-    ],
-    "monthly_churn_rate": [
-      0.02,
-      0.15
-    ],
-    "take_rate_implied": [
-      0.05,
-      0.3
-    ]
+    "gross_margin_implied": [0.50, 0.90],
+    "monthly_churn_rate": [0.02, 0.15],
+    "take_rate_implied": [0.05, 0.30]
   },
   "suggested_question_order": [
     "revenue_streams[0].price_per_unit",
@@ -38,8 +29,35 @@
   ],
   "defaults_hints": {
     "growth_pattern": "EXPONENTIAL",
-    "effective_tax_rate": 0.2,
+    "effective_tax_rate": 0.20,
     "customer_dynamics_applicable": true
+  },
+  "field_acquisition": {
+    "revenue_streams[0].variable_cost_per_unit": {
+      "mode": "component_sum",
+      "output_unit": "money/transaction",
+      "source_preference": ["WEB", "USER"]
+    },
+    "customer_dynamics.acquisition_cost_per_customer": {
+      "mode": "weighted_average",
+      "output_unit": "money/customer",
+      "source_preference": ["WEB", "USER"]
+    },
+    "core.opex_salaries_monthly": {
+      "mode": "component_sum",
+      "output_unit": "money/month",
+      "source_preference": ["USER"]
+    },
+    "core.capex_initial": {
+      "mode": "component_sum",
+      "output_unit": "money",
+      "source_preference": ["WEB", "USER"]
+    },
+    "revenue_streams[0].units_per_month_initial": {
+      "mode": "component_sum",
+      "output_unit": "transactions/month",
+      "source_preference": ["USER"]
+    }
   },
   "routing": {
     "positive_signals": [

@@ -101,11 +101,8 @@ def next_acquisition_task(
         search_count = sum(1 for attempt in history if _attempt_action(attempt) == "search")
         ask_count = sum(1 for attempt in history if _attempt_action(attempt) == "ask_user")
 
-        if (
-            SourceType.WEB in component.source_preference
-            and component.query_template
-            and search_count == 0
-        ):
+        source_preference = recipe.effective_source_preference(component)
+        if SourceType.WEB in source_preference and component.query_template and search_count == 0:
             return AcquisitionTask(
                 action="search",
                 target_field=path,

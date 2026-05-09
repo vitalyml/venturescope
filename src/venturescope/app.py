@@ -21,6 +21,7 @@ from venturescope.conversation.manager import (
 from venturescope.conversation.router_adapter import build_router
 from venturescope.db.engine import SessionLocal, get_engine
 from venturescope.observability.logging import configure_logging
+from venturescope.planner import build_planner_graph
 
 _CHAT_INPUT_FOCUS_FLAG = "restore_chat_input_focus"
 _CHAT_INPUT_SELECTOR = 'textarea[aria-label="Your message"]:not([disabled])'
@@ -269,6 +270,36 @@ def _queue_prompt(prompt: str) -> None:
     st.session_state["pending_prompt"] = prompt
 
 
+def _render_decomposition_panel(entries: list[Any]) -> None:
+    """Persistent checklist of the planner's 2-3 sub-questions per composite path.
+
+    ``entries`` is a list of ``DecompositionEntry`` (one per composite parameter the
+    planner has decomposed so far). Renders nothing when the list is empty so the
+    chat has a clean baseline before any decomposition has happened.
+    """
+    if not entries:
+        return
+    with st.container(border=True):
+        st.markdown(
+            '<div class="vs-decomposition-title">Sub-questions plan</div>', unsafe_allow_html=True
+        )
+        for entry in entries:
+            pref = " → ".join(entry.source_preference) if entry.source_preference else "USER"
+            st.markdown(
+                f"**{entry.title}** · _{pref}_",
+                help=entry.path,
+            )
+            for component in entry.components:
+                marker = "✓" if component.answered else "☐"
+                line = f"{marker} {component.label}"
+                if component.answered and component.value is not None:
+                    line += f" — `{component.value:g}`"
+                if component.answered:
+                    st.markdown(f"~~{line}~~")
+                else:
+                    st.markdown(line)
+
+
 def _render_suggested_answers(conversation_id: UUID, options: list[str]) -> None:
     unique_options = list(dict.fromkeys(option.strip() for option in options if option.strip()))
     if not unique_options:
@@ -349,12 +380,14 @@ def get_manager(_pool):
         router=router,
         checkpointer=checkpointer,
     )
+    planner_graph = build_planner_graph(checkpointer)
 
     return ConversationManager(
         session_factory=SessionLocal,
         graph=graph,
         checkpointer_pool=_pool,
         router=router,
+        planner_graph=planner_graph,
     )
 
 
@@ -605,6 +638,9 @@ def main() -> None:
         calculator_tab = None
 
     with chat_tab:
+        decomposition_entries = manager.active_decomposition_plan(conv_id)
+        _render_decomposition_panel(decomposition_entries)
+
         if not history.messages:
             with st.chat_message("assistant"):
                 st.write(SEED_GREETING)
