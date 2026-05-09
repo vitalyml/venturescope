@@ -255,6 +255,154 @@ def _inject_styles() -> None:
             opacity: 0.7;
             margin: 0.75rem 0 0.35rem;
         }
+
+        /* ---------- question plan panel ----------
+           Collapsible plan of all field-acquisition questions. Always-visible
+           header with progress bar + current question; collapsible body with
+           full list. Each question is itself a <details> element so its
+           sub-questions can be expanded or collapsed independently. */
+        .vs-question-plan {
+            border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+            border-radius: 0.65rem;
+            padding: 0.75rem 0.9rem;
+            margin: 0.25rem 0 0.85rem;
+            background: color-mix(in srgb, currentColor 4%, transparent);
+        }
+        .vs-qp-header {
+            display: flex;
+            align-items: baseline;
+            justify-content: space-between;
+            gap: 1rem;
+            margin-bottom: 0.4rem;
+        }
+        .vs-qp-title {
+            font-weight: 600;
+            font-size: 0.95rem;
+        }
+        .vs-qp-counter {
+            font-size: 0.8rem;
+            opacity: 0.7;
+        }
+        .vs-qp-bar {
+            position: relative;
+            height: 5px;
+            background: color-mix(in srgb, currentColor 12%, transparent);
+            border-radius: 999px;
+            overflow: hidden;
+            margin-bottom: 0.65rem;
+        }
+        .vs-qp-bar > div {
+            height: 100%;
+            background: color-mix(in srgb, #2563eb 80%, currentColor);
+            transition: width 0.25s ease;
+        }
+        .vs-qp-current-label {
+            font-size: 0.72rem;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            opacity: 0.6;
+            margin-bottom: 0.25rem;
+        }
+        .vs-qp-current-wrap {
+            margin: 0.25rem 0 0.5rem;
+        }
+        .vs-qp-all {
+            margin-top: 0.35rem;
+        }
+        .vs-qp-all > summary {
+            cursor: pointer;
+            font-size: 0.85rem;
+            font-weight: 500;
+            opacity: 0.85;
+            padding: 0.25rem 0;
+            list-style: none;
+        }
+        .vs-qp-all > summary::-webkit-details-marker { display: none; }
+        .vs-qp-all > summary::before {
+            content: "▸";
+            display: inline-block;
+            width: 1rem;
+            transition: transform 0.15s ease;
+        }
+        .vs-qp-all[open] > summary::before { transform: rotate(90deg); }
+        .vs-qp-q {
+            padding: 0.2rem 0;
+            border-top: 1px solid color-mix(in srgb, currentColor 8%, transparent);
+        }
+        .vs-qp-current-wrap > .vs-qp-q { border-top: none; }
+        .vs-qp-q > summary {
+            cursor: pointer;
+            display: flex;
+            align-items: baseline;
+            gap: 0.5rem;
+            padding: 0.3rem 0;
+            list-style: none;
+        }
+        .vs-qp-q > summary::-webkit-details-marker { display: none; }
+        .vs-qp-q > summary::before {
+            content: "▸";
+            display: inline-block;
+            width: 0.85rem;
+            opacity: 0.45;
+            transition: transform 0.15s ease;
+            font-size: 0.8rem;
+        }
+        .vs-qp-q[open] > summary::before { transform: rotate(90deg); }
+        .vs-qp-q.is-empty > summary { cursor: default; }
+        .vs-qp-q.is-empty > summary::before { visibility: hidden; }
+        .vs-qp-marker {
+            width: 1rem;
+            text-align: center;
+            opacity: 0.85;
+        }
+        .vs-qp-q.is-done .vs-qp-marker { color: #16a34a; }
+        .vs-qp-q.is-current .vs-qp-marker { color: #2563eb; }
+        .vs-qp-q-title {
+            flex: 1 1 auto;
+            font-weight: 500;
+        }
+        .vs-qp-q.is-done .vs-qp-q-title {
+            text-decoration: line-through;
+            opacity: 0.55;
+            font-weight: 400;
+        }
+        .vs-qp-q.is-current .vs-qp-q-title { font-weight: 600; }
+        .vs-qp-q-meta {
+            font-size: 0.75rem;
+            opacity: 0.6;
+            font-style: italic;
+            white-space: nowrap;
+        }
+        .vs-qp-comps {
+            list-style: none;
+            margin: 0.15rem 0 0.45rem 1.85rem;
+            padding: 0;
+        }
+        .vs-qp-comp {
+            font-size: 0.85rem;
+            padding: 0.1rem 0;
+            line-height: 1.35;
+        }
+        .vs-qp-comp.is-done {
+            text-decoration: line-through;
+            opacity: 0.55;
+        }
+        .vs-qp-comp.is-current {
+            font-weight: 600;
+            color: #2563eb;
+        }
+        .vs-qp-value {
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            font-size: 0.8rem;
+            opacity: 0.75;
+            margin-left: 0.3rem;
+        }
+        .vs-qp-empty {
+            font-size: 0.82rem;
+            opacity: 0.55;
+            margin: 0.1rem 0 0.45rem 1.85rem;
+        }
         </style>
         """,
         unsafe_allow_html=True,
@@ -271,33 +419,130 @@ def _queue_prompt(prompt: str) -> None:
 
 
 def _render_decomposition_panel(entries: list[Any]) -> None:
-    """Persistent checklist of the planner's 2-3 sub-questions per composite path.
+    """Collapsible plan of all field-acquisition questions.
 
-    ``entries`` is a list of ``DecompositionEntry`` (one per composite parameter the
-    planner has decomposed so far). Renders nothing when the list is empty so the
-    chat has a clean baseline before any decomposition has happened.
+    Renders three zones:
+
+    1. an always-visible header with a progress bar and "X of Y answered" counter;
+    2. an always-visible "current question" block when the planner is awaiting a
+       user answer, so the active question stays in view even when the full list
+       is collapsed;
+    3. a collapsible ``<details>`` containing every question (including ones the
+       planner has not yet decomposed). Each question is itself a ``<details>``
+       so its sub-questions can be toggled independently.
+
+    Renders nothing when ``entries`` is empty (no profile chosen yet, planner
+    has not bootstrapped), so the chat keeps a clean baseline.
     """
     if not entries:
         return
-    with st.container(border=True):
-        st.markdown(
-            '<div class="vs-decomposition-title">Sub-questions plan</div>', unsafe_allow_html=True
+
+    total = len(entries)
+    answered_count = sum(1 for entry in entries if entry.answered)
+    remaining = total - answered_count
+    pct = (answered_count / total * 100.0) if total else 0.0
+
+    current_entry = next((entry for entry in entries if entry.is_current), None)
+
+    html_parts: list[str] = [
+        '<div class="vs-question-plan">',
+        '<div class="vs-qp-header">',
+        '<span class="vs-qp-title">Question plan</span>',
+        f'<span class="vs-qp-counter">{answered_count} of {total} answered</span>',
+        "</div>",
+        f'<div class="vs-qp-bar"><div style="width:{pct:.1f}%"></div></div>',
+    ]
+
+    if current_entry is not None:
+        html_parts.append(
+            '<div class="vs-qp-current-wrap">'
+            '<div class="vs-qp-current-label">Current question</div>'
+            f"{_render_question_entry(current_entry, expanded=True)}"
+            "</div>"
         )
-        for entry in entries:
-            pref = " → ".join(entry.source_preference) if entry.source_preference else "USER"
-            st.markdown(
-                f"**{entry.title}** · _{pref}_",
-                help=entry.path,
+
+    summary_label = (
+        f"Show all questions ({remaining} remaining of {total})"
+        if remaining
+        else f"Show all questions ({total} answered)"
+    )
+    html_parts.append('<details class="vs-qp-all">')
+    html_parts.append(f"<summary>{html.escape(summary_label)}</summary>")
+    for entry in entries:
+        html_parts.append(_render_question_entry(entry, expanded=entry.is_current))
+    html_parts.append("</details>")
+    html_parts.append("</div>")
+
+    st.markdown("".join(html_parts), unsafe_allow_html=True)
+
+
+def _render_question_entry(entry: Any, *, expanded: bool) -> str:
+    """Render a single question as a ``<details>`` block (with sub-questions)."""
+    pref = " → ".join(entry.source_preference) if entry.source_preference else "USER"
+    title = html.escape(str(entry.title))
+    path = html.escape(str(entry.path))
+    component_count = len(entry.components)
+    done_count = sum(1 for component in entry.components if component.answered)
+
+    if entry.answered:
+        marker = "✓"
+    elif entry.is_current:
+        marker = "●"
+    else:
+        marker = "☐"
+
+    classes = ["vs-qp-q"]
+    if entry.is_current:
+        classes.append("is-current")
+    if entry.answered:
+        classes.append("is-done")
+    if not entry.components:
+        classes.append("is-empty")
+    cls = " ".join(classes)
+
+    # Force the current question open even when the caller passes expanded=False,
+    # so the user can see which sub-question they're being asked.
+    open_attr = " open" if expanded or entry.is_current else ""
+
+    progress_label = ""
+    if component_count:
+        progress_label = f" ({done_count}/{component_count})"
+
+    summary = (
+        '<summary title="' + path + '">'
+        f'<span class="vs-qp-marker">{marker}</span>'
+        f'<span class="vs-qp-q-title">{title}</span>'
+        f'<span class="vs-qp-q-meta">{html.escape(pref)}{html.escape(progress_label)}</span>'
+        "</summary>"
+    )
+    body = _render_components_block(entry)
+    return f'<details class="{cls}"{open_attr}>{summary}{body}</details>'
+
+
+def _render_components_block(entry: Any) -> str:
+    """Render the body of a question entry (sub-questions or aggregate value)."""
+    if not entry.components:
+        if entry.aggregate_value is not None:
+            value = html.escape(format(entry.aggregate_value, "g"))
+            return f'<div class="vs-qp-empty">Value recorded: <code>{value}</code></div>'
+        return '<div class="vs-qp-empty">No sub-questions generated yet.</div>'
+
+    rows: list[str] = []
+    for component in entry.components:
+        marker = "✓" if component.answered else "☐"
+        label = html.escape(str(component.label))
+        value_part = ""
+        if component.answered and component.value is not None:
+            value_part = (
+                f' <span class="vs-qp-value">— {html.escape(format(component.value, "g"))}</span>'
             )
-            for component in entry.components:
-                marker = "✓" if component.answered else "☐"
-                line = f"{marker} {component.label}"
-                if component.answered and component.value is not None:
-                    line += f" — `{component.value:g}`"
-                if component.answered:
-                    st.markdown(f"~~{line}~~")
-                else:
-                    st.markdown(line)
+        item_classes = ["vs-qp-comp"]
+        if component.answered:
+            item_classes.append("is-done")
+        if entry.is_current and entry.current_component_key == component.key:
+            item_classes.append("is-current")
+        rows.append(f'<li class="{" ".join(item_classes)}">{marker} {label}{value_part}</li>')
+    return f'<ul class="vs-qp-comps">{"".join(rows)}</ul>'
 
 
 def _render_suggested_answers(conversation_id: UUID, options: list[str]) -> None:
@@ -638,9 +883,6 @@ def main() -> None:
         calculator_tab = None
 
     with chat_tab:
-        decomposition_entries = manager.active_decomposition_plan(conv_id)
-        _render_decomposition_panel(decomposition_entries)
-
         if not history.messages:
             with st.chat_message("assistant"):
                 st.write(SEED_GREETING)
@@ -654,6 +896,8 @@ def main() -> None:
             unsafe_allow_html=True,
         )
 
+        decomposition_entries = manager.active_decomposition_plan(conv_id)
+
         turn_in_flight = st.session_state.get("turn_in_flight", False)
         pending_prompt = st.session_state.get("pending_prompt")
         suggested_answers = [] if turn_in_flight else manager.active_suggested_answers(conv_id)
@@ -663,7 +907,6 @@ def main() -> None:
         # to render the assistant reply with the input re-enabled. This is required so
         # external observers (e.g. Playwright) can see the disabled state.
         if turn_in_flight and pending_prompt is not None:
-            st.chat_input("Your message", disabled=True, key="chat_input")
             id_key = f"last_client_msg_id_{conv_id}"
             if id_key not in st.session_state:
                 st.session_state[id_key] = uuid4().hex
@@ -692,6 +935,12 @@ def main() -> None:
                         log_lines.extend(new_lines)
                         log_placeholder.markdown("\n".join(f"- {line}" for line in log_lines))
 
+            # Render the disabled input AFTER the status block so the page
+            # shows messages → status → input top-to-bottom while the long-
+            # running call below is in flight; the question plan goes last.
+            st.chat_input("Your message", disabled=True, key="chat_input")
+            _render_decomposition_panel(decomposition_entries)
+
             try:
                 manager.handle_user_message(
                     conversation_id=conv_id,
@@ -716,6 +965,7 @@ def main() -> None:
             _render_suggested_answers(conv_id, suggested_answers)
             prompt = st.chat_input("Your message", disabled=False, key="chat_input")
             _maybe_restore_chat_input_focus()
+            _render_decomposition_panel(decomposition_entries)
             if prompt:
                 _queue_prompt(prompt)
                 st.rerun()
