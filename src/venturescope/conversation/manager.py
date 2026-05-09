@@ -99,12 +99,22 @@ class DecompositionComponent:
 
 @dataclass(frozen=True)
 class DecompositionEntry:
-    """One composite parameter and its 2-3 LLM-generated sub-questions."""
+    """One composite parameter and its 2-3 LLM-generated sub-questions.
+
+    Sub-questions are populated lazily by the planner — ``components`` is
+    empty until the LLM has produced a decomposition for ``path``. The entry
+    is still surfaced so the UI can render the full question plan, including
+    fields that have not been decomposed yet.
+    """
 
     path: str
     title: str
     source_preference: list[str]
     components: list[DecompositionComponent]
+    answered: bool = False
+    is_current: bool = False
+    current_component_key: str | None = None
+    aggregate_value: float | None = None
 
 
 class ConversationManager:
@@ -201,6 +211,7 @@ class ConversationManager:
         static_fa = values.get("static_field_acquisition") or {}
         dynamic = values.get("dynamic_decompositions") or {}
         schema_dict = values.get("schema") or {}
+        current_path, current_component = _current_ask_target(values.get("decision"))
 
         if not static_fa:
             return []
@@ -208,8 +219,6 @@ class ConversationManager:
         entries: list[DecompositionEntry] = []
         for path, parent_raw in static_fa.items():
             specs = dynamic.get(path) or []
-            if not specs:
-                continue
             parent = parent_raw if isinstance(parent_raw, dict) else {}
             raw_pref = parent.get("source_preference") or []
             source_pref = [str(item) for item in raw_pref if item]
@@ -229,14 +238,22 @@ class ConversationManager:
                         value=value,
                     )
                 )
-            if not components:
-                continue
+            aggregate_value = _aggregate_numeric_value(schema_dict, path)
+            if components:
+                answered = all(c.answered for c in components)
+            else:
+                answered = aggregate_value is not None
+            is_current = current_path == path
             entries.append(
                 DecompositionEntry(
                     path=path,
                     title=_path_title(path),
                     source_preference=source_pref,
                     components=components,
+                    answered=answered,
+                    is_current=is_current,
+                    current_component_key=current_component if is_current else None,
+                    aggregate_value=aggregate_value,
                 )
             )
         return entries
@@ -605,6 +622,46 @@ def _component_numeric_value(payload: dict[str, Any] | None) -> float | None:
         return float(raw)
     except (TypeError, ValueError):
         return None
+
+
+def _aggregate_numeric_value(schema_dict: dict[str, Any], path: str) -> float | None:
+    """Resolve the scalar ``value`` of the Parameter at ``path`` in the schema."""
+    import re
+
+    segment_re = re.compile(r"^(?P<name>[a-zA-Z_]\w*)(?:\[(?P<index>\d+)\])?$")
+    cursor: Any = schema_dict
+    for segment in path.split("."):
+        match = segment_re.match(segment)
+        if match is None or not isinstance(cursor, dict):
+            return None
+        cursor = cursor.get(match.group("name"))
+        index = match.group("index")
+        if index is not None:
+            if not isinstance(cursor, list) or int(index) >= len(cursor):
+                return None
+            cursor = cursor[int(index)]
+    if not isinstance(cursor, dict):
+        return None
+    return _component_numeric_value(cursor)
+
+
+def _current_ask_target(decision: Any) -> tuple[str | None, str | None]:
+    """Return ``(target_field, target_component)`` if planner is awaiting a user answer."""
+    if decision is None:
+        return None, None
+    if isinstance(decision, dict):
+        action = decision.get("action")
+        target_field = decision.get("target_field")
+        target_component = decision.get("target_component")
+    else:
+        action = getattr(decision, "action", None)
+        target_field = getattr(decision, "target_field", None)
+        target_component = getattr(decision, "target_component", None)
+    if action != "ask_user":
+        return None, None
+    field_str = str(target_field) if target_field else None
+    component_str = str(target_component) if target_component else None
+    return field_str, component_str
 
 
 __all__ = [
