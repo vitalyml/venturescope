@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Literal
 
 from dotenv import load_dotenv
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
@@ -26,13 +26,14 @@ DEFAULT_MAX_CALCULATION_ATTEMPTS = 5
 DEFAULT_LIGHTPANDA_BIN = "lightpanda"
 DEFAULT_SEARCH_TOP_K = 5
 DEFAULT_SEARCH_FETCH_TIMEOUT_S = 20.0
-SearchBackend = Literal["lightpanda", "brave", "serper", "firecrawl"]
+SearchBackend = Literal["lightpanda", "brave", "serper", "firecrawl", "google_adk"]
 DEFAULT_SEARCH_BACKEND: SearchBackend = "lightpanda"
 _VALID_SEARCH_BACKENDS: tuple[SearchBackend, ...] = (
     "lightpanda",
     "brave",
     "serper",
     "firecrawl",
+    "google_adk",
 )
 
 
@@ -53,6 +54,23 @@ class PlannerSettings(BaseModel):
     search_backend: SearchBackend = DEFAULT_SEARCH_BACKEND
     search_top_k: int = DEFAULT_SEARCH_TOP_K
     search_fetch_timeout_s: float = DEFAULT_SEARCH_FETCH_TIMEOUT_S
+    search_adk_crawl: bool = False
+    search_adk_model: str = "gemini-2.5-flash"
+
+    @field_validator("search_adk_model")
+    @classmethod
+    def _validate_search_adk_model(cls, value: str) -> str:
+        model = value.strip()
+        if not model:
+            raise ValueError("search_adk_model must be a non-empty string.")
+        return model
+
+
+def _as_bool(value: str | None, default: bool = False) -> bool:
+    if value is None:
+        return default
+
+    return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _validate_search_backend(value: str) -> SearchBackend:
@@ -71,7 +89,7 @@ def get_planner_settings() -> PlannerSettings:
     # that touches the app Settings (which itself loads dotenv) would see the
     # planner config cached at code defaults — past bug: scripts/run_planner.py
     # silently fell back to backend='lightpanda' even with firecrawl in .env.
-    load_dotenv(_PROJECT_ROOT / ".env")
+    _ = load_dotenv(_PROJECT_ROOT / ".env")
     return PlannerSettings(
         llm_model=os.getenv("VENTURESCOPE_PLANNER_LLM_MODEL", DEFAULT_LLM_MODEL),
         llm_timeout_s=float(
@@ -100,6 +118,11 @@ def get_planner_settings() -> PlannerSettings:
                 "VENTURESCOPE_PLANNER_SEARCH_FETCH_TIMEOUT_S",
                 str(DEFAULT_SEARCH_FETCH_TIMEOUT_S),
             )
+        ),
+        search_adk_crawl=_as_bool(os.getenv("VENTURESCOPE_PLANNER_SEARCH_ADK_CRAWL")),
+        search_adk_model=os.getenv(
+            "VENTURESCOPE_PLANNER_SEARCH_ADK_MODEL",
+            "gemini-2.5-flash",
         ),
     )
 

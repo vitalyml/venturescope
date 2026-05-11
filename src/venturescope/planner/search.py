@@ -15,6 +15,7 @@ Architecture:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import html
@@ -25,8 +26,9 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import AsyncIterator, Coroutine
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol, TypeVar
 
 from .config import get_planner_settings
 from .lightpanda import (
@@ -44,7 +46,12 @@ _BING_REDIRECT_HOSTS = {"www.bing.com", "bing.com", "cn.bing.com"}
 _BRAVE_ENDPOINT = "https://api.search.brave.com/res/v1/web/search"
 _SERPER_ENDPOINT = "https://google.serper.dev/search"
 _FIRECRAWL_ENDPOINT = "https://api.firecrawl.dev/v2/search"
+_ADK_SYNTHESIS_URL = "https://gemini.google.com/"
 _PER_HIT_CONTENT_CHARS = 8_000
+_ADK_APP_NAME = "venturescope_planner"
+_ADK_USER_ID = "venturescope"
+
+_T = TypeVar("_T")
 
 _RESULT_BLOCK_RE = re.compile(
     r'<li[^>]*class="[^"]*\bb_algo\b[^"]*"[^>]*>(?P<body>.*?)</li>',
@@ -83,12 +90,32 @@ class FirecrawlAuthError(SerpProviderError):
     pass
 
 
+class GoogleAdkAuthError(SerpProviderError):
+    pass
+
+
+class GoogleGenaiAuthError(SerpProviderError):
+    pass
+
+
 class SerpProvider(Protocol):
     def serp(self, query: str, *, top_k: int, location: str | None = None) -> list[SerpHit]: ...
 
 
 class SearchProtocol(Protocol):
     def search(self, query: str, *, location: str | None = None) -> SearchResult: ...
+
+
+@dataclass(frozen=True, slots=True)
+class _GroundingUrl:
+    url: str
+    title: str
+
+
+@dataclass(frozen=True, slots=True)
+class _GroundedSearch:
+    text: str
+    urls: list[_GroundingUrl]
 
 
 class NoopSearch:
@@ -327,6 +354,237 @@ class FirecrawlSearch:
         return SearchResult(query=query, hits=hits)
 
 
+class GoogleAdkSearch:
+    """Google ADK grounded search with optional per-URL URL-context extraction."""
+
+    def __init__(
+        self,
+        *,
+        model: str,
+        api_key: str | None = None,
+        crawl: bool = False,
+        request_timeout_s: float = 30.0,
+    ) -> None:
+        del request_timeout_s  # ADK runner does not expose a per-call timeout in this surface.
+        self._model = _validate_adk_model(model)
+        self._api_key = _resolve_google_api_key(
+            api_key,
+            error_cls=GoogleAdkAuthError,
+            backend_name="Google ADK",
+        )
+        os.environ["GOOGLE_API_KEY"] = self._api_key
+        self._crawl = crawl
+        self._top_k = get_planner_settings().search_top_k
+
+        try:
+            from google.adk.agents import Agent
+            from google.adk.runners import InMemoryRunner
+            from google.adk.tools import google_search, url_context
+            from google.genai import types as genai_types
+        except ImportError as exc:
+            raise GoogleAdkAuthError(
+                "google-adk is required for the Google ADK search backend"
+            ) from exc
+
+        self._types = genai_types
+        self._search_runner = InMemoryRunner(
+            agent=Agent(
+                name="venturescope_search_agent",
+                model=self._model,
+                instruction="Use Google Search to answer with cited sources.",
+                tools=[google_search],
+            ),
+            app_name=_ADK_APP_NAME,
+        )
+        self._url_runner = InMemoryRunner(
+            agent=Agent(
+                name="venturescope_url_context_agent",
+                model=self._model,
+                instruction=(
+                    "Use URL context to extract concise factual page content from supplied URLs."
+                ),
+                tools=[url_context],
+            ),
+            app_name=_ADK_APP_NAME,
+        )
+
+    @property
+    def model(self) -> str:
+        return self._model
+
+    @property
+    def crawl(self) -> bool:
+        return self._crawl
+
+    def search(self, query: str, *, location: str | None = None) -> SearchResult:
+        try:
+            grounded = _run_adk_async(self._grounded_search(query, location=location))
+            hits = [
+                SearchHit(
+                    title="ADK synthesis",
+                    url=_ADK_SYNTHESIS_URL,
+                    content=_compose_content(
+                        snippet=grounded.text,
+                        page_markdown="",
+                    )[:_PER_HIT_CONTENT_CHARS],
+                )
+            ]
+            if self._crawl:
+                for grounded_url in _dedupe_grounding_urls(grounded.urls)[: self._top_k]:
+                    content = _run_adk_async(self._extract_url(query, grounded_url.url))
+                    if not content:
+                        log.warning(
+                            f"ADK url_context returned empty content for {grounded_url.url} "
+                            f"and query {query!r}"
+                        )
+                        continue
+                    hits.append(
+                        SearchHit(
+                            title=grounded_url.title or grounded_url.url,
+                            url=grounded_url.url,
+                            content=content[:_PER_HIT_CONTENT_CHARS],
+                        )
+                    )
+        except Exception as exc:
+            log.warning(f"Google ADK search failed for {query!r}: {type(exc).__name__}: {exc}")
+            return SearchResult(query=query, hits=[])
+
+        _log_hits(query, hits)
+        return SearchResult(query=query, hits=hits)
+
+    async def _grounded_search(self, query: str, *, location: str | None) -> _GroundedSearch:
+        prompt = _adk_search_prompt(query, location=location)
+        text_parts: list[str] = []
+        urls: list[_GroundingUrl] = []
+        async for event in self._run(prompt, runner=self._search_runner):
+            text_parts.extend(_event_text_parts(event))
+            urls.extend(_event_grounding_urls(event))
+        return _GroundedSearch(text="\n".join(text_parts).strip(), urls=urls)
+
+    async def _extract_url(self, query: str, url: str) -> str:
+        prompt = _adk_url_context_prompt(query=query, url=url)
+        text_parts: list[str] = []
+        async for event in self._run(prompt, runner=self._url_runner):
+            text_parts.extend(_event_text_parts(event))
+        return "\n".join(text_parts).strip()
+
+    async def _run(self, prompt: str, *, runner: Any) -> AsyncIterator[Any]:
+        session = await runner.session_service.create_session(
+            app_name=_ADK_APP_NAME,
+            user_id=_ADK_USER_ID,
+        )
+        content = self._types.Content(
+            role="user",
+            parts=[self._types.Part(text=prompt)],
+        )
+        async for event in runner.run_async(
+            user_id=_ADK_USER_ID,
+            session_id=session.id,
+            new_message=content,
+        ):
+            yield event
+
+
+class GoogleGenaiSearch:
+    """Direct ``google.genai`` fallback mirroring the Google ADK search contract."""
+
+    def __init__(
+        self,
+        *,
+        model: str,
+        api_key: str | None = None,
+        crawl: bool = False,
+        request_timeout_s: float = 30.0,
+    ) -> None:
+        del request_timeout_s  # google.genai call timeout is not exposed in this minimal surface.
+        self._model = _validate_adk_model(model)
+        self._api_key = _resolve_google_api_key(
+            api_key,
+            error_cls=GoogleGenaiAuthError,
+            backend_name="Google genai",
+        )
+        self._crawl = crawl
+        self._top_k = get_planner_settings().search_top_k
+
+        try:
+            from google import genai
+            from google.genai import types
+        except ImportError as exc:
+            raise GoogleGenaiAuthError(
+                "google.genai is required for the Google genai search backend"
+            ) from exc
+
+        self._types = types
+        self._client = genai.Client(api_key=self._api_key)
+
+    @property
+    def model(self) -> str:
+        return self._model
+
+    @property
+    def crawl(self) -> bool:
+        return self._crawl
+
+    def search(self, query: str, *, location: str | None = None) -> SearchResult:
+        try:
+            grounded = self._grounded_search(query, location=location)
+            hits = [
+                SearchHit(
+                    title="ADK synthesis",
+                    url=_ADK_SYNTHESIS_URL,
+                    content=_compose_content(
+                        snippet=grounded.text,
+                        page_markdown="",
+                    )[:_PER_HIT_CONTENT_CHARS],
+                )
+            ]
+            if self._crawl:
+                for grounded_url in _dedupe_grounding_urls(grounded.urls)[: self._top_k]:
+                    content = self._extract_url(query, grounded_url.url)
+                    if not content:
+                        log.warning(
+                            f"genai url_context returned empty content for {grounded_url.url} "
+                            f"and query {query!r}"
+                        )
+                        continue
+                    hits.append(
+                        SearchHit(
+                            title=grounded_url.title or grounded_url.url,
+                            url=grounded_url.url,
+                            content=content[:_PER_HIT_CONTENT_CHARS],
+                        )
+                    )
+        except Exception as exc:
+            log.warning(f"Google genai search failed for {query!r}: {type(exc).__name__}: {exc}")
+            return SearchResult(query=query, hits=[])
+
+        _log_hits(query, hits)
+        return SearchResult(query=query, hits=hits)
+
+    def _grounded_search(self, query: str, *, location: str | None) -> _GroundedSearch:
+        response = self._client.models.generate_content(
+            model=self._model,
+            contents=_adk_search_prompt(query, location=location),
+            config=self._types.GenerateContentConfig(
+                tools=[self._types.Tool(google_search=self._types.GoogleSearch())]
+            ),
+        )
+        return _GroundedSearch(
+            text=(getattr(response, "text", "") or "").strip(),
+            urls=_genai_grounding_urls(response),
+        )
+
+    def _extract_url(self, query: str, url: str) -> str:
+        response = self._client.models.generate_content(
+            model=self._model,
+            contents=_adk_url_context_prompt(query=query, url=url),
+            config=self._types.GenerateContentConfig(
+                tools=[self._types.Tool(url_context=self._types.UrlContext())]
+            ),
+        )
+        return (getattr(response, "text", "") or "").strip()
+
+
 class LightpandaSearch:
     """Compose a ``SerpProvider`` with lightpanda page rendering.
 
@@ -388,6 +646,88 @@ def _compose_content(*, snippet: str, page_markdown: str) -> str:
     if snippet_clean and page_clean:
         return f"{snippet_clean}\n\n---\n\n{page_clean}"
     return snippet_clean or page_clean
+
+
+def _validate_adk_model(model: str) -> str:
+    stripped = model.strip()
+    if not stripped:
+        raise ValueError("model must be a non-empty string")
+    return stripped
+
+
+def _resolve_google_api_key(
+    api_key: str | None,
+    *,
+    error_cls: type[SerpProviderError],
+    backend_name: str,
+) -> str:
+    key = api_key if api_key is not None else os.getenv("GOOGLE_API_KEY")
+    if not key or not key.strip():
+        raise error_cls(f"GOOGLE_API_KEY is required for the {backend_name} search backend")
+    return key.strip()
+
+
+def _run_adk_async(coro: Coroutine[Any, Any, _T]) -> _T:
+    return asyncio.run(coro)
+
+
+def _adk_search_prompt(query: str, *, location: str | None) -> str:
+    location_prefix = f"Location: {_canonical_location(location)}\n" if location else ""
+    return (
+        f"{location_prefix}Search the web for factual evidence relevant to this planner query.\n"
+        f"Query: {query}\n"
+        "Return a concise grounded synthesis and cite source URLs via grounding metadata."
+    )
+
+
+def _adk_url_context_prompt(*, query: str, url: str) -> str:
+    return (
+        "Extract concise factual content relevant to this query from the URL.\n"
+        f"Query: {query}\n"
+        f"URL: {url}\n"
+        "Return only the extracted content, not a general summary."
+    )
+
+
+def _event_text_parts(event: Any) -> list[str]:
+    content = getattr(event, "content", None)
+    parts = getattr(content, "parts", []) or []
+    return [text.strip() for part in parts if (text := getattr(part, "text", "")).strip()]
+
+
+def _event_grounding_urls(event: Any) -> list[_GroundingUrl]:
+    metadata = getattr(event, "grounding_metadata", None)
+    return _grounding_urls_from_metadata(metadata)
+
+
+def _genai_grounding_urls(response: Any) -> list[_GroundingUrl]:
+    urls: list[_GroundingUrl] = []
+    for candidate in getattr(response, "candidates", []) or []:
+        urls.extend(_grounding_urls_from_metadata(getattr(candidate, "grounding_metadata", None)))
+    return urls
+
+
+def _grounding_urls_from_metadata(metadata: Any) -> list[_GroundingUrl]:
+    urls: list[_GroundingUrl] = []
+    for chunk in getattr(metadata, "grounding_chunks", []) or []:
+        web = getattr(chunk, "web", None)
+        url = (getattr(web, "uri", "") or "").strip()
+        if not url:
+            continue
+        title = (getattr(web, "title", "") or "").strip()
+        urls.append(_GroundingUrl(url=url, title=title))
+    return urls
+
+
+def _dedupe_grounding_urls(urls: list[_GroundingUrl]) -> list[_GroundingUrl]:
+    seen: set[str] = set()
+    deduped: list[_GroundingUrl] = []
+    for grounding_url in urls:
+        if grounding_url.url in seen:
+            continue
+        seen.add(grounding_url.url)
+        deduped.append(grounding_url)
+    return deduped
 
 
 def _log_hits(query: str, hits: list[SearchHit]) -> None:
@@ -484,6 +824,10 @@ __all__ = [
     "BraveSerp",
     "FirecrawlAuthError",
     "FirecrawlSearch",
+    "GoogleAdkAuthError",
+    "GoogleAdkSearch",
+    "GoogleGenaiAuthError",
+    "GoogleGenaiSearch",
     "LightpandaSearch",
     "NoopSearch",
     "SearchProtocol",
