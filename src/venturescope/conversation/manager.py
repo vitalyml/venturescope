@@ -280,6 +280,45 @@ class ConversationManager:
 
         return []
 
+    def active_router_distribution(self, conversation_id: UUID) -> dict[str, int] | None:
+        """Return the routing agent's self-reported leaning while routing is in progress.
+
+        Returns ``None`` when the right-side panel should not render — either routing
+        has not started or it has already resolved. Returns an empty dict when routing
+        is active but the agent has not yet emitted profile scores (i.e. the panel
+        should render a placeholder). Returns a populated ``{profile_name: percent}``
+        mapping once at least one ``classify`` tool call has produced a distribution.
+        """
+        try:
+            snapshot = self._graph.get_state(
+                config={"configurable": {"thread_id": str(conversation_id)}}
+            )
+        except Exception:
+            logger.bind(**{"conversation_id": str(conversation_id)}).warning(
+                "conversation.router_distribution_unavailable"
+            )
+            return None
+
+        values = dict(snapshot.values)
+        if values.get("status") in ("finalized", "failed"):
+            return None
+
+        adapter_session = values.get("router_session")
+        if adapter_session is None:
+            return None
+
+        if hasattr(adapter_session, "model_dump"):
+            payload = adapter_session.model_dump(mode="python")
+        elif isinstance(adapter_session, dict):
+            payload = adapter_session
+        else:
+            return None
+
+        distribution = _extract_router_distribution(payload)
+        if distribution is None:
+            return {}
+        return distribution
+
     # ------------------------------------------------------------------
     # Write-side API
     # ------------------------------------------------------------------
@@ -571,6 +610,39 @@ def _title_from_text(text: str, *, max_len: int = 60) -> str:
 
 def _clean_suggested_answers(raw_options: list[Any]) -> list[str]:
     return [option.strip() for option in raw_options if isinstance(option, str) and option.strip()]
+
+
+def _extract_router_distribution(payload: dict[str, Any]) -> dict[str, int] | None:
+    """Pull the router agent's percent distribution out of a session payload.
+
+    During the agent dialog the engine session is dumped onto the adapter via
+    ``extra="allow"``, so ``last_distribution`` sits at the top level. During the
+    profile-confirmation step the adapter only keeps a summary, with the full
+    distribution under ``raw["all_profile_probabilities"]``.
+    """
+    last = payload.get("last_distribution")
+    distribution = _coerce_int_distribution(last)
+    if distribution is not None:
+        return distribution
+
+    raw = payload.get("raw")
+    if isinstance(raw, dict):
+        return _coerce_int_distribution(raw.get("all_profile_probabilities"))
+    return None
+
+
+def _coerce_int_distribution(value: Any) -> dict[str, int] | None:
+    if not isinstance(value, dict) or not value:
+        return None
+    coerced: dict[str, int] = {}
+    for key, raw_value in value.items():
+        if not isinstance(key, str):
+            return None
+        try:
+            coerced[key] = int(raw_value)
+        except (TypeError, ValueError):
+            return None
+    return coerced
 
 
 def _path_title(path: str) -> str:

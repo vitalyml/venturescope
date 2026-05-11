@@ -571,6 +571,49 @@ def _render_suggested_answers(conversation_id: UUID, options: list[str]) -> None
                     st.rerun()
 
 
+def _render_router_leaning_panel(distribution: dict[str, int]) -> None:
+    """Right-side mini panel showing the routing agent's current self-reported leaning.
+
+    The numbers are the agent's own scores normalized to 100 — not calibrated model
+    probabilities. Treat as "where the router is leaning right now", not "confidence".
+    """
+    st.markdown(
+        "<div style='font-size:0.8em;color:#6b7280;margin-bottom:0.3em;'>"
+        "Router's current leaning"
+        "</div>",
+        unsafe_allow_html=True,
+    )
+
+    if not distribution:
+        st.markdown(
+            "<div style='color:#8e8e93;font-size:0.78em;font-style:italic;'>"
+            "Awaiting first classification…"
+            "</div>",
+            unsafe_allow_html=True,
+        )
+        return
+
+    rows = sorted(distribution.items(), key=lambda kv: -kv[1])
+    row_style = "display:flex;justify-content:space-between;font-size:0.76em;color:#374151;"
+    track_style = "background:#e5e7eb;border-radius:3px;height:6px;overflow:hidden;"
+    fill_style = "background:#5b8def;height:100%;"
+    parts: list[str] = []
+    for profile, pct in rows:
+        display_name = html.escape(profile.replace("_", " "))
+        clamped = max(0, min(100, int(pct)))
+        parts.append(
+            f"<div style='margin-bottom:0.45em;'>"
+            f"<div style='{row_style}'>"
+            f"<span>{display_name}</span><span>{clamped}%</span>"
+            f"</div>"
+            f"<div style='{track_style}'>"
+            f"<div style='{fill_style}width:{clamped}%;'></div>"
+            f"</div>"
+            f"</div>"
+        )
+    st.markdown("".join(parts), unsafe_allow_html=True)
+
+
 def _maybe_restore_chat_input_focus() -> None:
     if not st.session_state.pop(_CHAT_INPUT_FOCUS_FLAG, False):
         return
@@ -883,92 +926,101 @@ def main() -> None:
         calculator_tab = None
 
     with chat_tab:
-        if not history.messages:
-            with st.chat_message("assistant"):
-                st.write(SEED_GREETING)
-
-        for msg in history.messages:
-            with st.chat_message(msg.role):
-                st.write(msg.content)
-
-        st.markdown(
-            f'<div data-testid="history-loaded" data-conversation-id="{conv_id}"></div>',
-            unsafe_allow_html=True,
-        )
-
-        decomposition_entries = manager.active_decomposition_plan(conv_id)
-
-        turn_in_flight = st.session_state.get("turn_in_flight", False)
-        pending_prompt = st.session_state.get("pending_prompt")
-        suggested_answers = [] if turn_in_flight else manager.active_suggested_answers(conv_id)
-
-        # Two-phase turn: phase 1 captures the prompt and reruns so that the disabled
-        # input renders to the DOM; phase 2 dispatches to the manager and reruns again
-        # to render the assistant reply with the input re-enabled. This is required so
-        # external observers (e.g. Playwright) can see the disabled state.
-        if turn_in_flight and pending_prompt is not None:
-            id_key = f"last_client_msg_id_{conv_id}"
-            if id_key not in st.session_state:
-                st.session_state[id_key] = uuid4().hex
-            client_msg_id = st.session_state[id_key]
-
-            with st.chat_message("assistant"):
-                progress_status = st.status(
-                    "Working on your request…", expanded=True, state="running"
-                )
-                with progress_status:
-                    progress_bar = st.progress(0.0)
-                    log_placeholder = st.empty()
-
-                log_lines: list[str] = []
-                total_steps = max(len(GRAPH_NODE_NAMES), 1)
-                completed_steps = 0
-
-                def _on_progress(node_name: str, updates: dict[str, Any]) -> None:
-                    nonlocal completed_steps
-                    label = _TURN_NODE_LABELS.get(node_name, node_name)
-                    progress_status.update(label=label, state="running")
-                    completed_steps += 1
-                    progress_bar.progress(min(completed_steps / total_steps, 1.0))
-                    new_lines = _format_progress_log(node_name, updates)
-                    if new_lines:
-                        log_lines.extend(new_lines)
-                        log_placeholder.markdown("\n".join(f"- {line}" for line in log_lines))
-
-            # Render the disabled input AFTER the status block so the page
-            # shows messages → status → input top-to-bottom while the long-
-            # running call below is in flight; the question plan goes last.
-            st.chat_input("Your message", disabled=True, key="chat_input")
-            _render_decomposition_panel(decomposition_entries)
-
-            try:
-                manager.handle_user_message(
-                    conversation_id=conv_id,
-                    text=pending_prompt,
-                    client_message_id=client_msg_id,
-                    on_progress=_on_progress,
-                )
-                progress_status.update(label="Done", state="complete", expanded=False)
-            except TurnInProgressError:
-                progress_status.update(label="Still working…", state="running")
-                st.warning("The previous response is still being prepared...")
-            except ManagerError as e:
-                progress_status.update(label="Failed", state="error", expanded=True)
-                st.error(f"Error: {e}. Please try again.")
-            finally:
-                st.session_state.pop(id_key, None)
-                st.session_state["turn_in_flight"] = False
-                st.session_state.pop("pending_prompt", None)
-                _request_chat_input_focus()
-                st.rerun()
+        router_distribution = manager.active_router_distribution(conv_id)
+        if router_distribution is not None:
+            chat_col, leaning_col = st.columns([3, 1], gap="medium")
+            with leaning_col:
+                _render_router_leaning_panel(router_distribution)
         else:
-            _render_suggested_answers(conv_id, suggested_answers)
-            prompt = st.chat_input("Your message", disabled=False, key="chat_input")
-            _maybe_restore_chat_input_focus()
-            _render_decomposition_panel(decomposition_entries)
-            if prompt:
-                _queue_prompt(prompt)
-                st.rerun()
+            chat_col = st.container()
+
+        with chat_col:
+            if not history.messages:
+                with st.chat_message("assistant"):
+                    st.write(SEED_GREETING)
+
+            for msg in history.messages:
+                with st.chat_message(msg.role):
+                    st.write(msg.content)
+
+            st.markdown(
+                f'<div data-testid="history-loaded" data-conversation-id="{conv_id}"></div>',
+                unsafe_allow_html=True,
+            )
+
+            decomposition_entries = manager.active_decomposition_plan(conv_id)
+
+            turn_in_flight = st.session_state.get("turn_in_flight", False)
+            pending_prompt = st.session_state.get("pending_prompt")
+            suggested_answers = [] if turn_in_flight else manager.active_suggested_answers(conv_id)
+
+            # Two-phase turn: phase 1 captures the prompt and reruns so that the disabled
+            # input renders to the DOM; phase 2 dispatches to the manager and reruns again
+            # to render the assistant reply with the input re-enabled. This is required so
+            # external observers (e.g. Playwright) can see the disabled state.
+            if turn_in_flight and pending_prompt is not None:
+                id_key = f"last_client_msg_id_{conv_id}"
+                if id_key not in st.session_state:
+                    st.session_state[id_key] = uuid4().hex
+                client_msg_id = st.session_state[id_key]
+
+                with st.chat_message("assistant"):
+                    progress_status = st.status(
+                        "Working on your request…", expanded=True, state="running"
+                    )
+                    with progress_status:
+                        progress_bar = st.progress(0.0)
+                        log_placeholder = st.empty()
+
+                    log_lines: list[str] = []
+                    total_steps = max(len(GRAPH_NODE_NAMES), 1)
+                    completed_steps = 0
+
+                    def _on_progress(node_name: str, updates: dict[str, Any]) -> None:
+                        nonlocal completed_steps
+                        label = _TURN_NODE_LABELS.get(node_name, node_name)
+                        progress_status.update(label=label, state="running")
+                        completed_steps += 1
+                        progress_bar.progress(min(completed_steps / total_steps, 1.0))
+                        new_lines = _format_progress_log(node_name, updates)
+                        if new_lines:
+                            log_lines.extend(new_lines)
+                            log_placeholder.markdown("\n".join(f"- {line}" for line in log_lines))
+
+                # Render the disabled input AFTER the status block so the page
+                # shows messages → status → input top-to-bottom while the long-
+                # running call below is in flight; the question plan goes last.
+                st.chat_input("Your message", disabled=True, key="chat_input")
+                _render_decomposition_panel(decomposition_entries)
+
+                try:
+                    manager.handle_user_message(
+                        conversation_id=conv_id,
+                        text=pending_prompt,
+                        client_message_id=client_msg_id,
+                        on_progress=_on_progress,
+                    )
+                    progress_status.update(label="Done", state="complete", expanded=False)
+                except TurnInProgressError:
+                    progress_status.update(label="Still working…", state="running")
+                    st.warning("The previous response is still being prepared...")
+                except ManagerError as e:
+                    progress_status.update(label="Failed", state="error", expanded=True)
+                    st.error(f"Error: {e}. Please try again.")
+                finally:
+                    st.session_state.pop(id_key, None)
+                    st.session_state["turn_in_flight"] = False
+                    st.session_state.pop("pending_prompt", None)
+                    _request_chat_input_focus()
+                    st.rerun()
+            else:
+                _render_suggested_answers(conv_id, suggested_answers)
+                prompt = st.chat_input("Your message", disabled=False, key="chat_input")
+                _maybe_restore_chat_input_focus()
+                _render_decomposition_panel(decomposition_entries)
+                if prompt:
+                    _queue_prompt(prompt)
+                    st.rerun()
 
     if calculator_tab is not None:
         with calculator_tab:
