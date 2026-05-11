@@ -27,7 +27,15 @@ planner/
 | Change planner state | `schema.py` | Serializer-visible Pydantic mirror is `PlannerState`. |
 | Change field merge | `schema_adapter.py`, `agent.py` | Merge validates full `BusinessSchema`. |
 | Change LLM decisions | `prompts.py`, `agent.py` | Structured outputs are `PlannerDecision` and `FieldEvidence`. |
-| Enable search | `search.py`, `agent.py` | Replace/inject `NoopSearch`; include location/currency in queries. |
+| Enable search | `search.py`, `agent.py` | Implementation of `SearchProtocol` (e.g. `google_adk`); include location/currency in queries. |
+
+## SEARCH BACKENDS
+
+- `google_adk`: Uses Google ADK's `Agent` with `google_search` grounding.
+  - Supports optional `crawl` behavior via `VENTURESCOPE_PLANNER_SEARCH_ADK_CRAWL`.
+  - Config-driven model name from `VENTURESCOPE_PLANNER_SEARCH_ADK_MODEL` (default `gemini-2.5-flash`).
+  - Fallback chain: `google_adk` → `google.genai` grounding → `NoopSearch`.
+  - Requires `GOOGLE_API_KEY`.
 
 ## STATE AND THREADS
 
