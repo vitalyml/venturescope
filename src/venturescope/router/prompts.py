@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from venturescope.router.classifier import high_confidence_threshold
-from venturescope.router.config import SPARSE_IDEA_WORD_THRESHOLD
+from venturescope.router.config import (
+    HIGH_CONFIDENCE_THRESHOLD_PCT,
+    SPARSE_IDEA_WORD_THRESHOLD,
+)
 
 
 def build_system_prompt(
@@ -12,9 +14,9 @@ def build_system_prompt(
     profile_names: list[str],
     profile_count: int,
     max_questions: int,
-    label_prob_smoothing: float,
 ) -> str:
-    threshold = high_confidence_threshold(profile_count, label_prob_smoothing)
+    _ = profile_count
+    threshold = HIGH_CONFIDENCE_THRESHOLD_PCT
     profiles = ", ".join(profile_names)
     return f"""You classify business ideas into concrete revenue model profiles.
 Choose profiles by revenue mechanics, not by product category alone.

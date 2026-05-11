@@ -4,8 +4,8 @@
 - dialog.py управляет пользовательским диалогом и состоянием RouterSession:
   pending question, ответы пользователя, финальный RouterResult.
 - agent.py вызывает модель и возвращает нормализованный ToolTurnResult.
-- classifier.py исполняет отдельный классификатор, когда агент вызывает
-  инструмент classify.
+- classifier.py содержит helpers для нормализации agent-supplied profile_scores
+  в percent-distribution и подсчёта high-confidence threshold.
 """
 
 from __future__ import annotations

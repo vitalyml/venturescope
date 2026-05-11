@@ -26,11 +26,11 @@ class LLMClient(Protocol):
     def complete(system, user, *, temperature) -> str
     def structured(system, user, schema, *, temperature) -> T
     def complete_with_tools(messages, tools, *, temperature, max_tokens) -> ToolTurnResult
-    def chat_completion(**kwargs) -> Any          # low-level, OpenAI-specific (логпробы)
 ```
 
-`chat_completion` нужен только классификатору роутера, которому нужны `logprobs`. Для всего
-остального используй три верхних метода.
+Раньше существовал `chat_completion(**kwargs)` для low-level OpenAI-вызовов с
+`logprobs=True`. Он удалён — единственным потребителем был мёртвый logprobs-классификатор
+в роутере (см. `docs/adr/0004-drop-classifier-logprobs.md`).
 
 ## Типы для tool calling
 
@@ -48,7 +48,6 @@ ToolTurnResult(text, tool_calls, assistant_message)  # результат одн
 2. Ключевые моменты:
    - `complete_with_tools`: конвертируй `ToolParam` в формат провайдера внутри метода.
    - `temperature=None` — не передавай параметр вообще (нужно для reasoning-моделей).
-   - `chat_completion` — можно `raise NotImplementedError`, если провайдер не поддерживает logprobs.
 3. Добавь ветку в `factory.py`.
 
 ## Ошибки

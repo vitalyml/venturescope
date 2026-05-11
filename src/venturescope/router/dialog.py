@@ -15,7 +15,6 @@ from venturescope.llm.tools import ToolCall
 from venturescope.observability.logging import get_logger
 from venturescope.router.agent import run_agent_turn
 from venturescope.router.classifier import (
-    high_confidence_threshold,
     probs_to_percent_distribution,
     route_reasoning,
 )
@@ -23,7 +22,7 @@ from venturescope.router.config import (
     DEFAULT_AGENT_MODEL,
     DEFAULT_CLASSIFIER_MODEL,
     DEFAULT_MAX_QUESTIONS,
-    LABEL_PROB_SMOOTHING,
+    HIGH_CONFIDENCE_THRESHOLD_PCT,
     MAX_SELECTED_PROFILES,
 )
 from venturescope.router.evidence import extract_revenue_evidence
@@ -139,7 +138,6 @@ def start_router_dialog(
     max_questions: int = DEFAULT_MAX_QUESTIONS,
     agent_model: str = DEFAULT_AGENT_MODEL,
     classifier_model: str = DEFAULT_CLASSIFIER_MODEL,
-    label_prob_smoothing: float = LABEL_PROB_SMOOTHING,
 ) -> RouterSession:
     profiles = load_router_profiles()
     label_to_profile = assign_profile_labels(profiles)
@@ -149,7 +147,6 @@ def start_router_dialog(
         profile_names=list(label_to_profile.values()),
         profile_count=len(label_to_profile),
         max_questions=max_questions,
-        label_prob_smoothing=label_prob_smoothing,
     )
     tools = build_tools(list(label_to_profile.values()))
     logger.info("router dialog started")
@@ -167,7 +164,6 @@ def start_router_dialog(
         max_questions=max_questions,
         agent_model=agent_model,
         classifier_model=classifier_model,
-        label_prob_smoothing=label_prob_smoothing,
     )
 
 
@@ -758,10 +754,7 @@ def _classification_result_from_agent_args(
         score_map[profile_name] = max(score, 0.0)
 
     distribution = probs_to_percent_distribution(score_map, profile_names)
-    threshold = high_confidence_threshold(
-        len(session.label_to_profile),
-        session.label_prob_smoothing,
-    )
+    threshold = HIGH_CONFIDENCE_THRESHOLD_PCT
 
     return {
         "distribution": distribution,
@@ -808,10 +801,7 @@ def _handle_submit_final(
     args: dict[str, Any],
 ) -> RouterStep:
     distribution = session.last_distribution or {}
-    threshold = high_confidence_threshold(
-        len(session.label_to_profile),
-        session.label_prob_smoothing,
-    )
+    threshold = HIGH_CONFIDENCE_THRESHOLD_PCT
     profiles = _final_profiles_from_distribution(distribution, threshold=threshold)
     confidence = _confidence_from_distribution(distribution, profiles)
     legacy_profiles = args.get("profiles")
@@ -928,10 +918,7 @@ def _fallback_final(session: RouterSession, reasoning: str) -> RouterResult:
     distribution = session.last_distribution or {}
     profiles = _profiles_from_distribution(
         distribution,
-        threshold=high_confidence_threshold(
-            len(session.label_to_profile),
-            session.label_prob_smoothing,
-        ),
+        threshold=HIGH_CONFIDENCE_THRESHOLD_PCT,
     )
     if not profiles:
         return RouterResult(

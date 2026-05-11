@@ -75,6 +75,9 @@ def test_app_main_configures_logging_once(monkeypatch: pytest.MonkeyPatch) -> No
         def active_suggested_answers(self, conv_id):
             return []
 
+        def active_router_distribution(self, conv_id):
+            return None
+
     monkeypatch.setattr(app_module, "get_manager", lambda pool: _Manager())
 
     app_state = {

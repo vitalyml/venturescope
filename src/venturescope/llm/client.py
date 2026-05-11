@@ -11,18 +11,7 @@ from venturescope.llm.tools import ToolParam, ToolTurnResult
 T = TypeVar("T", bound=BaseModel)
 
 
-class ChatCompletionClient(Protocol):
-    """Protocol for raw Chat Completions calls.
-
-    Used by classifier code that needs OpenAI-specific features such as
-    token log probabilities, which do not fit the higher-level helpers.
-    """
-
-    def chat_completion(self, **kwargs: Any) -> Any:
-        """Return a provider-native chat completion response."""
-
-
-class LLMClient(ChatCompletionClient, Protocol):
+class LLMClient(Protocol):
     """Business-agnostic protocol for language-model clients."""
 
     def complete(self, system: str, user: str, *, temperature: float = 0.2) -> str:

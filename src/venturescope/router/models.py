@@ -13,7 +13,6 @@ from venturescope.router.config import (
     DEFAULT_CLASSIFIER_MODEL,
     DEFAULT_MAX_ITERATIONS,
     DEFAULT_MAX_QUESTIONS,
-    LABEL_PROB_SMOOTHING,
     MAX_SELECTED_PROFILES,
     PERCENT_MIN,
     PERCENT_TOTAL,
@@ -118,7 +117,6 @@ class RouterSession(BaseModel):
     max_iterations: int = DEFAULT_MAX_ITERATIONS
     agent_model: str = DEFAULT_AGENT_MODEL
     classifier_model: str = DEFAULT_CLASSIFIER_MODEL
-    label_prob_smoothing: float = LABEL_PROB_SMOOTHING
 
 
 class RouterStep(BaseModel):
