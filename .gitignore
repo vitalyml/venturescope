@@ -243,3 +243,6 @@ tmp/
 .playwright-mcp/
 range/
 debug_last_conversation.json
+
+# Local MCP servers / vendored tools
+/mcp_excalidraw/

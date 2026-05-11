@@ -271,9 +271,6 @@ class _FakeRouterOpenAIClient:
         self.profile_name = profile_name
         self._call_index = 0
 
-    def chat_completion(self, **kwargs: Any) -> Any:
-        return self._create(**kwargs)
-
     def structured(
         self,
         system: str,
@@ -327,9 +324,6 @@ class _FakeRouterOpenAIClient:
         return ToolTurnResult(text=text, tool_calls=tool_calls, assistant_message=assistant_msg)
 
     def _create(self, **kwargs: Any) -> Any:
-        if kwargs.get("logprobs"):
-            return _classifier_response(_label_for_profile(kwargs, self.profile_name))
-
         messages = kwargs.get("messages", [])
         if _has_classifier_tool_result(messages):
             return _agent_response(
@@ -391,35 +385,6 @@ def _agent_response(*tool_calls: Any) -> Any:
             )
         ]
     )
-
-
-def _classifier_response(label: str) -> Any:
-    return SimpleNamespace(
-        choices=[
-            SimpleNamespace(
-                logprobs=SimpleNamespace(
-                    content=[
-                        SimpleNamespace(
-                            token=label,
-                            logprob=0.0,
-                            top_logprobs=[SimpleNamespace(token=label, logprob=0.0)],
-                        )
-                    ]
-                )
-            )
-        ]
-    )
-
-
-def _label_for_profile(kwargs: dict[str, Any], profile_name: str) -> str:
-    messages = kwargs.get("messages", [])
-    system_text = "\n".join(
-        str(message.get("content", ""))
-        for message in messages
-        if isinstance(message, dict) and message.get("role") == "system"
-    )
-    match = re.search(rf"^([A-Z])\s*=\s*{re.escape(profile_name)}$", system_text, re.MULTILINE)
-    return match.group(1) if match else "A"
 
 
 def _has_classifier_tool_result(messages: Any) -> bool:

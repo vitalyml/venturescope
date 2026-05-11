@@ -13,7 +13,6 @@ from venturescope.llm import (
     LLMError,
     LLMInvalidOutputError,
     LLMTimeoutError,
-    OpenAIChatCompletionAdapter,
     OpenAIClient,
 )
 
@@ -184,41 +183,3 @@ def test_structured_generic_error_maps_to_llm_error() -> None:
     with pytest.raises(LLMError) as info:
         client.structured("s", "u", DummySchema)
     assert not isinstance(info.value, LLMTimeoutError)
-
-
-# ── chat_completion() ─────────────────────────────────────────────────────────
-
-
-def test_chat_completion_uses_injected_openai_client() -> None:
-    fake = _FakeCompletions(result=SimpleNamespace(id="chatcmpl_test"))
-    client, completions, _ = _make_client(complete=fake)
-
-    result = client.chat_completion(
-        model="gpt-5",
-        messages=[{"role": "user", "content": "hi"}],
-    )
-
-    assert result.id == "chatcmpl_test"
-    assert completions.calls[-1] == {
-        "model": "gpt-5",
-        "messages": [{"role": "user", "content": "hi"}],
-    }
-
-
-def test_chat_completion_generic_error_maps_to_llm_error() -> None:
-    client, _, _ = _make_client(complete=_FakeCompletions(error=RuntimeError("boom")))
-    with pytest.raises(LLMError):
-        client.chat_completion(model="gpt-5", messages=[])
-
-
-# ── OpenAIChatCompletionAdapter ───────────────────────────────────────────────
-
-
-def test_openai_chat_completion_adapter_forwards_to_compatible_client() -> None:
-    completions = _FakeCompletions(result=SimpleNamespace(id="adapter_test"))
-    openai_client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
-    adapter = OpenAIChatCompletionAdapter(openai_client)
-
-    result = adapter.chat_completion(model="gpt-5", messages=[])
-
-    assert result.id == "adapter_test"

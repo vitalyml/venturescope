@@ -16,16 +16,6 @@ from venturescope.llm.tools import ToolCall, ToolParam, ToolTurnResult
 T = TypeVar("T", bound=BaseModel)
 
 
-class OpenAIChatCompletionAdapter:
-    """Adapter for OpenAI-compatible clients exposing ``chat.completions.create``."""
-
-    def __init__(self, client: Any) -> None:
-        self._client = client
-
-    def chat_completion(self, **kwargs: Any) -> Any:
-        return self._client.chat.completions.create(**kwargs)
-
-
 class OpenAIClient:
     """OpenAI client using the raw OpenAI SDK throughout."""
 
@@ -101,16 +91,6 @@ class OpenAIClient:
         if result is None:
             raise LLMInvalidOutputError(f"Structured output returned None for {schema.__name__}")
         return result
-
-    def chat_completion(self, **kwargs: Any) -> Any:
-        try:
-            return self._get_openai_client().chat.completions.create(**kwargs)
-        except TimeoutError as exc:
-            raise LLMTimeoutError(str(exc)) from exc
-        except Exception as exc:
-            if _is_timeout(exc):
-                raise LLMTimeoutError(str(exc)) from exc
-            raise LLMError(str(exc)) from exc
 
     def complete_with_tools(
         self,

@@ -266,7 +266,7 @@ Constraints worth knowing:
 
 | File | Role |
 |---|---|
-| `client.py` | `LLMClient` Protocol: `complete()`, `structured()`, `complete_with_tools()`, `chat_completion()`. |
+| `client.py` | `LLMClient` Protocol: `complete()`, `structured()`, `complete_with_tools()`. |
 | `openai_client.py` | Real implementation using the `openai` SDK. |
 | `fake_client.py` | `FakeLLMClient` — deterministic responses for tests and local fake mode (`VENTURESCOPE_FAKE_LLM=1`). |
 | `factory.py` | `build_llm(settings)` — selects `FakeLLMClient` or `OpenAIClient`. |
@@ -282,14 +282,13 @@ Constraints worth knowing:
 
 Classifies a startup idea into a business profile via a stateful multi-turn LLM dialog. Used exclusively through `router_adapter.SchemaDialogRouter`.
 
-**Two LLM roles:**
+**Single LLM role:**
 
-- **Agent** (`agent.py`) — decides next action by calling one of four tools.
-- **Classifier** (`classifier.py`) — scores profiles via single-token `logprobs`; produces a probability distribution.
+- **Agent** (`agent.py`) — decides next action by calling one of four tools. Scoring is part of the agent's own `classify` tool call (agent emits `profile_scores`); `classifier.py` only provides normalization/threshold helpers, not a separate LLM call. See `docs/adr/0004-drop-classifier-logprobs.md`.
 
 **Tools the agent can call:**
 
-- `classify` — runs classifier; updates `session.last_distribution`. Blocked if monetization evidence is missing.
+- `classify` — agent supplies `profile_scores` (one score per profile); dialog normalizes them into a percent distribution and stores it in `session.last_distribution`. Blocked if monetization evidence is missing.
 - `ask_user` / `ask_open` — pauses dialog and returns `RouterStep(status=QUESTION)` to caller.
 - `submit_final_answer` — builds `RouterResult` from `session.last_distribution` (agent-provided profile names are ignored). Requires prior `classify` call and at least one question asked.
 - `submit_unresolved_answer` — ends with `RouterResult(resolution != "resolved")`.

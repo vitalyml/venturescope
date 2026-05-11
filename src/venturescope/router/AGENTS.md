@@ -2,7 +2,7 @@
 
 ## OVERVIEW
 
-`router/` classifies a user idea into concrete revenue profiles through an agent-controlled dialog and a classifier-owned probability distribution.
+`router/` classifies a user idea into concrete revenue profiles through an agent-controlled dialog. Profile probabilities come from the agent's own `classify` tool call (`profile_scores`), normalized by helpers in `classifier.py`. There is no separate logprobs-based classifier — see `docs/adr/0004-drop-classifier-logprobs.md`.
 
 ## STRUCTURE
 
@@ -10,7 +10,7 @@
 router/
 ├── dialog.py       # controller loop, tool execution, evidence gates
 ├── agent.py        # one agent model turn + tool-call normalization
-├── classifier.py   # single-label profile scoring with logprobs
+├── classifier.py   # scoring helpers: distribution normalization, threshold, prompt builder
 ├── evidence.py     # monetization/product evidence extraction
 ├── models.py       # RouterSession, RouterStep, RouterResult contracts
 ├── profiles.py     # JSON profile loading and label assignment
@@ -25,7 +25,7 @@ router/
 | Task | Location | Notes |
 |---|---|---|
 | Change dialog flow | `dialog.py` | Agent tool calls mutate `RouterSession`; always return new session from `RouterStep`. |
-| Change profile scoring | `classifier.py`, `profiles.py` | Classifier answers one label; probabilities come from logprobs and smoothing. |
+| Change profile scoring | `classifier.py`, `profiles.py`, `dialog.py` | Agent supplies `profile_scores`; `probs_to_percent_distribution` normalizes to percent; gate is `HIGH_CONFIDENCE_THRESHOLD_PCT` constant. |
 | Change evidence gates | `evidence.py`, `dialog.py` | Monetization evidence is required before concrete profile scoring/finalization. |
 | Change tools | `tools.py`, `dialog.py` | Keep JSON schemas and handlers synchronized. |
 | Change public contract | `models.py`, `conversation/router_adapter.py` | Conversation bridge serializes router session payload through checkpoints. |
@@ -37,14 +37,14 @@ router/
 user idea
   -> start_router_dialog()
   -> agent tool call
-  -> classifier scores OR router asks user OR unresolved result
+  -> agent scores via classify tool OR router asks user OR unresolved result
   -> continue_router_dialog() with updated session
   -> RouterResult
 ```
 
 - Agent owns process: classify, ask user/open question, submit final, submit unresolved.
-- Classifier owns final profile probabilities; agent-provided profile arguments are not source of truth.
-- `session.last_distribution` drives `selected_profiles` and `agent_confidence`.
+- Agent's `classify` tool emits `profile_scores`; the dialog converts them via `probs_to_percent_distribution` and stores the result in `session.last_distribution`.
+- `session.last_distribution` drives `selected_profiles` and `agent_confidence`; agent-provided `profiles` in `submit_final_answer` are ignored.
 - `needs_classification` prevents final answers from using stale distributions after user replies.
 - `RouterStepStatus.COMPLETE` can mean resolved or unresolved; consumers must inspect `result.resolution`.
 
@@ -68,7 +68,7 @@ user idea
 - Do not use Russian/Cyrillic in new prompts, UI text, tests, or agent guidance.
 - Do not treat unresolved router completion as an error without checking `resolution`.
 - Do not bypass monetization evidence gates to force a profile.
-- Do not let agent reasoning override classifier distribution.
+- Do not let an agent-supplied `profiles` list in `submit_final_answer` override the distribution-derived selection.
 - Do not forget to use the returned `RouterStep.session` after every continuation.
 
 ## TESTS

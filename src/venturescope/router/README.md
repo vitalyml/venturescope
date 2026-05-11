@@ -8,18 +8,16 @@
 
 ## Общая идея
 
-Роутер состоит из двух разных LLM-ролей:
+Роутер использует одну LLM-роль — **Agent**. Agent ведет диалог и решает, что
+делать дальше: оценить идею через свой `classify`-tool, спросить пользователя
+или завершить работу. Внутри `classify` agent сам возвращает `profile_scores`
+по списку профилей; `dialog.py` нормализует их в percent-distribution через
+helpers в `classifier.py`.
 
-- **Agent** ведет диалог. Он решает, что делать дальше: классифицировать идею,
-  спросить пользователя или завершить работу.
-- **Classifier** не ведет диалог. Он получает идею и контекст, выбирает один
-  label профиля и через `logprobs` дает распределение вероятностей по всем
-  профилям.
-
-Это разделение важно. Agent отвечает за процесс, вопросы и короткий reasoning,
-а Classifier - за более стабильную оценку профилей. Финальные
-`selected_profiles` и `agent_confidence` не берутся из аргументов agent:
-controller строит их детерминированно из последнего распределения classifier.
+Финальные `selected_profiles` и `agent_confidence` строит controller
+детерминированно из `session.last_distribution`; список `profiles`, переданный
+в `submit_final_answer`, игнорируется. Отдельного logprobs-классификатора нет —
+см. `docs/adr/0004-drop-classifier-logprobs.md`.
 
 ## Как проходит один диалог
 
@@ -29,8 +27,9 @@ controller строит их детерминированно из послед�
 3. Agent вызывает один из рабочих инструментов:
    `classify`, `ask_user`, `submit_final_answer` или
    `submit_unresolved_answer`.
-4. Если вызван `classify`, `dialog.py` запускает `classifier.py`. Результат
-   сохраняется в `session.last_distribution`.
+4. Если вызван `classify`, agent в аргументах присылает `profile_scores`;
+   `dialog.py` нормализует их через `probs_to_percent_distribution` и сохраняет
+   результат в `session.last_distribution`.
 5. Если вызван `ask_user`, роутер возвращает `RouterStep` со статусом
    `question`. Вопрос содержит короткое поле `reason`, зачем он нужен.
 6. Когда пользователь отвечает, этот ответ записывается в историю как tool
@@ -44,7 +43,7 @@ controller строит их детерминированно из послед�
 user idea
   -> RouterSession
   -> agent decides next action
-  -> classifier scores profiles OR router asks user
+  -> agent scores via classify tool OR router asks user
   -> agent decides again
   -> RouterResult
 ```
@@ -59,7 +58,7 @@ user idea
   tool responses.
 - `dialogue` - человекочитаемая история для UI: что написал пользователь и что
   спросил роутер.
-- `last_distribution` - последняя вероятность по профилям от classifier.
+- `last_distribution` - последний percent-distribution по профилям, нормализованный из `profile_scores` agent'а.
 - `needs_classification` - флаг, что перед финальным ответом нужен свежий
   `classify` с текущим контекстом.
 - `pending_question` - вопрос, на который сейчас нужен ответ пользователя.
@@ -217,11 +216,13 @@ RouterResult(
 - пропускает `generic`, потому что финальный ответ должен быть конкретным;
 - назначает профилям labels `A`, `B`, `C` для classifier.
 
-`classifier.py` просит модель ответить ровно одним label. Затем берет logprobs
-по допустимым labels, сглаживает вероятности и переводит их в проценты, сумма
-которых равна 100.
+Agent через `classify` tool возвращает `profile_scores` (по одному score на
+каждый профиль). `dialog.py` нормализует scores в percent-distribution через
+`probs_to_percent_distribution` — сумма равна 100, без сглаживания. Порог
+high-confidence — прямая константа `HIGH_CONFIDENCE_THRESHOLD_PCT = 80`
+из `router.config`.
 
-Перед вызовом classifier работает prompt-based evidence gate. Router разрешает
+Перед вызовом `classify` работает prompt-based evidence gate. Router разрешает
 скорить concrete profiles только после явного evidence о том, как бизнес
 зарабатывает деньги. Если монетизация отсутствует, неизвестна или пользователь
 говорит, что дохода нет, router должен задать monetization question или
@@ -229,7 +230,7 @@ RouterResult(
 себе не должен использоваться для вывода revenue model: bot, SaaS, AI tool или
 app не означают subscription без явного payment mechanics.
 
-Если classifier уверен достаточно сильно, agent обычно завершает диалог, но
+Если distribution уверен достаточно сильно, agent обычно завершает диалог, но
 финальный выбор профилей делает controller из `session.last_distribution`. Если
 распределение размыто или идея слишком общая, agent задает уточняющий вопрос.
 
@@ -238,8 +239,8 @@ app не означают subscription без явного payment mechanics.
 - `dialog.py` - главный контроллер цикла. Здесь исполняются tool calls и
   меняется состояние сессии.
 - `agent.py` - один вызов agent model и нормализация tool calls.
-- `classifier.py` - классификация идеи по профилям через single-token label и
-  `logprobs`.
+- `classifier.py` - helpers для нормализации `profile_scores` от agent в
+  percent-distribution и подсчёта high-confidence threshold.
 - `profiles.py` - загрузка JSON-профилей и подготовка контекста для prompt.
 - `prompts.py` - system prompt для agent.
 - `tools.py` - JSON-схемы инструментов agent.

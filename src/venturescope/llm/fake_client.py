@@ -37,7 +37,6 @@ class FakeLLMClient:
         structured_responses: (
             Iterable[StructuredValue] | dict[StructuredKey, StructuredValue] | None
         ) = None,
-        chat_responses: Iterable[object] | None = None,
         tool_turn_responses: Iterable[ToolTurnResult] | None = None,
     ) -> None:
         self._text_queue: list[str]
@@ -59,7 +58,6 @@ class FakeLLMClient:
         else:
             self._structured_queue = list(structured_responses or [])
             self._structured_map = {}
-        self._chat_queue: list[object] = list(chat_responses or [])
         self._tool_turn_queue: list[ToolTurnResult] = list(tool_turn_responses or [])
 
     @classmethod
@@ -86,12 +84,6 @@ class FakeLLMClient:
         raise LLMInvalidOutputError(
             "FakeLLMClient has no scripted text response for the given prompt."
         )
-
-    def chat_completion(self, **kwargs: object) -> object:
-        _ = kwargs
-        if self._chat_queue:
-            return self._chat_queue.pop(0)
-        raise LLMInvalidOutputError("FakeLLMClient has no scripted chat completion response.")
 
     def complete_with_tools(
         self,

@@ -17,7 +17,6 @@ def test_current_payload_sensitive_call_sites_remain_in_source() -> None:
     manager = _source("src/venturescope/conversation/manager.py")
     planner = _source("src/venturescope/planner/agent.py")
     router_dialog = _source("src/venturescope/router/dialog.py")
-    classifier = _source("src/venturescope/router/classifier.py")
     graph = _source("src/venturescope/conversation/graph.py")
 
     assert "logger.info(" in manager
@@ -37,9 +36,6 @@ def test_current_payload_sensitive_call_sites_remain_in_source() -> None:
     assert "[p.model_dump() for p in result.selected_profiles]" in router_dialog
     assert "router user answer recorded" in router_dialog
     assert "answer.model_dump()" not in router_dialog
-
-    assert "router classifier distribution: {}" in classifier
-    assert "distribution" in classifier
 
     assert "router rationale: profile={} confidence={}" in graph
 
