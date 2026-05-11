@@ -64,12 +64,16 @@ from .search import (
     BraveSerp,
     FirecrawlAuthError,
     FirecrawlSearch,
+    GoogleAdkAuthError,
+    GoogleAdkSearch,
+    GoogleGenaiSearch,
     LightpandaSearch,
     NoopSearch,
     SearchProtocol,
     SerperAuthError,
     SerperSerp,
     SerpProvider,
+    SerpProviderError,
 )
 
 # Structured logs use ``log.bind(**fields).<level>(msg)`` (equivalent to the prior
@@ -116,6 +120,25 @@ def _search() -> SearchProtocol:
             return FirecrawlSearch()
         except FirecrawlAuthError as exc:
             log.warning("Firecrawl unavailable (%s) — falling back to lightpanda+Bing" % exc)  # noqa: UP031
+
+    if backend == "google_adk":
+        try:
+            return GoogleAdkSearch(
+                model=settings.search_adk_model,
+                crawl=settings.search_adk_crawl,
+            )
+        except GoogleAdkAuthError as exc:
+            log.warning(f"google_adk unavailable ({exc}) — falling back to google.genai grounding")
+            try:
+                return GoogleGenaiSearch(
+                    model=settings.search_adk_model,
+                    crawl=settings.search_adk_crawl,
+                )
+            except SerpProviderError as exc:
+                log.warning(
+                    f"google.genai grounding unavailable ({exc}) — falling back to NoopSearch"
+                )
+                return NoopSearch()
 
     serp: SerpProvider
     if backend == "brave":

@@ -40,10 +40,19 @@ Planner state is strictly checkpointer-owned. It uses a namespaced `thread_id` t
 
 ## Search Status
 
-Currently, the planner uses `NoopSearch` which raises `NotImplementedError` if called.
+The planner supports multiple search backends through `SearchProtocol`.
 
-- **Extension Point:** To enable active search, implement `SearchProtocol` and inject the implementation into the planner graph nodes.
-- **Location:** `src/venturescope/planner/search.py`.
+- **Extension Point:** Implement `SearchProtocol` in `src/venturescope/planner/search.py` and register in `config.py`.
+- **Default:** `NoopSearch` (raises `NotImplementedError`).
+- **Google ADK:** Enabled via `VENTURESCOPE_PLANNER_SEARCH_BACKEND=google_adk`.
+
+```bash
+# Example configuration for Google ADK search
+VENTURESCOPE_PLANNER_SEARCH_BACKEND=google_adk
+VENTURESCOPE_PLANNER_SEARCH_ADK_CRAWL=false
+VENTURESCOPE_PLANNER_SEARCH_ADK_MODEL=gemini-2.5-flash
+GOOGLE_API_KEY=your_api_key_here
+```
 
 ## Patterns & Constraints
 
