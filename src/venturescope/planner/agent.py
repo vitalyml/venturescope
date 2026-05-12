@@ -198,6 +198,66 @@ def _field_sources(
 _BLOCKED_PATH_RE = re.compile(r"(?P<path>[a-zA-Z_]\w*(?:\[\d+\])?(?:\.[a-zA-Z_]\w*(?:\[\d+\])?)+)")
 
 
+# ADR-0005 §C: U+ref fields are user-decided but a market benchmark is shown
+# alongside the question. Subscription-profile-specific for now; can be moved
+# to profile JSON if/when other profiles need the same behaviour.
+_U_PLUS_REF_FIELDS: frozenset[str] = frozenset(
+    {
+        "revenue_streams[0].price_per_unit",
+        "revenue_streams[0].organic_new_subscribers_per_month",
+        "core.avg_salary_monthly",
+    }
+)
+
+
+def _u_plus_ref_benchmark_query(target: str, idea: BusinessIdea) -> str:
+    """Compose a one-shot benchmark-search query for a U+ref field."""
+    business = idea.description.strip() or "this business"
+    loc = idea.location
+    curr = idea.currency
+    if "price_per_unit" in target:
+        return f"typical subscription price for {business} in {loc} priced in {curr}"
+    if "organic_new_subscribers_per_month" in target:
+        return f"typical monthly organic new-subscriber growth rate for {business} in {loc}"
+    if "avg_salary_monthly" in target:
+        return f"average monthly salary for {business} team in {loc} priced in {curr}"
+    return f"market benchmark for {target} in {loc} priced in {curr}"
+
+
+def _fetch_u_plus_ref_benchmark(target: str, idea: BusinessIdea) -> tuple[str, list[str]] | None:
+    """Run a one-shot benchmark search; return (hint_text, real_urls) or None.
+
+    Returns None on any failure — the U+ref ask_user falls back to a plain
+    question without market reference. Logs a warning so the operator can see
+    why a benchmark didn't appear.
+
+    Disabled in fake-LLM mode: tests should not hit a real search backend.
+    """
+    if get_app_settings().fake_llm:
+        return None
+    query = _u_plus_ref_benchmark_query(target, idea)
+    try:
+        result = _search().search(query, location=idea.location)
+    except Exception as exc:  # noqa: BLE001
+        log.warning(f"U+ref benchmark search failed for {target!r}: {type(exc).__name__}: {exc}")
+        return None
+    if not result.hits:
+        return None
+    hint = (result.hits[0].content or "").strip().replace("\n", " ")
+    if len(hint) > 280:
+        hint = hint[:277] + "..."
+    synthesis_root = ADK_SYNTHESIS_URL.rstrip("/")
+    urls: list[str] = []
+    for url in result.grounding_urls or []:
+        if not url or url.rstrip("/") == synthesis_root:
+            continue
+        if url not in urls:
+            urls.append(url)
+        if len(urls) >= 3:
+            break
+    return hint, urls
+
+
 def _first_blocked_field_without_recipe(
     errors: list[str],
     recipes: Mapping[str, FieldAcquisition],
@@ -1611,10 +1671,30 @@ def reflect_node(state: State) -> dict[str, Any]:
 def ask_user_node(state: State) -> dict[str, Any]:
     decision = state["decision"]
     assert decision and decision.user_question and decision.target_field
+
+    question = decision.user_question
+    # ADR-0005 §C: U+ref fields fetch a market-benchmark synthesis on the way
+    # to ask_user and inline it into the question text. URLs are surfaced in
+    # the chat history; preserving them on Parameter.source_refs is a follow-up.
+    if decision.target_field in _U_PLUS_REF_FIELDS:
+        benchmark = _fetch_u_plus_ref_benchmark(decision.target_field, state["idea"])
+        if benchmark is not None:
+            hint, urls = benchmark
+            if hint:
+                question = f"{question}\n\nMarket reference: {hint}"
+            if urls:
+                question = f"{question}\n\nSources: {', '.join(urls)}"
+            log.bind(
+                **{
+                    "target_field": decision.target_field,
+                    "benchmark_urls": len(urls),
+                }
+            ).info("U+ref benchmark attached for %s" % decision.target_field)  # noqa: UP031
+
     payload = {
         "field": decision.target_field,
         "component": decision.target_component,
-        "question": decision.user_question,
+        "question": question,
         "reasoning": decision.reasoning,
         "suggested_answers": list(decision.suggested_answers),
     }

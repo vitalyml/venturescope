@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from datetime import date
 
+import pytest
+
 from venturescope.planner.prompts import planner_prompt
 from venturescope.planner.schema import BusinessIdea
 
@@ -74,3 +76,68 @@ def test_planner_prompt_handles_no_composite_fields() -> None:
     assert "none — every field accepts a direct aggregate value" in user
     # Glossary still rendered even when no composite fields for this profile.
     assert "Canonical financial glossary" in system
+
+
+# ---------------------------------------------------------------------------
+# ADR-0005 §F.4: U+ref benchmark fetch
+# ---------------------------------------------------------------------------
+
+
+def test_u_plus_ref_benchmark_skipped_in_fake_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In fake-LLM mode the U+ref benchmark MUST be skipped (no real search)."""
+    monkeypatch.setenv("VENTURESCOPE_FAKE_LLM", "1")
+    # Reload settings caches so the env var takes effect.
+    from venturescope import config as _config
+
+    _config.get_settings.cache_clear()
+
+    from venturescope.planner.agent import _fetch_u_plus_ref_benchmark
+
+    result = _fetch_u_plus_ref_benchmark("revenue_streams[0].price_per_unit", _idea())
+    assert result is None
+
+
+def test_u_plus_ref_benchmark_returns_hint_and_urls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Outside fake mode, benchmark fetch returns trimmed synthesis + grounding URLs."""
+    monkeypatch.delenv("VENTURESCOPE_FAKE_LLM", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "test")
+    from venturescope import config as _config
+
+    _config.get_settings.cache_clear()
+
+    from venturescope.planner import agent as agent_mod
+    from venturescope.planner.schema import SearchHit, SearchResult
+
+    class _FakeSearch:
+        def search(self, query: str, *, location: str | None = None) -> SearchResult:
+            return SearchResult(
+                query=query,
+                hits=[
+                    SearchHit(
+                        title="ADK synthesis",
+                        url="https://gemini.google.com/",
+                        content="Subscription prices in Serbia range €30–€90 per month.",
+                    )
+                ],
+                grounding_urls=[
+                    "https://gemini.google.com/",  # synthesis placeholder — must be dropped
+                    "https://example.com/saas-pricing-cee",
+                    "https://industry.example.com/serbia-subscription",
+                ],
+            )
+
+    monkeypatch.setattr(agent_mod, "_search", lambda: _FakeSearch())
+
+    result = agent_mod._fetch_u_plus_ref_benchmark("revenue_streams[0].price_per_unit", _idea())
+    assert result is not None
+    hint, urls = result
+    assert "€30" in hint
+    assert "gemini.google.com" not in urls
+    assert urls == [
+        "https://example.com/saas-pricing-cee",
+        "https://industry.example.com/serbia-subscription",
+    ]
