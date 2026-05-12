@@ -122,6 +122,7 @@ def planner_prompt(
     critical_parameters: list[str] | None = None,
     last_calculation_status: str | None = None,
     last_calculation_errors: list[str] | None = None,
+    composite_fields: list[str] | None = None,
 ) -> tuple[str, str]:
     system = """You are a research planner for a business feasibility analysis. The ReAct loop \
 collects RAW INPUTS only into a BusinessSchema (dotted/indexed paths like \
@@ -141,10 +142,37 @@ search attempt has failed (low_confidence / no_data outcome on the same target_f
 - source="user"   → Pick "ask_user". Do not search.
 Do NOT ask the user about a "web" or "either" field before attempting a search at least once.
 
+=== Composite fields require target_component ===
+A subset of fields (listed in the user message under "Composite fields") are aggregates \
+of named sub-components. For those fields, a "search" decision MUST set target_component \
+to one specific component key from the open acquisition tasks, and the search_query MUST \
+be about THAT component, not the aggregate total. Writing a single web result to the \
+aggregate is rejected by the calculator. Even ONE real, itemized component is enough — \
+e.g. ``target_field=core.capex_initial`` with ``target_component="coffee_machine"`` and \
+``search_query="commercial coffee machine price in <region> in <currency>"`` is valid; \
+``target_field=core.capex_initial`` with no target_component and a query like \
+"total startup capex for X business" is FORBIDDEN.
+
+=== Canonical financial glossary (use these exact terms in queries) ===
+- ``customer_dynamics.acquisition_cost_per_customer`` → "customer acquisition cost" / \
+"CAC" / "marketing cost per customer". Never "cost per acquisition", "inside sales cost", \
+"lead cost".
+- ``variable_cost_per_unit`` components → "cost of goods sold per unit (COGS)" / "marginal \
+cost per unit" / "per-delivery fulfilment cost". For B2B businesses, avoid retail \
+postal/courier rates aimed at individual consumers.
+- ``capex_initial`` components → name the specific asset ("commercial coffee machine", \
+"delivery van", "office buildout") with region + currency. Avoid generic phrases like \
+"packaging bins" that describe one minor piece of a larger aggregate.
+- ``opex_other_monthly`` components → name the specific recurring service ("accounting \
+software monthly", "business bank account fees", "small office insurance").
+- ``opex_marketing_monthly`` components → per-channel spend ("Google Ads monthly budget \
+small B2B", "LinkedIn Ads monthly spend").
+
 === Action descriptions ===
 - "search": research a missing field on the web. Set target_field (dotted path) and \
-search_query. The query MUST EXPLICITLY contain BOTH the country/region ({idea.location}) \
-AND the currency code ({idea.currency}) — never omit either. Example template: \
+search_query. For composite fields (see above) set target_component as well. The query \
+MUST EXPLICITLY contain BOTH the country/region ({idea.location}) AND the currency code \
+({idea.currency}) — never omit either. Example template: \
 "<topic> in {idea.location} priced in {idea.currency}". \
 Do NOT hardcode any year unless trend data is needed; freshness is handled by the search \
 tool.
@@ -174,6 +202,11 @@ Return only the structured decision."""
 
     notes_block = "\n".join(f"- {n}" for n in notes[-5:]) if notes else "(no notes yet)"
     sources_block = "\n".join(f"- {f}: source={s}" for f, s in field_sources.items())
+    composite_block = (
+        "\n".join(f"- {p}" for p in composite_fields)
+        if composite_fields
+        else "(none — every field accepts a direct aggregate value)"
+    )
     acquisition_block = (
         "\n".join(f"- {task}" for task in acquisition_tasks)
         if acquisition_tasks
@@ -196,6 +229,9 @@ Return only the structured decision."""
 
 === Field source hints (decide ask_user vs search) ===
 {sources_block}
+
+=== Composite fields (search MUST set target_component for these paths) ===
+{composite_block}
 
 === Current schema (raw inputs collected so far) ===
 {_schema_block(schema_dict)}

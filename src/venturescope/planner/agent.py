@@ -716,6 +716,9 @@ def plan_node(state: State) -> dict[str, Any]:
         critical_parameters=state.get("critical_parameters", []),
         last_calculation_status=state.get("last_calculation_status"),
         last_calculation_errors=state.get("last_calculation_errors", []),
+        composite_fields=list(
+            _requires_components_paths(state.get("static_field_acquisition") or {})
+        ),
     )
 
     llm_failed = False
@@ -1499,6 +1502,7 @@ def _merge_evidence_into_state(
                 recipe,
                 evidence,
                 expected_currency=idea.currency,
+                source_urls=urls,
             )
         else:
             new_schema = merge_evidence(
@@ -1506,6 +1510,7 @@ def _merge_evidence_into_state(
                 target,
                 evidence,
                 expected_currency=idea.currency,
+                source_urls=urls,
             )
     except (KeyError, ValidationError, ValueError) as e:
         log.bind(**{"target_field": target, "error_class": type(e).__name__}).warning(
