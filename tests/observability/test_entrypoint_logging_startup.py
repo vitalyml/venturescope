@@ -78,6 +78,9 @@ def test_app_main_configures_logging_once(monkeypatch: pytest.MonkeyPatch) -> No
         def active_router_distribution(self, conv_id):
             return None
 
+        def active_decomposition_plan(self, conv_id):
+            return []
+
     monkeypatch.setattr(app_module, "get_manager", lambda pool: _Manager())
 
     app_state = {
@@ -138,6 +141,10 @@ def test_app_main_configures_logging_once(monkeypatch: pytest.MonkeyPatch) -> No
         @staticmethod
         def columns(*args: object, **kwargs: object) -> list[object]:
             return []
+
+        @staticmethod
+        def container(*args: object, **kwargs: object):
+            return nullcontext()
 
         @staticmethod
         def rerun() -> None:
