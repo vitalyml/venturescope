@@ -327,13 +327,19 @@ def _apply_router_profile_patch(
 
 def _build_business_idea(state: ConversationState) -> BusinessIdea:
     settings = get_settings()
-    parts: list[str] = []
+    # The first user message is the original pitch / "idea brief". Later user
+    # messages are responses to specific router / planner questions ("Yes use
+    # this profile", "any office team", "EUR") and must NOT leak into the
+    # idea description — when they do, the planner's search-query builder
+    # echoes them verbatim into Google queries, polluting results.
+    description = ""
     for msg in state.messages:
         if isinstance(msg, Msg) and msg.role == "user" and msg.content:
-            parts.append(msg.content)
-    if state.last_user_message:
-        parts.append(state.last_user_message)
-    description = "\n\n".join(parts).strip() or "(no description provided)"
+            description = msg.content.strip()
+            break
+    if not description and state.last_user_message:
+        description = state.last_user_message.strip()
+    description = description or "(no description provided)"
     return BusinessIdea(
         description=description,
         location=settings.default_location,

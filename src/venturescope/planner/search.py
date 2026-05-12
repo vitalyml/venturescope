@@ -113,6 +113,126 @@ class _GroundingUrl:
     title: str
 
 
+# Gemini grounding redirect URLs are opaque token strings (host
+# ``vertexaisearch.cloud.google.com``). The actual destination domain is
+# carried in the ``title`` field as a bare hostname like ``caffico.rs``.
+# Storing the redirect as the hit ``url`` makes downstream observers see
+# every ADK source as the same domain (low confidence). Prefer the title
+# as a synthetic ``https://<domain>/`` URL when it looks like a hostname.
+_OPAQUE_REDIRECT_HOST = "vertexaisearch.cloud.google.com"
+_HOSTNAME_LIKE_RE = re.compile(
+    r"^[a-z0-9]([a-z0-9\-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9\-]*[a-z0-9])?)+$"
+)
+
+
+def _resolve_grounding_hit_url(url: str, title: str) -> str:
+    """Return a user-friendly URL for a grounding hit.
+
+    If ``url`` is a Vertex grounding-redirect token but ``title`` is a bare
+    hostname (Gemini's convention for grounding sources), return
+    ``https://<title>/`` so observers attribute the evidence to the real
+    domain. Otherwise return ``url`` unchanged.
+    """
+    if not url or _OPAQUE_REDIRECT_HOST not in url:
+        return url
+    candidate = (title or "").strip().lower()
+    if candidate and _HOSTNAME_LIKE_RE.match(candidate):
+        return f"https://{candidate}/"
+    return url
+
+
+# Prefixes that signal a hit's extracted content is anti-info — the URL
+# context tool politely apologising rather than returning real data. Without
+# filtering, these hits travel into the observer LLM as "evidence" and waste
+# context (and occasionally confuse the model). The same set is used by
+# ``planner.agent._fetch_u_plus_ref_benchmark``; keeping a local copy here
+# avoids the circular import.
+_HIT_ANTI_INFO_PREFIXES: tuple[str, ...] = (
+    "i am unable",
+    "i cannot",
+    "i could not",
+    "i was unable",
+    "i apologize",
+    "i'm sorry",
+    "sorry, ",
+    "the provided url",
+    "the url provided",
+    "the provided article",
+    "the article provided",
+    "the provided link",
+    "specific data",
+    "while specific data",
+    "no specific data",
+    "no data was found",
+    "data is not available",
+    "information is not available",
+    "the page is behind a paywall",
+)
+
+
+def _is_hit_anti_info(content: str) -> bool:
+    """True when the hit content starts with an apology / not-available marker."""
+    head = (content or "").strip().lower()[:120]
+    return any(head.startswith(prefix) for prefix in _HIT_ANTI_INFO_PREFIXES)
+
+
+def _filter_anti_info_hits(hits: list[SearchHit]) -> list[SearchHit]:
+    """Drop hits whose content is anti-info / apology rather than real data.
+
+    The synthesis hit (url=ADK_SYNTHESIS_URL) is preserved even if its content
+    starts with an apology — the synthesis blob may still summarize useful
+    detail further down. Only per-source hits are aggressively filtered.
+    """
+    out: list[SearchHit] = []
+    for hit in hits:
+        if hit.url == ADK_SYNTHESIS_URL:
+            out.append(hit)
+            continue
+        if _is_hit_anti_info(hit.content):
+            log.info(
+                "search anti-info hit dropped: %s (%s...)"  # noqa: UP031
+                % (hit.url, hit.content[:60])
+            )
+            continue
+        out.append(hit)
+    return out
+
+
+def _promote_synthesis_url(hits: list[SearchHit], grounding_urls: list[str]) -> list[SearchHit]:
+    """Replace the synthesis hit's placeholder URL with a real grounding URL.
+
+    By default Gemini grounded search returns a synthesis blob attributed to
+    ``https://gemini.google.com/``. Downstream observers atribut evidence to
+    that placeholder, so all extracted facts end up with the same generic
+    "source". When a real grounding URL is available (after the
+    ``_resolve_grounding_hit_url`` pass), swap it in so confidence/auditing
+    sees a real domain. The synthesis content is preserved unchanged.
+    """
+    if not hits or not grounding_urls:
+        return hits
+    first_real = next(
+        (url for url in grounding_urls if url and ADK_SYNTHESIS_URL not in url),
+        None,
+    )
+    if not first_real:
+        return hits
+    updated: list[SearchHit] = []
+    for hit in hits:
+        if hit.url == ADK_SYNTHESIS_URL:
+            updated.append(
+                SearchHit(
+                    title=hit.title,
+                    url=first_real,
+                    content=hit.content,
+                    published_date=hit.published_date,
+                    score=hit.score,
+                )
+            )
+        else:
+            updated.append(hit)
+    return updated
+
+
 @dataclass(frozen=True, slots=True)
 class _GroundedSearch:
     text: str
@@ -492,10 +612,26 @@ class GoogleAdkSearch:
                     )[:_PER_HIT_CONTENT_CHARS],
                 )
             ]
-            grounding_urls = [u.url for u in _dedupe_grounding_urls(grounded.urls) if u.url]
+            grounding_urls = [
+                _resolve_grounding_hit_url(u.url, u.title)
+                for u in _dedupe_grounding_urls(grounded.urls)
+                if u.url
+            ]
             if self._crawl:
                 for grounded_url in _dedupe_grounding_urls(grounded.urls)[: self._top_k]:
-                    content = _run_adk_async(self._extract_url(query, grounded_url.url))
+                    # Per-URL extraction failures (most commonly 429 quota on
+                    # url_context after grounded_search succeeded) MUST NOT
+                    # abort the whole search — the synthesis hit + any
+                    # already-extracted URL hits are still valuable to the
+                    # observer. Catch and skip individually.
+                    try:
+                        content = _run_adk_async(self._extract_url(query, grounded_url.url))
+                    except Exception as exc:  # noqa: BLE001
+                        log.warning(
+                            f"ADK url_context failed for {grounded_url.url}: "
+                            f"{type(exc).__name__}: {exc} — keeping synthesis + other hits"
+                        )
+                        continue
                     if not content:
                         log.warning(
                             f"ADK url_context returned empty content for {grounded_url.url} "
@@ -505,7 +641,7 @@ class GoogleAdkSearch:
                     hits.append(
                         SearchHit(
                             title=grounded_url.title or grounded_url.url,
-                            url=grounded_url.url,
+                            url=_resolve_grounding_hit_url(grounded_url.url, grounded_url.title),
                             content=content[:_PER_HIT_CONTENT_CHARS],
                         )
                     )
@@ -513,6 +649,8 @@ class GoogleAdkSearch:
             log.warning(f"Google ADK search failed for {query!r}: {type(exc).__name__}: {exc}")
             return SearchResult(query=query, hits=[])
 
+        hits = _filter_anti_info_hits(hits)
+        hits = _promote_synthesis_url(hits, grounding_urls)
         _log_hits(query, hits)
         return SearchResult(query=query, hits=hits, grounding_urls=grounding_urls)
 
@@ -659,10 +797,21 @@ class GoogleGenaiSearch:
                     )[:_PER_HIT_CONTENT_CHARS],
                 )
             ]
-            grounding_urls = [u.url for u in _dedupe_grounding_urls(grounded.urls) if u.url]
+            grounding_urls = [
+                _resolve_grounding_hit_url(u.url, u.title)
+                for u in _dedupe_grounding_urls(grounded.urls)
+                if u.url
+            ]
             if self._crawl:
                 for grounded_url in _dedupe_grounding_urls(grounded.urls)[: self._top_k]:
-                    content = self._extract_url(query, grounded_url.url)
+                    try:
+                        content = self._extract_url(query, grounded_url.url)
+                    except Exception as exc:  # noqa: BLE001
+                        log.warning(
+                            f"genai url_context failed for {grounded_url.url}: "
+                            f"{type(exc).__name__}: {exc} — keeping synthesis + other hits"
+                        )
+                        continue
                     if not content:
                         log.warning(
                             f"genai url_context returned empty content for {grounded_url.url} "
@@ -672,7 +821,7 @@ class GoogleGenaiSearch:
                     hits.append(
                         SearchHit(
                             title=grounded_url.title or grounded_url.url,
-                            url=grounded_url.url,
+                            url=_resolve_grounding_hit_url(grounded_url.url, grounded_url.title),
                             content=content[:_PER_HIT_CONTENT_CHARS],
                         )
                     )
@@ -680,6 +829,8 @@ class GoogleGenaiSearch:
             log.warning(f"Google genai search failed for {query!r}: {type(exc).__name__}: {exc}")
             return SearchResult(query=query, hits=[])
 
+        hits = _filter_anti_info_hits(hits)
+        hits = _promote_synthesis_url(hits, grounding_urls)
         _log_hits(query, hits)
         return SearchResult(query=query, hits=hits, grounding_urls=grounding_urls)
 
@@ -837,12 +988,15 @@ def _resolve_google_api_keys(
 
 _GOOGLE_AUTH_QUOTA_TOKENS = (
     "RESOURCE_EXHAUSTED",
+    "ResourceExhausted",
     "PERMISSION_DENIED",
     "UNAUTHENTICATED",
     "API key not valid",
     "API_KEY_INVALID",
     "quota",
     "Quota",
+    # The 429 doc URL Google ADK includes in its mitigation message:
+    "error-code-429",
 )
 
 
@@ -850,14 +1004,20 @@ def _is_google_auth_or_quota_error(exc: BaseException) -> bool:
     """Detect 401/403/429-style errors from google.genai / google.adk surfaces.
 
     The genai SDK raises ``ClientError``/``APIError`` subclasses that expose
-    HTTP ``code`` or ``status_code``; ADK wraps the same. We probe both and
+    HTTP ``code`` or ``status_code``; ADK wraps the same. We probe both, the
+    full class-name chain (some ADK errors like ``_ResourceExhaustedError``
+    carry the signal only in the exception type, not the message body), and
     fall back to scanning the message for the canonical Google error tokens.
     """
     for attr in ("code", "status_code", "http_status"):
         value = getattr(exc, attr, None)
         if isinstance(value, int) and value in (401, 403, 429):
             return True
-    text = str(exc)
+    # Class name often carries the signal even when the message body does not
+    # (observed in production: ``_ResourceExhaustedError`` whose ``str(exc)``
+    # only contained the docs URL, no canonical token).
+    class_names = " ".join(t.__name__ for t in type(exc).__mro__)
+    text = f"{class_names}\n{exc!s}"
     if any(token in text for token in _GOOGLE_AUTH_QUOTA_TOKENS):
         return True
     # HTTP code may appear as a bare token in the message body.

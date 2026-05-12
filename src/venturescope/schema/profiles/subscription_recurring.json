@@ -69,6 +69,16 @@
       "mode": "direct",
       "output_unit": "subscribers",
       "source_preference": ["USER"]
+    },
+    "customer_dynamics.monthly_churn_rate": {
+      "mode": "direct",
+      "output_unit": "fraction",
+      "source_preference": ["WEB", "USER"]
+    },
+    "core.effective_tax_rate": {
+      "mode": "direct",
+      "output_unit": "fraction",
+      "source_preference": ["WEB", "USER"]
     }
   },
   "routing": {
