@@ -16,6 +16,7 @@ Responsibilities:
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 from uuid import UUID
@@ -337,6 +338,7 @@ class ConversationManager:
         text: str,
         client_message_id: str,
         on_progress: ProgressCallback | None = None,
+        on_planner_event: Callable[[str], None] | None = None,
     ) -> AssistantReply:
         user_message_id, is_duplicate = self._persist_user_or_short_circuit(
             conversation_id, text, client_message_id
@@ -359,7 +361,12 @@ class ConversationManager:
         }
 
         try:
-            state_out = self._invoke_graph(conversation_id, state_in, on_progress=on_progress)
+            state_out = self._invoke_graph(
+                conversation_id,
+                state_in,
+                on_progress=on_progress,
+                on_planner_event=on_planner_event,
+            )
         except Exception as exc:  # hard failure path
             self._record_hard_failure(conversation_id, user_message_id, exc)
             raise ManagerError(str(exc)) from exc
@@ -375,15 +382,21 @@ class ConversationManager:
         conversation_id: UUID,
         state_in: dict[str, Any],
         on_progress: ProgressCallback | None = None,
+        on_planner_event: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
         thread_id = str(conversation_id)
+        kwargs: dict[str, Any] = {
+            "thread_id": thread_id,
+            "on_progress": on_progress,
+            "on_planner_event": on_planner_event,
+        }
         try:
-            return run_turn(self._graph, state_in, thread_id=thread_id, on_progress=on_progress)
+            return run_turn(self._graph, state_in, **kwargs)
         except LLMTimeoutError:
             logger.bind(**{"conversation_id": thread_id, "error_class": "LLMTimeoutError"}).warning(
                 "graph.timeout.retry"
             )
-            return run_turn(self._graph, state_in, thread_id=thread_id, on_progress=on_progress)
+            return run_turn(self._graph, state_in, **kwargs)
 
     def _persist_user_or_short_circuit(
         self,

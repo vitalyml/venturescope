@@ -26,6 +26,7 @@ from venturescope.llm.client import LLMClient
 from venturescope.llm.factory import build_llm
 from venturescope.observability.logging import get_logger
 from venturescope.planner import SearchFinding, build_planner_graph, run_planner_step
+from venturescope.planner.agent import planner_event_emitter
 from venturescope.planner.schema import BusinessIdea
 from venturescope.schema.profiles import load_profile
 
@@ -242,6 +243,7 @@ def build_graph(
 
 
 ProgressCallback = Callable[[str, dict[str, Any]], None]
+PlannerEventCallback = Callable[[str], None]
 
 # Public node names users can switch on in a ProgressCallback. Listed here so
 # the UI layer doesn't have to inspect graph internals.
@@ -253,23 +255,31 @@ def run_turn(
     state_in: Mapping[str, Any] | ConversationState | None,
     thread_id: str,
     on_progress: ProgressCallback | None = None,
+    on_planner_event: PlannerEventCallback | None = None,
 ) -> dict[str, Any]:
     payload = _coerce_state_input(state_in, thread_id)
     config: RunnableConfig = {"configurable": {"thread_id": thread_id}}
     typed_payload = cast(ConversationState, cast(object, payload))
 
-    if on_progress is None:
-        return cast(dict[str, Any], graph.invoke(typed_payload, config=config))
+    # Bind the live planner-event emitter for the whole turn so nested planner
+    # nodes (search/observe/plan/calculate) can push real-time status messages
+    # out to the UI while the synchronous outer-graph step is in flight.
+    event_token = planner_event_emitter.set(on_planner_event)
+    try:
+        if on_progress is None:
+            return cast(dict[str, Any], graph.invoke(typed_payload, config=config))
 
-    for chunk in graph.stream(typed_payload, config=config, stream_mode="updates"):
-        if not isinstance(chunk, Mapping):
-            continue
-        for node_name, node_updates in chunk.items():
-            if isinstance(node_updates, Mapping):
-                on_progress(str(node_name), dict(node_updates))
+        for chunk in graph.stream(typed_payload, config=config, stream_mode="updates"):
+            if not isinstance(chunk, Mapping):
+                continue
+            for node_name, node_updates in chunk.items():
+                if isinstance(node_updates, Mapping):
+                    on_progress(str(node_name), dict(node_updates))
 
-    snapshot = graph.get_state(config=config)
-    return dict(snapshot.values)
+        snapshot = graph.get_state(config=config)
+        return dict(snapshot.values)
+    finally:
+        planner_event_emitter.reset(event_token)
 
 
 def _coerce_state_input(
