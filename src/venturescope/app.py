@@ -434,6 +434,22 @@ def _inject_styles() -> None:
            mirroring the router-leaning panel layout. Always shows the full
            list; answered items stay visible with a green check. The current
            question is expanded inline with its sub-components. */
+        /* Right-side column holding the question plan: make it a flex column
+           and push the panel to the bottom so it sits near the chat input
+           (Streamlit columns stretch to match heights in a horizontal block,
+           so the right column is as tall as the chat — flex-end aligns the
+           panel against the bottom of that height). */
+        [data-testid="stColumn"]:has(.vs-qp-side) > div[data-testid="stVerticalBlock"] {
+            display: flex;
+            flex-direction: column;
+            justify-content: flex-end;
+            min-height: 100%;
+        }
+        [data-testid="stColumn"]:has(.vs-qp-side)
+            > div[data-testid="stVerticalBlock"]
+            > [data-testid="stElementContainer"]:has(> .vs-qp-side) {
+            margin-top: auto;
+        }
         .vs-qp-side {
             font-size: 0.92em;
             position: sticky;
@@ -1218,6 +1234,15 @@ def main() -> None:
                             log_lines.extend(new_lines)
                             log_placeholder.markdown("\n".join(f"- {line}" for line in log_lines))
 
+                    def _on_planner_event(message: str) -> None:
+                        # Fired by planner subgraph nodes (search/observe/plan/calc)
+                        # while planner_step is still running — gives the user
+                        # live visibility into what the agent is doing right now.
+                        if not message:
+                            return
+                        log_lines.append(message)
+                        log_placeholder.markdown("\n".join(f"- {line}" for line in log_lines))
+
                 # Render the disabled input AFTER the status block so the page
                 # shows messages → status → input top-to-bottom while the long-
                 # running call below is in flight.
@@ -1229,8 +1254,12 @@ def main() -> None:
                         text=pending_prompt,
                         client_message_id=client_msg_id,
                         on_progress=_on_progress,
+                        on_planner_event=_on_planner_event,
                     )
-                    progress_status.update(label="Done", state="complete", expanded=False)
+                    # Keep the status box expanded so the user can review the
+                    # work the agent did (web searches, decisions) even after
+                    # the turn completes.
+                    progress_status.update(label="Done", state="complete", expanded=True)
                 except TurnInProgressError:
                     progress_status.update(label="Still working…", state="running")
                     st.warning("The previous response is still being prepared...")

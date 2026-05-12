@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
 from langgraph.types import Command
 
-from .agent import build_planner_graph, compile_graph, initial_state
+from .agent import build_planner_graph, compile_graph, initial_state, planner_event_emitter
 from .schema import (
     Attempt,
     BusinessIdea,
@@ -100,6 +100,7 @@ def run_planner_step(
     user_message: str | None,
     previous_target_field: str | None,
     prior_dynamic_decompositions: Mapping[str, list[dict[str, Any]]] | None = None,
+    on_event: Callable[[str], None] | None = None,
 ) -> PlannerStepResult:
     """Drive one outer-turn step of the planner subgraph.
 
@@ -122,19 +123,26 @@ def run_planner_step(
         else 0
     )
 
-    if idea is not None:
-        bootstrap_state = initial_state(
-            idea,
-            profile,
-            prior_schema=prior_schema,
-            prior_dynamic_decompositions=prior_dynamic_decompositions,
-        )
-        result = graph.invoke(bootstrap_state, config=config)
-    elif user_message is not None:
-        result = graph.invoke(Command(resume=user_message), config=config)
-    else:
-        snapshot = graph.get_state(config)
-        result = dict(snapshot.values) if snapshot is not None else {}
+    # Bind the live-progress emitter for the duration of this invocation so
+    # nested planner nodes (search/observe/plan/calculate) can push messages
+    # back to the surrounding UI.
+    token = planner_event_emitter.set(on_event)
+    try:
+        if idea is not None:
+            bootstrap_state = initial_state(
+                idea,
+                profile,
+                prior_schema=prior_schema,
+                prior_dynamic_decompositions=prior_dynamic_decompositions,
+            )
+            result = graph.invoke(bootstrap_state, config=config)
+        elif user_message is not None:
+            result = graph.invoke(Command(resume=user_message), config=config)
+        else:
+            snapshot = graph.get_state(config)
+            result = dict(snapshot.values) if snapshot is not None else {}
+    finally:
+        planner_event_emitter.reset(token)
 
     if not isinstance(result, dict):
         result = dict(result)

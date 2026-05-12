@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import contextvars
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from functools import lru_cache
 from typing import Any, Literal, cast
 
@@ -496,6 +497,8 @@ def plan_node(state: State) -> dict[str, Any]:
     settings = get_planner_settings()
     iters = state["iterations"] + 1
 
+    _emit_event(f"🧠 planning step {iters}")
+
     if state.get("status") == "aborted":
         decision = PlannerDecision(action="finish", reasoning="Planner already aborted.")
         return {"decision": decision, "iterations": iters, "status": "aborted"}
@@ -834,6 +837,26 @@ def plan_node(state: State) -> dict[str, Any]:
     return out
 
 
+# Live progress emitter for the planner subgraph. Set by ``run_planner_step``
+# so node functions (search, observe, plan) can push short status messages out
+# to the surrounding UI in real time while a subgraph step is in flight.
+# Default is a no-op so non-UI callers stay quiet.
+planner_event_emitter: contextvars.ContextVar[Callable[[str], None] | None] = (
+    contextvars.ContextVar("planner_event_emitter", default=None)
+)
+
+
+def _emit_event(message: str) -> None:
+    emitter = planner_event_emitter.get()
+    if emitter is None:
+        return
+    try:
+        emitter(message)
+    except Exception:
+        # Telemetry is best-effort — never let UI plumbing break the planner.
+        pass
+
+
 _REGION_FIELD = "core.region"
 _CURRENCY_FIELD = "core.currency"
 _CURRENCY_CODE_RE = re.compile(r"\b([A-Za-z]{3})\b")
@@ -1029,19 +1052,22 @@ def _filter_synthesis_urls(urls: Iterable[str]) -> list[str]:
 
 
 def _collect_source_urls(evidence: FieldEvidence, obs: SearchResult) -> list[str]:
-    """Prefer the observer-chosen source URL; fall back to real hit + grounding URLs.
+    """Prefer real grounding/hit URLs; the ADK synthesis URL is never a real source.
 
-    The Google ADK synthesis URL (`gemini.google.com/`) is a placeholder, never a
-    real source — drop it. ``obs.grounding_urls`` carries the actual web sources
-    even when ``crawl=False`` and the synthesis is the only hit.
+    The observer can pick ``ADK_SYNTHESIS_URL`` (``gemini.google.com/``) as its
+    ``evidence.source_url`` when the synthesis is the only hit it sees in the
+    prompt — that URL is a placeholder, not a real source. Skip it everywhere
+    and surface the backend's grounding URLs (set by Google ADK / genai even
+    when ``crawl=False``) instead.
     """
+    synthesis_root = ADK_SYNTHESIS_URL.rstrip("/")
     urls: list[str] = []
-    if evidence.source_url:
+    if evidence.source_url and evidence.source_url.rstrip("/") != synthesis_root:
         urls.append(evidence.source_url)
     candidates: list[str] = [h.url for h in obs.hits if h.url]
     candidates.extend(obs.grounding_urls or [])
     for candidate in candidates:
-        if candidate.rstrip("/") == ADK_SYNTHESIS_URL.rstrip("/"):
+        if candidate.rstrip("/") == synthesis_root:
             continue
         if candidate in urls:
             continue
@@ -1056,6 +1082,8 @@ def search_node(state: State) -> dict[str, Any]:
     assert decision and decision.target_field and decision.search_query
     target = decision.target_field
     location = state["idea"].location
+
+    _emit_event(f"🔍 web search: «{decision.search_query}»")
 
     try:
         result = _search().search(decision.search_query, location=location)
@@ -1100,6 +1128,7 @@ def search_node(state: State) -> dict[str, Any]:
 
 
 def calculate_node(state: State) -> dict[str, Any]:
+    _emit_event("🧮 running financial calculator")
     settings = get_planner_settings()
     attempts = state.get("calculation_attempts", 0) + 1
     if attempts > settings.max_calculation_attempts:
