@@ -1029,19 +1029,22 @@ def _filter_synthesis_urls(urls: Iterable[str]) -> list[str]:
 
 
 def _collect_source_urls(evidence: FieldEvidence, obs: SearchResult) -> list[str]:
-    """Prefer the observer-chosen source URL; fall back to real hit + grounding URLs.
+    """Prefer real grounding/hit URLs; the ADK synthesis URL is never a real source.
 
-    The Google ADK synthesis URL (`gemini.google.com/`) is a placeholder, never a
-    real source — drop it. ``obs.grounding_urls`` carries the actual web sources
-    even when ``crawl=False`` and the synthesis is the only hit.
+    The observer can pick ``ADK_SYNTHESIS_URL`` (``gemini.google.com/``) as its
+    ``evidence.source_url`` when the synthesis is the only hit it sees in the
+    prompt — that URL is a placeholder, not a real source. Skip it everywhere
+    and surface the backend's grounding URLs (set by Google ADK / genai even
+    when ``crawl=False``) instead.
     """
+    synthesis_root = ADK_SYNTHESIS_URL.rstrip("/")
     urls: list[str] = []
-    if evidence.source_url:
+    if evidence.source_url and evidence.source_url.rstrip("/") != synthesis_root:
         urls.append(evidence.source_url)
     candidates: list[str] = [h.url for h in obs.hits if h.url]
     candidates.extend(obs.grounding_urls or [])
     for candidate in candidates:
-        if candidate.rstrip("/") == ADK_SYNTHESIS_URL.rstrip("/"):
+        if candidate.rstrip("/") == synthesis_root:
             continue
         if candidate in urls:
             continue
