@@ -27,7 +27,15 @@ planner/
 | Change planner state | `schema.py` | Serializer-visible Pydantic mirror is `PlannerState`. |
 | Change field merge | `schema_adapter.py`, `agent.py` | Merge validates full `BusinessSchema`. |
 | Change LLM decisions | `prompts.py`, `agent.py` | Structured outputs are `PlannerDecision` and `FieldEvidence`. |
-| Enable search | `search.py`, `agent.py` | Replace/inject `NoopSearch`; include location/currency in queries. |
+| Enable search | `search.py`, `agent.py` | Implementation of `SearchProtocol` (e.g. `google_adk`); include location/currency in queries. |
+
+## SEARCH BACKENDS
+
+- `google_adk`: Uses Google ADK's `Agent` with `google_search` grounding.
+  - Supports optional `crawl` behavior via `VENTURESCOPE_PLANNER_SEARCH_ADK_CRAWL`.
+  - Config-driven model name from `VENTURESCOPE_PLANNER_SEARCH_ADK_MODEL` (default `gemini-2.5-flash`).
+  - Fallback chain: `google_adk` → `google.genai` grounding → `NoopSearch`.
+  - Requires `GOOGLE_API_KEY`.
 
 ## STATE AND THREADS
 
@@ -38,7 +46,7 @@ planner/
 
 ## PLANNER RULES
 
-- `PlannerSettings` is dedicated: default model `gpt-5.4`, timeout `30.0`, `max_iters=12`, `max_attempts_per_field=3`.
+- `PlannerSettings` is dedicated: default model `gpt-5.4`, timeout `30.0`, `max_iters=50`, `max_attempts_per_field=3`.
 - Do not reuse application-wide model settings or generic constructors unless the dedicated planner config changes.
 - Focus on one field/sub-task per iteration.
 - Search is currently unavailable through `NoopSearch`; do not let planner choose live search unless a real `SearchProtocol` exists.

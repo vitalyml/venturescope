@@ -16,14 +16,17 @@ Responsibilities:
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from venturescope.contracts import BusinessDocument
 from venturescope.conversation.graph import (
     CompiledConversationGraph,
+    ProgressCallback,
     run_turn,
 )
 from venturescope.conversation.router_adapter import ConversationRouter
@@ -36,6 +39,7 @@ from venturescope.db.repositories import (
 from venturescope.llm.context import conversation_id_scope
 from venturescope.llm.errors import LLMTimeoutError
 from venturescope.observability.logging import get_logger
+from venturescope.planner import planner_thread_id
 
 SEED_GREETING = "Describe your business idea in plain words."
 ERROR_BANNER_TEMPLATE = "An error occurred: {detail}. Please try again."
@@ -87,6 +91,34 @@ class ConversationView:
     latest_schema: dict[str, Any] | None
 
 
+@dataclass(frozen=True)
+class DecompositionComponent:
+    key: str
+    label: str
+    answered: bool
+    value: float | None
+
+
+@dataclass(frozen=True)
+class DecompositionEntry:
+    """One composite parameter and its 2-3 LLM-generated sub-questions.
+
+    Sub-questions are populated lazily by the planner — ``components`` is
+    empty until the LLM has produced a decomposition for ``path``. The entry
+    is still surfaced so the UI can render the full question plan, including
+    fields that have not been decomposed yet.
+    """
+
+    path: str
+    title: str
+    source_preference: list[str]
+    components: list[DecompositionComponent]
+    answered: bool = False
+    is_current: bool = False
+    current_component_key: str | None = None
+    aggregate_value: float | None = None
+
+
 class ConversationManager:
     """Façade the UI uses to run conversations."""
 
@@ -96,11 +128,13 @@ class ConversationManager:
         graph: CompiledConversationGraph,
         checkpointer_pool: Any,
         router: ConversationRouter,
+        planner_graph: Any | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._graph = graph
         self._checkpointer_pool = checkpointer_pool
         self._router = router
+        self._planner_graph = planner_graph
 
     # ------------------------------------------------------------------
     # Read-side API
@@ -137,6 +171,95 @@ class ConversationManager:
                 raise ManagerError(f"Conversation {conversation_id} not found.")
             return self._conversation_view(session, conversation, include_messages=True)
 
+    def latest_business_document(self, conversation_id: UUID) -> BusinessDocument | None:
+        """Return the latest SchemaSnapshot as a BusinessDocument, or None if absent."""
+        with self._session_factory() as session:
+            snapshot = SnapshotRepo.latest(session, conversation_id)
+            if snapshot is None:
+                return None
+            try:
+                return BusinessDocument.model_validate(snapshot.business_schema)
+            except Exception:
+                logger.bind(
+                    **{
+                        "conversation_id": str(conversation_id),
+                        "snapshot_id": str(snapshot.id),
+                    }
+                ).warning("conversation.snapshot_invalid")
+                return None
+
+    def active_decomposition_plan(self, conversation_id: UUID) -> list[DecompositionEntry]:
+        """Return the planner's current per-path checklist of 2-3 sub-questions.
+
+        Reads the planner subgraph state for ``static_field_acquisition`` and
+        ``dynamic_decompositions``, joins them with the latest BusinessDocument
+        leaves, and reports which sub-components are answered. Empty list if the
+        planner has not produced any decomposition yet (or if no planner graph
+        was wired into the manager).
+        """
+        if self._planner_graph is None:
+            return []
+        try:
+            snapshot = self._planner_graph.get_state(
+                config={"configurable": {"thread_id": planner_thread_id(conversation_id)}}
+            )
+        except Exception:
+            logger.bind(**{"conversation_id": str(conversation_id)}).warning(
+                "conversation.decomposition_plan_unavailable"
+            )
+            return []
+
+        values = dict(snapshot.values) if snapshot is not None and snapshot.values else {}
+        static_fa = values.get("static_field_acquisition") or {}
+        dynamic = values.get("dynamic_decompositions") or {}
+        schema_dict = values.get("schema") or {}
+        current_path, current_component = _current_ask_target(values.get("decision"))
+
+        if not static_fa:
+            return []
+
+        entries: list[DecompositionEntry] = []
+        for path, parent_raw in static_fa.items():
+            specs = dynamic.get(path) or []
+            parent = parent_raw if isinstance(parent_raw, dict) else {}
+            raw_pref = parent.get("source_preference") or []
+            source_pref = [str(item) for item in raw_pref if item]
+            leaf_components = _leaf_component_map(schema_dict, path)
+            components: list[DecompositionComponent] = []
+            for spec in specs:
+                key = str(spec.get("key", "")).strip()
+                label = str(spec.get("label", "")).strip()
+                if not key or not label:
+                    continue
+                value = _component_numeric_value(leaf_components.get(key))
+                components.append(
+                    DecompositionComponent(
+                        key=key,
+                        label=label,
+                        answered=value is not None,
+                        value=value,
+                    )
+                )
+            aggregate_value = _aggregate_numeric_value(schema_dict, path)
+            if components:
+                answered = all(c.answered for c in components)
+            else:
+                answered = aggregate_value is not None
+            is_current = current_path == path
+            entries.append(
+                DecompositionEntry(
+                    path=path,
+                    title=_path_title(path),
+                    source_preference=source_pref,
+                    components=components,
+                    answered=answered,
+                    is_current=is_current,
+                    current_component_key=current_component if is_current else None,
+                    aggregate_value=aggregate_value,
+                )
+            )
+        return entries
+
     def active_suggested_answers(self, conversation_id: UUID) -> list[str]:
         """Return suggested answers for the currently pending assistant question."""
         try:
@@ -150,7 +273,7 @@ class ConversationManager:
             return []
 
         values = dict(snapshot.values)
-        if values.get("status") == "finalized":
+        if values.get("status") in ("finalized", "failed"):
             return []
 
         raw_options = values.get("suggested_answers")
@@ -158,6 +281,45 @@ class ConversationManager:
             return _clean_suggested_answers(raw_options)
 
         return []
+
+    def active_router_distribution(self, conversation_id: UUID) -> dict[str, int] | None:
+        """Return the routing agent's self-reported leaning while routing is in progress.
+
+        Returns ``None`` when the right-side panel should not render — either routing
+        has not started or it has already resolved. Returns an empty dict when routing
+        is active but the agent has not yet emitted profile scores (i.e. the panel
+        should render a placeholder). Returns a populated ``{profile_name: percent}``
+        mapping once at least one ``classify`` tool call has produced a distribution.
+        """
+        try:
+            snapshot = self._graph.get_state(
+                config={"configurable": {"thread_id": str(conversation_id)}}
+            )
+        except Exception:
+            logger.bind(**{"conversation_id": str(conversation_id)}).warning(
+                "conversation.router_distribution_unavailable"
+            )
+            return None
+
+        values = dict(snapshot.values)
+        if values.get("status") in ("finalized", "failed"):
+            return None
+
+        adapter_session = values.get("router_session")
+        if adapter_session is None:
+            return None
+
+        if hasattr(adapter_session, "model_dump"):
+            payload = adapter_session.model_dump(mode="python")
+        elif isinstance(adapter_session, dict):
+            payload = adapter_session
+        else:
+            return None
+
+        distribution = _extract_router_distribution(payload)
+        if distribution is None:
+            return {}
+        return distribution
 
     # ------------------------------------------------------------------
     # Write-side API
@@ -176,6 +338,8 @@ class ConversationManager:
         conversation_id: UUID,
         text: str,
         client_message_id: str,
+        on_progress: ProgressCallback | None = None,
+        on_planner_event: Callable[[str], None] | None = None,
     ) -> AssistantReply:
         with conversation_id_scope(str(conversation_id)):
             user_message_id, is_duplicate = self._persist_user_or_short_circuit(
@@ -199,7 +363,12 @@ class ConversationManager:
             }
 
             try:
-                state_out = self._invoke_graph(conversation_id, state_in)
+                state_out = self._invoke_graph(
+                    conversation_id,
+                    state_in,
+                    on_progress=on_progress,
+                    on_planner_event=on_planner_event,
+                )
             except Exception as exc:  # hard failure path
                 self._record_hard_failure(conversation_id, user_message_id, exc)
                 raise ManagerError(str(exc)) from exc
@@ -210,15 +379,26 @@ class ConversationManager:
     # Internal helpers
     # ------------------------------------------------------------------
 
-    def _invoke_graph(self, conversation_id: UUID, state_in: dict[str, Any]) -> dict[str, Any]:
+    def _invoke_graph(
+        self,
+        conversation_id: UUID,
+        state_in: dict[str, Any],
+        on_progress: ProgressCallback | None = None,
+        on_planner_event: Callable[[str], None] | None = None,
+    ) -> dict[str, Any]:
         thread_id = str(conversation_id)
+        kwargs: dict[str, Any] = {
+            "thread_id": thread_id,
+            "on_progress": on_progress,
+            "on_planner_event": on_planner_event,
+        }
         try:
-            return run_turn(self._graph, state_in, thread_id=thread_id)
+            return run_turn(self._graph, state_in, **kwargs)
         except LLMTimeoutError:
             logger.bind(**{"conversation_id": thread_id, "error_class": "LLMTimeoutError"}).warning(
                 "graph.timeout.retry"
             )
-            return run_turn(self._graph, state_in, thread_id=thread_id)
+            return run_turn(self._graph, state_in, **kwargs)
 
     def _persist_user_or_short_circuit(
         self,
@@ -447,10 +627,136 @@ def _clean_suggested_answers(raw_options: list[Any]) -> list[str]:
     return [option.strip() for option in raw_options if isinstance(option, str) and option.strip()]
 
 
+def _extract_router_distribution(payload: dict[str, Any]) -> dict[str, int] | None:
+    """Pull the router agent's percent distribution out of a session payload.
+
+    During the agent dialog the engine session is dumped onto the adapter via
+    ``extra="allow"``, so ``last_distribution`` sits at the top level. During the
+    profile-confirmation step the adapter only keeps a summary, with the full
+    distribution under ``raw["all_profile_probabilities"]``.
+    """
+    last = payload.get("last_distribution")
+    distribution = _coerce_int_distribution(last)
+    if distribution is not None:
+        return distribution
+
+    raw = payload.get("raw")
+    if isinstance(raw, dict):
+        return _coerce_int_distribution(raw.get("all_profile_probabilities"))
+    return None
+
+
+def _coerce_int_distribution(value: Any) -> dict[str, int] | None:
+    if not isinstance(value, dict) or not value:
+        return None
+    coerced: dict[str, int] = {}
+    for key, raw_value in value.items():
+        if not isinstance(key, str):
+            return None
+        try:
+            coerced[key] = int(raw_value)
+        except (TypeError, ValueError):
+            return None
+    return coerced
+
+
+def _path_title(path: str) -> str:
+    """Render a dotted schema path as a short human-readable title."""
+    leaf = path.rsplit(".", 1)[-1]
+    leaf = leaf.split("[")[0]
+    return leaf.replace("_", " ").strip().capitalize() or path
+
+
+def _leaf_component_map(schema_dict: dict[str, Any], path: str) -> dict[str, dict[str, Any]]:
+    """Walk ``schema_dict`` to ``path`` and return its components keyed by name.
+
+    Mirrors the navigation logic in ``planner.acquisition`` but lives here so
+    the manager doesn't depend on planner internals for a read-only operation.
+    """
+    import re
+
+    segment_re = re.compile(r"^(?P<name>[a-zA-Z_]\w*)(?:\[(?P<index>\d+)\])?$")
+    cursor: Any = schema_dict
+    for segment in path.split("."):
+        match = segment_re.match(segment)
+        if match is None or not isinstance(cursor, dict):
+            return {}
+        name = match.group("name")
+        cursor = cursor.get(name)
+        index = match.group("index")
+        if index is not None:
+            if not isinstance(cursor, list) or int(index) >= len(cursor):
+                return {}
+            cursor = cursor[int(index)]
+    if not isinstance(cursor, dict):
+        return {}
+    components = cursor.get("components")
+    if not isinstance(components, list):
+        return {}
+    return {str(c.get("key")): c for c in components if isinstance(c, dict) and c.get("key")}
+
+
+def _component_numeric_value(payload: dict[str, Any] | None) -> float | None:
+    if not isinstance(payload, dict):
+        return None
+    value_payload = payload.get("value")
+    if not isinstance(value_payload, dict):
+        return None
+    raw = value_payload.get("value")
+    if raw is None:
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _aggregate_numeric_value(schema_dict: dict[str, Any], path: str) -> float | None:
+    """Resolve the scalar ``value`` of the Parameter at ``path`` in the schema."""
+    import re
+
+    segment_re = re.compile(r"^(?P<name>[a-zA-Z_]\w*)(?:\[(?P<index>\d+)\])?$")
+    cursor: Any = schema_dict
+    for segment in path.split("."):
+        match = segment_re.match(segment)
+        if match is None or not isinstance(cursor, dict):
+            return None
+        cursor = cursor.get(match.group("name"))
+        index = match.group("index")
+        if index is not None:
+            if not isinstance(cursor, list) or int(index) >= len(cursor):
+                return None
+            cursor = cursor[int(index)]
+    if not isinstance(cursor, dict):
+        return None
+    return _component_numeric_value(cursor)
+
+
+def _current_ask_target(decision: Any) -> tuple[str | None, str | None]:
+    """Return ``(target_field, target_component)`` if planner is awaiting a user answer."""
+    if decision is None:
+        return None, None
+    if isinstance(decision, dict):
+        action = decision.get("action")
+        target_field = decision.get("target_field")
+        target_component = decision.get("target_component")
+    else:
+        action = getattr(decision, "action", None)
+        target_field = getattr(decision, "target_field", None)
+        target_component = getattr(decision, "target_component", None)
+    if action != "ask_user":
+        return None, None
+    field_str = str(target_field) if target_field else None
+    component_str = str(target_component) if target_component else None
+    return field_str, component_str
+
+
 __all__ = [
     "AssistantReply",
     "ConversationManager",
     "ConversationView",
+    "DecompositionComponent",
+    "DecompositionEntry",
     "ERROR_BANNER_TEMPLATE",
     "ManagerError",
     "MessageView",

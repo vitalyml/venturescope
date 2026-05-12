@@ -22,28 +22,37 @@ It takes a `BusinessIdea` and a profile definition, then iteratively:
 
 ## Configuration
 
-The planner uses isolated configuration via `PlannerSettings` / `get_planner_settings()` in `config.py`. 
+The planner uses isolated configuration via `PlannerSettings` / `get_planner_settings()` in `config.py`.
 
 - `llm_model`: Default is `"gpt-5.4"`.
 - `llm_timeout_s`: Default is `30.0`.
-- `max_iters`: Maximum internal agent iterations (default `12`).
+- `max_iters`: Maximum internal agent iterations (default `50`).
 - `max_attempts_per_field`: Maximum retries for a single field before moving on (default `3`).
 
 **Guardrail:** The planner must not use the application-wide core model settings or the generic LLM constructor. It manages its own model selection and client lifecycle to ensure specialized behavior.
 
 ## State Ownership
 
-Planner state is strictly checkpointer-owned. It uses a namespaced `thread_id` to separate internal planning history from the outer conversation history. 
+Planner state is strictly checkpointer-owned. It uses a namespaced `thread_id` to separate internal planning history from the outer conversation history.
 
 - **State Persistence:** The planner state includes `attempts`, `decisions`, and `search_results`.
 - **Schema Updates:** The resulting schema is passed back to the outer conversation graph after each step.
 
 ## Search Status
 
-Currently, the planner uses `NoopSearch` which raises `NotImplementedError` if called. 
+The planner supports multiple search backends through `SearchProtocol`.
 
-- **Extension Point:** To enable active search, implement `SearchProtocol` and inject the implementation into the planner graph nodes.
-- **Location:** `src/venturescope/planner/search.py`.
+- **Extension Point:** Implement `SearchProtocol` in `src/venturescope/planner/search.py` and register in `config.py`.
+- **Default:** `NoopSearch` (raises `NotImplementedError`).
+- **Google ADK:** Enabled via `VENTURESCOPE_PLANNER_SEARCH_BACKEND=google_adk`.
+
+```bash
+# Example configuration for Google ADK search
+VENTURESCOPE_PLANNER_SEARCH_BACKEND=google_adk
+VENTURESCOPE_PLANNER_SEARCH_ADK_CRAWL=false
+VENTURESCOPE_PLANNER_SEARCH_ADK_MODEL=gemini-2.5-flash
+GOOGLE_API_KEY=your_api_key_here
+```
 
 ## Patterns & Constraints
 

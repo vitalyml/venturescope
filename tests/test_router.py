@@ -20,11 +20,10 @@ from venturescope.router import (
 )
 from venturescope.router.app import _missing_fields_label, _resolution_label
 from venturescope.router.classifier import (
-    high_confidence_threshold,
     probs_to_percent_distribution,
     uniform_distribution,
 )
-from venturescope.router.config import GENERIC_PROFILE_NAME, LABEL_PROB_SMOOTHING
+from venturescope.router.config import GENERIC_PROFILE_NAME, HIGH_CONFIDENCE_THRESHOLD_PCT
 from venturescope.router.dialog import _RelevanceCheck
 from venturescope.router.evidence import RevenueEvidence, extract_revenue_evidence
 from venturescope.router.profiles import (
@@ -155,7 +154,7 @@ def test_router_distribution_sums_to_100() -> None:
     assert sum(uniform_distribution(profile_names).values()) == 100
     distribution = probs_to_percent_distribution({"a": 0.2, "b": 0.7, "c": 0.1}, profile_names)
     assert sum(distribution.values()) == 100
-    assert high_confidence_threshold(5, LABEL_PROB_SMOOTHING) == 80
+    assert HIGH_CONFIDENCE_THRESHOLD_PCT == 80
 
 
 def test_router_session_and_result_serialize_to_json() -> None:
@@ -426,12 +425,12 @@ def test_ask_user_uses_default_options_when_options_are_empty() -> None:
     assert step.question is not None
     assert step.question.question_kind == QuestionKind.MONETIZATION
     assert [option.label for option in step.question.options] == [
-        "Пользователи платят регулярную подписку",
-        "Клиент платит разово за настройку или разработку",
-        "Оплата идет за объем использования",
-        "Доход идет через рекламу или спонсорство",
-        "Пока монетизации нет",
-        "Схема еще не определена",
+        "Customers pay a recurring subscription",
+        "Customers pay once for setup or development",
+        "Customers pay based on usage volume",
+        "Revenue comes from ads or sponsorships",
+        "There is no monetization yet",
+        "The monetization model is not decided yet",
     ]
 
 
@@ -457,8 +456,8 @@ def test_ask_user_uses_default_options_when_options_are_omitted() -> None:
     assert step.question is not None
     assert step.question.question_kind == QuestionKind.FINISH_OR_CONTINUE
     assert [option.label for option in step.question.options] == [
-        "Уточнить еще раз",
-        "Завершить как схема пока не определена",
+        "Ask one more clarification",
+        "Finish as monetization not decided",
     ]
 
 

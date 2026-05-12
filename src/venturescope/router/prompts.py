@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from venturescope.router.classifier import high_confidence_threshold
-from venturescope.router.config import SPARSE_IDEA_WORD_THRESHOLD
+from venturescope.router.config import (
+    HIGH_CONFIDENCE_THRESHOLD_PCT,
+    SPARSE_IDEA_WORD_THRESHOLD,
+)
 
 
 def build_system_prompt(
@@ -12,9 +14,9 @@ def build_system_prompt(
     profile_names: list[str],
     profile_count: int,
     max_questions: int,
-    label_prob_smoothing: float,
 ) -> str:
-    threshold = high_confidence_threshold(profile_count, label_prob_smoothing)
+    _ = profile_count
+    threshold = HIGH_CONFIDENCE_THRESHOLD_PCT
     profiles = ", ".join(profile_names)
     return f"""You classify business ideas into concrete revenue model profiles.
 Choose profiles by revenue mechanics, not by product category alone.
@@ -25,6 +27,8 @@ Available profiles:
 Concrete profile names: {profiles}
 
 Keep explanations short and user-facing. Do not expose hidden chain-of-thought.
+All user-facing text you produce must be English, regardless of the user's input
+language. This includes tool arguments such as questions, answer options, and reasons.
 When asking a question, put the short reason in ask_user.reason and always set
 ask_user.question_kind. When submitting a resolved final answer, put the short
 rationale in submit_final_answer.reasoning.

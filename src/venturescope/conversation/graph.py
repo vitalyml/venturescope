@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import date
 from typing import Any, cast
 from uuid import UUID
@@ -14,11 +14,19 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from venturescope.config import get_settings
+from venturescope.contracts import (
+    BusinessDocument,
+    BusinessSchemaPatch,
+    FieldPatch,
+    SchemaActor,
+    apply_schema_patch,
+)
 from venturescope.extraction.prompts import PromptBuilder
 from venturescope.llm.client import LLMClient
 from venturescope.llm.factory import build_llm
 from venturescope.observability.logging import get_logger
-from venturescope.planner import build_planner_graph, run_planner_step
+from venturescope.planner import SearchFinding, build_planner_graph, run_planner_step
+from venturescope.planner.agent import planner_event_emitter
 from venturescope.planner.schema import BusinessIdea
 from venturescope.schema.profiles import load_profile
 
@@ -30,7 +38,7 @@ SOFT_NOTICE_PREFIX = "I couldn't fully parse that — let's try again. "
 
 logger = get_logger(__name__)
 
-CompiledConversationGraph = CompiledStateGraph[
+type CompiledConversationGraph = CompiledStateGraph[
     ConversationState,
     None,
     ConversationState,
@@ -108,10 +116,9 @@ def build_graph(
             return updates
 
         logger.info(
-            "router rationale: profile={} confidence={} rationale={}",
+            "router rationale: profile={} confidence={}",
             routing_result.profile_name,
             routing_result.confidence,
-            routing_result.rationale,
         )
 
         idea = _build_business_idea(state)
@@ -121,6 +128,10 @@ def build_graph(
                 "detected_profile_confidence": routing_result.confidence,
                 "router_session": None,
                 "router_rationale": routing_result.rationale,
+                "new_schema": _apply_router_profile_patch(
+                    state.prior_schema,
+                    routing_result.profile_name,
+                ),
                 "business_idea": idea,
                 "planner_initialized": False,
             }
@@ -145,9 +156,10 @@ def build_graph(
                 conversation_id=state.conversation_id,
                 idea=idea,
                 profile=profile,
-                prior_schema=None,
+                prior_schema=_active_schema(state),
                 user_message=None,
                 previous_target_field=state.planner_target_field,
+                prior_dynamic_decompositions=state.planner_dynamic_decompositions or None,
             )
         else:
             result = run_planner_step(
@@ -165,17 +177,36 @@ def build_graph(
             "planner_initialized": True,
             "planner_target_field": result.target_field,
             "suggested_answers": list(result.suggested_answers),
+            # Persist decompositions so they survive an abort+rebootstrap.
+            "planner_dynamic_decompositions": dict(result.dynamic_decompositions),
+            # Surfaced to the progress panel so the UI can show what the agent did.
+            "planner_turn_searches": [
+                {
+                    "query": s.query,
+                    "outcome": s.outcome,
+                    "source_urls": list(s.source_urls),
+                    "note": s.note,
+                }
+                for s in result.turn_searches
+            ],
         }
 
         if result.finalized:
             updates["status"] = "finalized"
             updates["assistant_reply"] = _compose_finalized_reply(profile, result.new_schema)
         elif result.aborted:
+            # Reset planner so the next user message triggers a fresh bootstrap
+            # rather than leaving the conversation stuck. Decompositions are
+            # preserved on conversation state and replayed on bootstrap.
             updates["status"] = "failed"
+            updates["planner_initialized"] = False
+            updates["planner_target_field"] = None
             updates["assistant_reply"] = (
                 "I couldn't gather enough information to complete the analysis."
             )
         else:
+            if state.status == "failed":
+                updates["status"] = "active"
             short = _short_name(result.target_field) or result.target_field or ""
             reply = result.question_text or PromptBuilder().build_question_text(
                 dict(profile),
@@ -183,6 +214,9 @@ def build_graph(
             )
             if result.soft_extraction_retry:
                 reply = f"{SOFT_NOTICE_PREFIX}{reply}"
+            findings_block = _format_search_findings(result.recent_search_findings)
+            if findings_block:
+                reply = f"{findings_block}\n\n{reply}"
             updates["assistant_reply"] = reply
 
         return updates
@@ -208,15 +242,44 @@ def build_graph(
     return workflow.compile(checkpointer=checkpointer)
 
 
+ProgressCallback = Callable[[str, dict[str, Any]], None]
+PlannerEventCallback = Callable[[str], None]
+
+# Public node names users can switch on in a ProgressCallback. Listed here so
+# the UI layer doesn't have to inspect graph internals.
+GRAPH_NODE_NAMES: tuple[str, ...] = ("route_if_needed", "planner_step", "persist")
+
+
 def run_turn(
     graph: CompiledConversationGraph,
     state_in: Mapping[str, Any] | ConversationState | None,
     thread_id: str,
+    on_progress: ProgressCallback | None = None,
+    on_planner_event: PlannerEventCallback | None = None,
 ) -> dict[str, Any]:
     payload = _coerce_state_input(state_in, thread_id)
     config: RunnableConfig = {"configurable": {"thread_id": thread_id}}
     typed_payload = cast(ConversationState, cast(object, payload))
-    return cast(dict[str, Any], graph.invoke(typed_payload, config=config))
+
+    # Bind the live planner-event emitter for the whole turn so nested planner
+    # nodes (search/observe/plan/calculate) can push real-time status messages
+    # out to the UI while the synchronous outer-graph step is in flight.
+    event_token = planner_event_emitter.set(on_planner_event)
+    try:
+        if on_progress is None:
+            return cast(dict[str, Any], graph.invoke(typed_payload, config=config))
+
+        for chunk in graph.stream(typed_payload, config=config, stream_mode="updates"):
+            if not isinstance(chunk, Mapping):
+                continue
+            for node_name, node_updates in chunk.items():
+                if isinstance(node_updates, Mapping):
+                    on_progress(str(node_name), dict(node_updates))
+
+        snapshot = graph.get_state(config=config)
+        return dict(snapshot.values)
+    finally:
+        planner_event_emitter.reset(event_token)
 
 
 def _coerce_state_input(
@@ -236,6 +299,30 @@ def _coerce_state_input(
         payload["conversation_id"] = UUID(thread_id)
 
     return payload
+
+
+def _active_schema(state: ConversationState) -> dict[str, Any]:
+    if isinstance(state.new_schema, dict):
+        return state.new_schema
+    return state.prior_schema if isinstance(state.prior_schema, dict) else {}
+
+
+def _apply_router_profile_patch(
+    prior_schema: Mapping[str, Any] | None,
+    profile_name: str,
+) -> dict[str, Any]:
+    base_schema = prior_schema or BusinessDocument.empty().model_dump(mode="json")
+    result = apply_schema_patch(
+        base_schema,
+        BusinessSchemaPatch(
+            actor=SchemaActor.ROUTER,
+            changes=[FieldPatch(path="active_profile_name", payload=profile_name)],
+            reason="router selected active business profile",
+        ),
+    )
+    if not result.accepted:
+        raise RuntimeError(f"router profile schema patch rejected: {result.rejected_reason}")
+    return result.new_document.model_dump(mode="json")
 
 
 def _build_business_idea(state: ConversationState) -> BusinessIdea:
@@ -332,7 +419,53 @@ def _compose_finalized_reply(profile: Mapping[str, Any], schema: Mapping[str, An
     if not bullets:
         bullets.append("- No structured parameters were collected.")
 
-    return f"Profile: {display_name}. Key parameters collected:\n" + "\n".join(bullets)
+    reply = f"Profile: {display_name}. Key parameters collected:\n" + "\n".join(bullets)
+    if _has_current_successful_subscription_calculation(schema):
+        reply += "\n\nFinancial model calculated. Report generation is not implemented yet."
+    return reply
+
+
+def _has_current_successful_subscription_calculation(schema: Mapping[str, Any] | None) -> bool:
+    if not schema:
+        return False
+    computed = schema.get("computed")
+    if not isinstance(computed, Mapping):
+        return False
+    subscription = computed.get("subscription_recurring")
+    if not isinstance(subscription, Mapping):
+        return False
+    if subscription.get("status") != "SUCCESS":
+        return False
+    context = subscription.get("calculation_context")
+    if not isinstance(context, Mapping):
+        return False
+    return context.get("input_revision") == schema.get("input_revision")
+
+
+_SEARCH_OUTCOME_LABELS: dict[str, str] = {
+    "filled": "filled",
+    "low_confidence": "low confidence — needs your input",
+    "no_data": "no usable answer found",
+    "user_pending": "asked you",
+    "noted": "noted",
+}
+
+
+def _format_search_findings(findings: list[SearchFinding]) -> str:
+    """Render a compact 'I looked up' block to prepend to a planner question."""
+    if not findings:
+        return ""
+    lines = ["**I looked up these sources before asking:**"]
+    for finding in findings:
+        outcome_label = _SEARCH_OUTCOME_LABELS.get(finding.outcome, finding.outcome)
+        bullet = f'- "{finding.query}" → {outcome_label}'
+        if finding.note:
+            bullet += f" — {finding.note}"
+        if finding.source_urls:
+            sources = ", ".join(finding.source_urls[:3])
+            bullet += f" ({sources})"
+        lines.append(bullet)
+    return "\n".join(lines)
 
 
 def _build_unresolved_router_reply(
@@ -363,7 +496,9 @@ def _display_name(profile: Mapping[str, Any]) -> str:
 
 
 __all__ = [
+    "GRAPH_NODE_NAMES",
     "CompiledConversationGraph",
+    "ProgressCallback",
     "SOFT_NOTICE_PREFIX",
     "TURN_INPUT_KEYS",
     "build_graph",

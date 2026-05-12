@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from venturescope.schema.base import SourceType
 
 FieldSource = Literal["web", "user", "either"]
-Action = Literal["search", "reflect", "ask_user", "finish"]
+Action = Literal["search", "reflect", "ask_user", "calculate", "finish"]
 Confidence = Literal["low", "medium", "high"]
 Status = Literal["running", "awaiting_user", "done", "aborted"]
 
@@ -39,11 +39,13 @@ class FieldEvidence(BaseModel):
 
 class Attempt(BaseModel):
     iteration: int
-    action: Literal["search", "ask_user", "reflect"]
+    action: Literal["search", "ask_user", "reflect", "calculate"]
     target_field: str | None = None
+    target_component: str | None = None
     query_or_question: str | None = None
     outcome: Literal["filled", "no_data", "low_confidence", "user_pending", "noted"]
     note: str | None = None
+    source_urls: list[str] = Field(default_factory=list)
 
 
 class SearchHit(BaseModel):
@@ -58,6 +60,10 @@ class SearchResult(BaseModel):
     query: str
     time_range: str | None = None
     hits: list[SearchHit] = Field(default_factory=list)
+    # Source URLs surfaced by the backend (e.g. ADK grounding URLs) that are
+    # safe to show the user even when content was not crawled. Used purely for
+    # attribution; observer prompts still read content from ``hits``.
+    grounding_urls: list[str] = Field(default_factory=list)
 
     def render(self) -> str:
         if not self.hits:
@@ -77,6 +83,10 @@ class PlannerDecision(BaseModel):
             "BusinessSchema dotted path (e.g. 'revenue_streams[0].price_per_unit'); "
             "required for search/ask_user"
         ),
+    )
+    target_component: str | None = Field(
+        default=None,
+        description="Optional acquisition component key inside the target field.",
     )
     search_query: str | None = Field(default=None, description="Required when action=search")
     user_question: str | None = Field(default=None, description="Required when action=ask_user")
@@ -109,11 +119,16 @@ class State(TypedDict):
     profile_name: str
     terminology: dict[str, str]
     critical_parameters: list[str]
+    static_field_acquisition: dict[str, dict[str, Any]]
+    dynamic_decompositions: dict[str, list[dict[str, Any]]]
     decision: PlannerDecision | None
     last_observation: SearchResult | None
     last_user_answer: str | None
     notes: list[str]
     attempts: dict[str, list[Attempt]]
+    calculation_attempts: int
+    last_calculation_status: str | None
+    last_calculation_errors: list[str]
     iterations: int
     status: Status
 
@@ -128,10 +143,15 @@ class PlannerState(BaseModel):
     profile_name: str = ""
     terminology: dict[str, str] = Field(default_factory=dict)
     critical_parameters: list[str] = Field(default_factory=list)
+    static_field_acquisition: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    dynamic_decompositions: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
     decision: PlannerDecision | None = None
     last_observation: SearchResult | None = None
     last_user_answer: str | None = None
     notes: list[str] = Field(default_factory=list)
     attempts: dict[str, list[Attempt]] = Field(default_factory=dict)
+    calculation_attempts: int = 0
+    last_calculation_status: str | None = None
+    last_calculation_errors: list[str] = Field(default_factory=list)
     iterations: int = 0
     status: Status = "running"

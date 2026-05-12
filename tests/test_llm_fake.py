@@ -29,13 +29,9 @@ class DummySchema(BaseModel):
 
 
 def test_protocol_signatures_match_plan() -> None:
-    chat_completion_sig = inspect.signature(LLMClient.chat_completion)
     complete_sig = inspect.signature(LLMClient.complete)
     structured_sig = inspect.signature(LLMClient.structured)
     tools_sig = inspect.signature(LLMClient.complete_with_tools)
-
-    assert list(chat_completion_sig.parameters) == ["self", "kwargs"]
-    assert chat_completion_sig.parameters["kwargs"].kind is inspect.Parameter.VAR_KEYWORD
 
     assert list(complete_sig.parameters) == ["self", "system", "user", "temperature"]
     assert complete_sig.parameters["temperature"].kind is inspect.Parameter.KEYWORD_ONLY
@@ -149,19 +145,6 @@ def test_fake_client_accepts_keyword_temperature() -> None:
     client = FakeLLMClient(text_responses=["ok"])
 
     assert client.complete("s", "u", temperature=0.7) == "ok"
-
-
-def test_fake_client_returns_scripted_chat_completion() -> None:
-    client = FakeLLMClient(chat_responses=[{"id": "chatcmpl_test"}])
-
-    assert client.chat_completion(model="gpt-5", messages=[]) == {"id": "chatcmpl_test"}
-
-
-def test_fake_client_chat_completion_exhausted_raises() -> None:
-    client = FakeLLMClient()
-
-    with pytest.raises(LLMInvalidOutputError):
-        client.chat_completion(model="gpt-5", messages=[])
 
 
 def test_fake_client_returns_scripted_tool_turn() -> None:

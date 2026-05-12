@@ -51,3 +51,16 @@ poetry run pytest
 
 Pre-commit hooks run automatically on `git commit`. They cover basic file checks,
 Ruff lint fixes, and Ruff formatting.
+
+
+## Jupyter Notebooks
+
+For Jupyter MCP Server:
+
+```bash
+PATH="/usr/local/opt/python@3.12/bin:$PATH" poetry run jupyter lab \
+  --IdentityProvider.token=MY_TOKEN \
+  --ServerApp.allow_origin='*' \
+  --no-browser \
+  --port=8888
+```

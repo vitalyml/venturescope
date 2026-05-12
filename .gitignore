@@ -225,6 +225,10 @@ docs/*/screenshots/
 docs/*/output.pdf
 .claude/skills/revealjs/node_modules/
 
+# Jupyter local state
+.jupyter/
+.jupyter_ystore.db
+
 .env.*
 !.env.example
 poetry.toml
@@ -238,3 +242,7 @@ tmp/
 .opencode/
 .playwright-mcp/
 range/
+debug_last_conversation.json
+
+# Local MCP servers / vendored tools
+/mcp_excalidraw/

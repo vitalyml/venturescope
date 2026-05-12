@@ -15,7 +15,6 @@ from venturescope.llm.tools import ToolCall
 from venturescope.observability.logging import get_logger
 from venturescope.router.agent import run_agent_turn
 from venturescope.router.classifier import (
-    high_confidence_threshold,
     probs_to_percent_distribution,
     route_reasoning,
 )
@@ -23,7 +22,7 @@ from venturescope.router.config import (
     DEFAULT_AGENT_MODEL,
     DEFAULT_CLASSIFIER_MODEL,
     DEFAULT_MAX_QUESTIONS,
-    LABEL_PROB_SMOOTHING,
+    HIGH_CONFIDENCE_THRESHOLD_PCT,
     MAX_SELECTED_PROFILES,
 )
 from venturescope.router.evidence import extract_revenue_evidence
@@ -126,7 +125,8 @@ def _inject_context_anchor(session: RouterSession) -> None:
             "role": "system",
             "content": (
                 f"Goal: classify revenue model. Questions remaining: {remaining}. "
-                "Ask only classification questions (revenue mechanics, product, customers)."
+                "Ask only classification questions (revenue mechanics, product, customers). "
+                "All user-facing question text, option labels, and reasons must be English."
             ),
         }
     )
@@ -138,7 +138,6 @@ def start_router_dialog(
     max_questions: int = DEFAULT_MAX_QUESTIONS,
     agent_model: str = DEFAULT_AGENT_MODEL,
     classifier_model: str = DEFAULT_CLASSIFIER_MODEL,
-    label_prob_smoothing: float = LABEL_PROB_SMOOTHING,
 ) -> RouterSession:
     profiles = load_router_profiles()
     label_to_profile = assign_profile_labels(profiles)
@@ -148,7 +147,6 @@ def start_router_dialog(
         profile_names=list(label_to_profile.values()),
         profile_count=len(label_to_profile),
         max_questions=max_questions,
-        label_prob_smoothing=label_prob_smoothing,
     )
     tools = build_tools(list(label_to_profile.values()))
     logger.info("router dialog started")
@@ -166,7 +164,6 @@ def start_router_dialog(
         max_questions=max_questions,
         agent_model=agent_model,
         classifier_model=classifier_model,
-        label_prob_smoothing=label_prob_smoothing,
     )
 
 
@@ -211,7 +208,10 @@ def continue_router_dialog(
 
     # Layer 3: pre-filter off-topic answers
     if pending_q is not None and not _check_answer_on_topic(pending_q, raw_answer_text, llm_client):
-        logger.info("router answer off-topic, injecting redirect for question: {}", pending_q.text)
+        logger.info(
+            "router answer off-topic, injecting redirect",
+            question_kind=pending_q.question_kind.value if pending_q.question_kind else "",
+        )
         _inject_off_topic_redirect(session, pending_q)
 
     # Layer 4: context anchor before every agent call sequence
@@ -228,7 +228,9 @@ def continue_router_dialog(
 
         if agent_turn.text:
             logger.info(
-                "router agent reasoning; iteration={}: {}", session.iteration_count, agent_turn.text
+                "router agent produced text",
+                iteration=session.iteration_count,
+                text_length=len(agent_turn.text),
             )
 
         if not agent_turn.tool_calls:
@@ -331,10 +333,8 @@ def _handle_tool_call(
         session.last_distribution = result["distribution"]
         session.needs_classification = False
         logger.info(
-            "router classify: scores={} agent_reasoning={!r} result_reasoning={}",
+            "router classify: scores={}",
             args.get("profile_scores"),
-            args.get("reasoning"),
-            result.get("reasoning"),
         )
         _append_tool_result(session, tool_call.id, json.dumps(result, ensure_ascii=False))
         return None
@@ -427,8 +427,11 @@ def _handle_ask_user(
         return None
 
     question_text = args["question"]
+    question_kind = QuestionKind(args.get("question_kind") or QuestionKind.PRODUCT_CONTEXT.value)
+    option_labels = args.get("options") or _default_options_for_question_kind(question_kind)
+    reason = args.get("reason")
     if not _check_question_is_classification(question_text, client):
-        logger.warning("router rejected non-classification ask_user question: {!r}", question_text)
+        logger.warning("router rejected non-classification ask_user question")
         _append_tool_result(
             session,
             tool_call_id,
@@ -446,8 +449,6 @@ def _handle_ask_user(
         )
         return None
 
-    question_kind = QuestionKind(args.get("question_kind") or QuestionKind.PRODUCT_CONTEXT.value)
-    option_labels = args.get("options") or _default_options_for_question_kind(question_kind)
     question = RouterQuestion(
         text=question_text,
         options=[
@@ -455,7 +456,7 @@ def _handle_ask_user(
             for index, label in enumerate(option_labels)
         ],
         allow_free_text=True,
-        reason=args.get("reason"),
+        reason=reason,
         question_kind=question_kind,
     )
     session.pending_question = question
@@ -471,7 +472,12 @@ def _handle_ask_user(
             question_kind=question.question_kind,
         )
     )
-    logger.info("router asked question: {}", question.model_dump())
+    logger.info(
+        "router asked question",
+        question_kind=question.question_kind.value if question.question_kind else "",
+        option_count=len(question.options),
+        allow_free_text=question.allow_free_text,
+    )
     return RouterStep(status=RouterStepStatus.QUESTION, session=session, question=question)
 
 
@@ -495,8 +501,9 @@ def _handle_ask_open(
         return None
 
     question_text = args["question"]
+    reason = args.get("reason")
     if not _check_question_is_classification(question_text, client):
-        logger.warning("router rejected non-classification ask_open question: {!r}", question_text)
+        logger.warning("router rejected non-classification ask_open question")
         _append_tool_result(
             session,
             tool_call_id,
@@ -519,7 +526,7 @@ def _handle_ask_open(
         text=question_text,
         options=[],
         allow_free_text=True,
-        reason=args.get("reason"),
+        reason=reason,
         question_kind=question_kind,
     )
     session.pending_question = question
@@ -535,7 +542,11 @@ def _handle_ask_open(
             question_kind=question.question_kind,
         )
     )
-    logger.info("router asked open question: {}", question.model_dump())
+    logger.info(
+        "router asked open question",
+        question_kind=question.question_kind.value if question.question_kind else "",
+        allow_free_text=question.allow_free_text,
+    )
     return RouterStep(status=RouterStepStatus.QUESTION, session=session, question=question)
 
 
@@ -704,17 +715,17 @@ def _block_submit_final_without_revenue_evidence(
 def _default_options_for_question_kind(question_kind: QuestionKind) -> list[str]:
     if question_kind == QuestionKind.MONETIZATION:
         return [
-            "Пользователи платят регулярную подписку",
-            "Клиент платит разово за настройку или разработку",
-            "Оплата идет за объем использования",
-            "Доход идет через рекламу или спонсорство",
-            "Пока монетизации нет",
-            "Схема еще не определена",
+            "Customers pay a recurring subscription",
+            "Customers pay once for setup or development",
+            "Customers pay based on usage volume",
+            "Revenue comes from ads or sponsorships",
+            "There is no monetization yet",
+            "The monetization model is not decided yet",
         ]
     if question_kind == QuestionKind.FINISH_OR_CONTINUE:
         return [
-            "Уточнить еще раз",
-            "Завершить как схема пока не определена",
+            "Ask one more clarification",
+            "Finish as monetization not decided",
         ]
     if question_kind == QuestionKind.CUSTOMER_CONTEXT:
         return ["Consumers", "Businesses", "Both"]
@@ -743,10 +754,7 @@ def _classification_result_from_agent_args(
         score_map[profile_name] = max(score, 0.0)
 
     distribution = probs_to_percent_distribution(score_map, profile_names)
-    threshold = high_confidence_threshold(
-        len(session.label_to_profile),
-        session.label_prob_smoothing,
-    )
+    threshold = HIGH_CONFIDENCE_THRESHOLD_PCT
 
     return {
         "distribution": distribution,
@@ -793,10 +801,7 @@ def _handle_submit_final(
     args: dict[str, Any],
 ) -> RouterStep:
     distribution = session.last_distribution or {}
-    threshold = high_confidence_threshold(
-        len(session.label_to_profile),
-        session.label_prob_smoothing,
-    )
+    threshold = HIGH_CONFIDENCE_THRESHOLD_PCT
     profiles = _final_profiles_from_distribution(distribution, threshold=threshold)
     confidence = _confidence_from_distribution(distribution, profiles)
     legacy_profiles = args.get("profiles")
@@ -897,7 +902,12 @@ def _record_user_answer(
             "content": answer_text,
         }
     )
-    logger.info("router user answer recorded: {}", answer.model_dump())
+    logger.info(
+        "router user answer recorded",
+        answer_kind=answer.kind.value,
+        selected_option_id=selected_option_id or "",
+        has_text=bool(answer.text),
+    )
     session.pending_question = None
     session.pending_tool_call_id = None
     session.needs_classification = True
@@ -908,10 +918,7 @@ def _fallback_final(session: RouterSession, reasoning: str) -> RouterResult:
     distribution = session.last_distribution or {}
     profiles = _profiles_from_distribution(
         distribution,
-        threshold=high_confidence_threshold(
-            len(session.label_to_profile),
-            session.label_prob_smoothing,
-        ),
+        threshold=HIGH_CONFIDENCE_THRESHOLD_PCT,
     )
     if not profiles:
         return RouterResult(

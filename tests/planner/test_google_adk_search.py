@@ -1,0 +1,638 @@
+"""Unit tests for ``GoogleAdkSearch`` and ``GoogleGenaiSearch``.
+
+All tests run fully offline: ADK + ``google.genai`` surfaces are replaced via
+``sys.modules`` injection before backend construction. No network calls.
+"""
+
+from __future__ import annotations
+
+import importlib
+import inspect
+import sys
+import types
+from collections.abc import AsyncIterator
+from typing import Any
+
+import pytest
+
+_ADK_SYNTHESIS_URL = "https://gemini.google.com/"
+_PER_HIT_CONTENT_CHARS = 8_000
+
+
+# ---------------------------------------------------------------------------
+# Fake ADK / genai surfaces installed into ``sys.modules``
+# ---------------------------------------------------------------------------
+
+
+class _FakeSessionService:
+    async def create_session(self, *, app_name: str, user_id: str) -> Any:
+        return types.SimpleNamespace(id="session-1")
+
+
+class _FakeInMemoryRunner:
+    """Captures the agent + replays a queue of events per call to ``run_async``."""
+
+    instances: list[_FakeInMemoryRunner] = []
+
+    def __init__(self, *, agent: Any, app_name: str) -> None:
+        self.agent = agent
+        self.app_name = app_name
+        self.session_service = _FakeSessionService()
+        self.prompts: list[str] = []
+        # Each call to run_async pops one batch from this queue.
+        self.event_batches: list[list[Any]] = []
+        # Optional exception to raise on next run_async call.
+        self.raise_exc: BaseException | None = None
+        _FakeInMemoryRunner.instances.append(self)
+
+    def queue(self, events: list[Any]) -> None:
+        self.event_batches.append(events)
+
+    async def run_async(
+        self, *, user_id: str, session_id: str, new_message: Any
+    ) -> AsyncIterator[Any]:
+        prompt = new_message.parts[0].text
+        self.prompts.append(prompt)
+        if self.raise_exc is not None:
+            raise self.raise_exc
+        batch = self.event_batches.pop(0) if self.event_batches else []
+        for event in batch:
+            yield event
+
+
+class _FakeAgent:
+    instances: list[_FakeAgent] = []
+
+    def __init__(self, *, name: str, model: str, instruction: str, tools: list[Any]) -> None:
+        self.name = name
+        self.model = model
+        self.instruction = instruction
+        self.tools = tools
+        _FakeAgent.instances.append(self)
+
+
+def _make_part(text: str) -> Any:
+    return types.SimpleNamespace(text=text)
+
+
+def _make_content(*, role: str, parts: list[Any]) -> Any:
+    return types.SimpleNamespace(role=role, parts=parts)
+
+
+def _make_grounding_event(text: str, urls: list[tuple[str, str]]) -> Any:
+    chunks = [types.SimpleNamespace(web=types.SimpleNamespace(uri=u, title=t)) for (u, t) in urls]
+    return types.SimpleNamespace(
+        content=types.SimpleNamespace(parts=[_make_part(text)] if text else []),
+        grounding_metadata=types.SimpleNamespace(grounding_chunks=chunks),
+    )
+
+
+def _make_text_event(text: str) -> Any:
+    return types.SimpleNamespace(
+        content=types.SimpleNamespace(parts=[_make_part(text)]),
+        grounding_metadata=None,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Module installation / teardown
+# ---------------------------------------------------------------------------
+
+
+_INSTALLED_MODULE_NAMES = (
+    "google",
+    "google.adk",
+    "google.adk.agents",
+    "google.adk.runners",
+    "google.adk.tools",
+    "google.genai",
+    "google.genai.types",
+)
+
+
+class _FakeModule(types.ModuleType):
+    """``ModuleType`` subclass that accepts arbitrary attributes without type-check noise."""
+
+    def __getattr__(self, name: str) -> Any:
+        raise AttributeError(name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        object.__setattr__(self, name, value)
+
+
+def _new_module(name: str) -> Any:
+    return _FakeModule(name)
+
+
+def _install_fake_modules(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Install fake ``google.adk`` + ``google.genai`` packages into ``sys.modules``.
+
+    Returns a dict of references the tests need (Agent, Runner, types, etc.).
+    """
+    _FakeAgent.instances = []
+    _FakeInMemoryRunner.instances = []
+
+    google_pkg = _new_module("google")
+    google_pkg.__path__ = []
+
+    adk_pkg = _new_module("google.adk")
+    adk_pkg.__path__ = []
+
+    agents_mod = _new_module("google.adk.agents")
+    agents_mod.Agent = _FakeAgent
+
+    runners_mod = _new_module("google.adk.runners")
+    runners_mod.InMemoryRunner = _FakeInMemoryRunner
+
+    fake_google_search = object()
+    fake_url_context = object()
+    tools_mod = _new_module("google.adk.tools")
+    tools_mod.google_search = fake_google_search
+    tools_mod.url_context = fake_url_context
+
+    genai_pkg = _new_module("google.genai")
+    genai_pkg.__path__ = []
+
+    class _FakeGoogleSearchTool:
+        def __init__(self) -> None:
+            pass
+
+    class _FakeUrlContextTool:
+        def __init__(self) -> None:
+            pass
+
+    class _FakeTool:
+        def __init__(
+            self,
+            google_search: Any | None = None,
+            url_context: Any | None = None,
+        ) -> None:
+            self.google_search = google_search
+            self.url_context = url_context
+
+    class _FakeGenerateContentConfig:
+        def __init__(self, *, tools: list[Any]) -> None:
+            self.tools = tools
+
+    types_mod = _new_module("google.genai.types")
+    types_mod.Content = _make_content
+    types_mod.Part = _make_part
+    types_mod.GoogleSearch = _FakeGoogleSearchTool
+    types_mod.UrlContext = _FakeUrlContextTool
+    types_mod.Tool = _FakeTool
+    types_mod.GenerateContentConfig = _FakeGenerateContentConfig
+
+    genai_pkg.types = types_mod
+
+    class _FakeGenaiClient:
+        instances: list[_FakeGenaiClient] = []
+
+        def __init__(self, *, api_key: str) -> None:
+            self.api_key = api_key
+            self.models = _FakeModels()
+            _FakeGenaiClient.instances.append(self)
+
+    class _FakeModels:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+            self.responses: list[Any] = []
+            self.raise_exc: BaseException | None = None
+
+        def generate_content(self, *, model: str, contents: str, config: Any) -> Any:
+            self.calls.append({"model": model, "contents": contents, "config": config})
+            if self.raise_exc is not None:
+                raise self.raise_exc
+            if not self.responses:
+                return types.SimpleNamespace(text="", candidates=[])
+            return self.responses.pop(0)
+
+    _FakeGenaiClient.instances = []
+    genai_pkg.Client = _FakeGenaiClient
+
+    google_pkg.adk = adk_pkg
+    google_pkg.genai = genai_pkg
+    adk_pkg.agents = agents_mod
+    adk_pkg.runners = runners_mod
+    adk_pkg.tools = tools_mod
+
+    monkeypatch.setitem(sys.modules, "google", google_pkg)
+    monkeypatch.setitem(sys.modules, "google.adk", adk_pkg)
+    monkeypatch.setitem(sys.modules, "google.adk.agents", agents_mod)
+    monkeypatch.setitem(sys.modules, "google.adk.runners", runners_mod)
+    monkeypatch.setitem(sys.modules, "google.adk.tools", tools_mod)
+    monkeypatch.setitem(sys.modules, "google.genai", genai_pkg)
+    monkeypatch.setitem(sys.modules, "google.genai.types", types_mod)
+
+    return {
+        "Agent": _FakeAgent,
+        "Runner": _FakeInMemoryRunner,
+        "google_search": fake_google_search,
+        "url_context": fake_url_context,
+        "Client": _FakeGenaiClient,
+        "types_mod": types_mod,
+    }
+
+
+@pytest.fixture
+def fake_google(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Install fakes and ensure ``GOOGLE_API_KEY`` is set."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "fake-key")
+    return _install_fake_modules(monkeypatch)
+
+
+def _import_search() -> Any:
+    """Reload ``venturescope.planner.search`` to pick up the freshest module state."""
+    return importlib.import_module("venturescope.planner.search")
+
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+
+
+def test_missing_api_key_raises_auth_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    _install_fake_modules(monkeypatch)
+    search = _import_search()
+    with pytest.raises(search.GoogleAdkAuthError):
+        search.GoogleAdkSearch(model="gemini-2.5-flash")
+
+
+def test_adk_import_failure_raises_auth_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GOOGLE_API_KEY", "fake-key")
+    # Make ``google.adk.agents`` import raise ImportError.
+    for name in ("google.adk", "google.adk.agents", "google.adk.runners", "google.adk.tools"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+
+    # Provide a ``google`` package that errors on ``.adk`` access.
+    broken_google = _new_module("google")
+    broken_google.__path__ = []
+    monkeypatch.setitem(sys.modules, "google", broken_google)
+
+    # Insert a finder that raises for ``google.adk.*`` imports.
+    class _BlockingFinder:
+        def find_spec(self, name: str, path: Any = None, target: Any = None) -> Any:
+            if name.startswith("google.adk"):
+                raise ImportError(f"blocked {name}")
+            return None
+
+    monkeypatch.setattr(sys, "meta_path", [_BlockingFinder(), *sys.meta_path])
+
+    search = _import_search()
+    with pytest.raises(search.GoogleAdkAuthError):
+        search.GoogleAdkSearch(model="gemini-2.5-flash")
+
+
+def test_search_crawl_false_returns_single_synthetic_hit(
+    fake_google: dict[str, Any],
+) -> None:
+    search = _import_search()
+    backend = search.GoogleAdkSearch(model="gemini-2.5-flash", crawl=False)
+    # First runner is the search runner; second is the url-context runner.
+    search_runner = fake_google["Runner"].instances[0]
+    search_runner.queue(
+        [
+            _make_grounding_event(
+                "Grounded synthesis answer.",
+                [("https://example.com/a", "Example A")],
+            )
+        ]
+    )
+    result = backend.search("what is X?")
+    assert len(result.hits) == 1
+    hit = result.hits[0]
+    assert hit.url == _ADK_SYNTHESIS_URL
+    assert hit.title == "ADK synthesis"
+    assert "Grounded synthesis answer." in hit.content
+
+
+def test_search_crawl_true_returns_synthetic_first_plus_per_url_hits(
+    fake_google: dict[str, Any],
+) -> None:
+    search = _import_search()
+    backend = search.GoogleAdkSearch(model="gemini-2.5-flash", crawl=True)
+    runners = fake_google["Runner"].instances
+    search_runner = runners[0]
+    url_runner = runners[1]
+    search_runner.queue(
+        [
+            _make_grounding_event(
+                "Grounded synthesis.",
+                [
+                    ("https://example.com/a", "Example A"),
+                    ("https://example.com/a", "Duplicate A"),
+                    ("https://example.com/b", "Example B"),
+                ],
+            )
+        ]
+    )
+    url_runner.queue([_make_text_event("Content A")])
+    url_runner.queue([_make_text_event("Content B")])
+
+    result = backend.search("q")
+    assert result.hits[0].url == _ADK_SYNTHESIS_URL
+    assert result.hits[0].title == "ADK synthesis"
+    assert [h.url for h in result.hits[1:]] == [
+        "https://example.com/a",
+        "https://example.com/b",
+    ]
+    assert result.hits[1].content == "Content A"
+    assert result.hits[2].content == "Content B"
+    assert result.hits[1].title == "Example A"
+    assert result.hits[2].title == "Example B"
+
+
+def test_search_crawl_true_skips_empty_url_context_results(
+    fake_google: dict[str, Any],
+) -> None:
+    search = _import_search()
+    backend = search.GoogleAdkSearch(model="gemini-2.5-flash", crawl=True)
+    runners = fake_google["Runner"].instances
+    search_runner = runners[0]
+    url_runner = runners[1]
+    search_runner.queue(
+        [
+            _make_grounding_event(
+                "synthesis",
+                [
+                    ("https://example.com/a", "A"),
+                    ("https://example.com/b", "B"),
+                ],
+            )
+        ]
+    )
+    url_runner.queue([_make_text_event("")])  # empty for /a -> skipped
+    url_runner.queue([_make_text_event("Content B")])
+
+    result = backend.search("q")
+    assert [h.url for h in result.hits] == [_ADK_SYNTHESIS_URL, "https://example.com/b"]
+
+
+def test_content_truncated_to_per_hit_chars(fake_google: dict[str, Any]) -> None:
+    search = _import_search()
+    backend = search.GoogleAdkSearch(model="gemini-2.5-flash", crawl=False)
+    search_runner = fake_google["Runner"].instances[0]
+    long_text = "x" * (_PER_HIT_CONTENT_CHARS + 500)
+    search_runner.queue([_make_grounding_event(long_text, [])])
+    result = backend.search("q")
+    assert len(result.hits) == 1
+    assert len(result.hits[0].content) == _PER_HIT_CONTENT_CHARS
+
+
+def test_location_injected_into_prompt(fake_google: dict[str, Any]) -> None:
+    search = _import_search()
+    backend = search.GoogleAdkSearch(model="gemini-2.5-flash", crawl=False)
+    search_runner = fake_google["Runner"].instances[0]
+    search_runner.queue([_make_grounding_event("answer", [])])
+    backend.search("what is X?", location="usa")
+    assert search_runner.prompts, "search runner should have been invoked"
+    prompt = search_runner.prompts[0]
+    assert prompt.startswith("Location: United States\n")
+    assert "what is X?" in prompt
+
+
+def test_runtime_error_returns_empty_result(
+    fake_google: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    search = _import_search()
+    backend = search.GoogleAdkSearch(model="gemini-2.5-flash", crawl=False)
+    search_runner = fake_google["Runner"].instances[0]
+    search_runner.raise_exc = RuntimeError("boom")
+    with caplog.at_level("WARNING", logger="venturescope.planner.search"):
+        result = backend.search("q")
+    assert result.query == "q"
+    assert result.hits == []
+    assert any("Google ADK search failed" in rec.message for rec in caplog.records)
+
+
+def test_log_hits_called_in_both_modes(
+    fake_google: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    search = _import_search()
+    calls: list[tuple[str, int]] = []
+
+    def _spy(query: str, hits: list[Any]) -> None:
+        calls.append((query, len(hits)))
+
+    monkeypatch.setattr(search, "_log_hits", _spy)
+
+    # crawl=False
+    backend_false = search.GoogleAdkSearch(model="gemini-2.5-flash", crawl=False)
+    fake_google["Runner"].instances[0].queue([_make_grounding_event("answer", [])])
+    backend_false.search("q1")
+
+    # crawl=True
+    backend_true = search.GoogleAdkSearch(model="gemini-2.5-flash", crawl=True)
+    # Two new runners were appended at indices 2 (search) and 3 (url).
+    search_runner_t = fake_google["Runner"].instances[2]
+    url_runner_t = fake_google["Runner"].instances[3]
+    search_runner_t.queue([_make_grounding_event("answer", [("https://example.com/a", "A")])])
+    url_runner_t.queue([_make_text_event("Content A")])
+    backend_true.search("q2")
+
+    queries = [c[0] for c in calls]
+    assert "q1" in queries
+    assert "q2" in queries
+
+
+def test_empty_grounding_chunks_crawl_true(fake_google: dict[str, Any]) -> None:
+    search = _import_search()
+    backend = search.GoogleAdkSearch(model="gemini-2.5-flash", crawl=True)
+    runners = fake_google["Runner"].instances
+    search_runner = runners[0]
+    url_runner = runners[1]
+    search_runner.queue([_make_grounding_event("answer", [])])
+    result = backend.search("q")
+    assert len(result.hits) == 1
+    assert result.hits[0].url == _ADK_SYNTHESIS_URL
+    # url_context runner must not be invoked when there are no URLs.
+    assert url_runner.prompts == []
+
+
+def test_genai_search_mirrors_adk_contract(fake_google: dict[str, Any]) -> None:
+    search = _import_search()
+    backend = search.GoogleGenaiSearch(model="gemini-2.5-flash", crawl=True)
+    client = fake_google["Client"].instances[0]
+    # Grounded-search response with two URLs.
+    grounded_response = types.SimpleNamespace(
+        text="Grounded synthesis.",
+        candidates=[
+            types.SimpleNamespace(
+                grounding_metadata=types.SimpleNamespace(
+                    grounding_chunks=[
+                        types.SimpleNamespace(
+                            web=types.SimpleNamespace(
+                                uri="https://example.com/a", title="Example A"
+                            )
+                        ),
+                        types.SimpleNamespace(
+                            web=types.SimpleNamespace(
+                                uri="https://example.com/b", title="Example B"
+                            )
+                        ),
+                    ]
+                )
+            )
+        ],
+    )
+    url_response_a = types.SimpleNamespace(text="Content A", candidates=[])
+    url_response_b = types.SimpleNamespace(text="Content B", candidates=[])
+    client.models.responses = [grounded_response, url_response_a, url_response_b]
+
+    result = backend.search("q")
+    assert result.hits[0].url == _ADK_SYNTHESIS_URL
+    assert result.hits[0].title == "ADK synthesis"
+    assert [h.url for h in result.hits[1:]] == [
+        "https://example.com/a",
+        "https://example.com/b",
+    ]
+    assert result.hits[1].content == "Content A"
+    assert result.hits[2].content == "Content B"
+
+    # Also smoke crawl=False using a fresh backend + client.
+    backend_false = search.GoogleGenaiSearch(model="gemini-2.5-flash", crawl=False)
+    client_false = fake_google["Client"].instances[1]
+    client_false.models.responses = [grounded_response]
+    result_false = backend_false.search("q2")
+    assert len(result_false.hits) == 1
+    assert result_false.hits[0].url == _ADK_SYNTHESIS_URL
+
+
+def test_genai_missing_api_key_raises_auth_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    _install_fake_modules(monkeypatch)
+    search = _import_search()
+    with pytest.raises(search.GoogleGenaiAuthError):
+        search.GoogleGenaiSearch(model="gemini-2.5-flash")
+
+
+def test_adk_rotates_to_fallback_key_on_quota_error(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("GOOGLE_API_KEY", "primary-key")
+    monkeypatch.setenv("GOOGLE_API_KEY_FALLBACK", "fallback-key")
+    fake = _install_fake_modules(monkeypatch)
+    search = _import_search()
+
+    backend = search.GoogleAdkSearch(model="gemini-2.5-flash", crawl=False)
+    runners = fake["Runner"].instances
+    # First search runner raises quota error; rotation rebuilds runners,
+    # so the next search runner serves a real grounded event.
+    runners[0].raise_exc = RuntimeError("429 RESOURCE_EXHAUSTED quota exceeded")
+    # After _build_runners() is called again, two more runners are appended.
+    # We pre-queue an event on a callback by patching: simpler — observe state
+    # after rotation by inspecting that os.environ was updated.
+    with caplog.at_level("WARNING", logger="venturescope.planner.search"):
+        # We can't pre-queue on a not-yet-created runner; instead, schedule
+        # via a side-effect: rebuild creates fresh runners with empty queues.
+        # The follow-up search call will yield no events, but it must succeed.
+        result = backend.search("q")
+
+    # After rotation, env var must point to the fallback key.
+    import os as _os
+
+    assert _os.environ["GOOGLE_API_KEY"] == "fallback-key"
+    # Two pairs of runners should now exist (initial + rebuilt).
+    assert len(fake["Runner"].instances) == 4
+    assert any("rotating to fallback" in rec.message for rec in caplog.records)
+    # Empty response from rebuilt runner is fine — synthesis hit still emitted.
+    assert result.query == "q"
+
+
+def test_adk_no_fallback_when_only_one_key(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("GOOGLE_API_KEY", "primary-key")
+    monkeypatch.delenv("GOOGLE_API_KEY_FALLBACK", raising=False)
+    fake = _install_fake_modules(monkeypatch)
+    search = _import_search()
+
+    backend = search.GoogleAdkSearch(model="gemini-2.5-flash", crawl=False)
+    fake["Runner"].instances[0].raise_exc = RuntimeError("429 RESOURCE_EXHAUSTED")
+    with caplog.at_level("WARNING", logger="venturescope.planner.search"):
+        result = backend.search("q")
+
+    assert result.hits == []
+    assert not any("rotating to fallback" in rec.message for rec in caplog.records)
+
+
+def test_genai_rotates_to_fallback_key_on_quota_error(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("GOOGLE_API_KEY", "primary-key")
+    monkeypatch.setenv("GOOGLE_API_KEY_FALLBACK", "fallback-key")
+    fake = _install_fake_modules(monkeypatch)
+    search = _import_search()
+
+    backend = search.GoogleGenaiSearch(model="gemini-2.5-flash", crawl=False)
+    clients = fake["Client"].instances
+    assert len(clients) == 1
+    assert clients[0].api_key == "primary-key"
+
+    # Primary client raises quota error; rotation builds a new client with the
+    # fallback key, and the retry produces a benign empty response.
+    clients[0].models.raise_exc = RuntimeError("PERMISSION_DENIED quota exceeded")
+    with caplog.at_level("WARNING", logger="venturescope.planner.search"):
+        result = backend.search("q")
+
+    assert len(fake["Client"].instances) == 2
+    assert fake["Client"].instances[1].api_key == "fallback-key"
+    assert any("rotating to fallback" in rec.message for rec in caplog.records)
+    assert result.query == "q"
+
+
+def test_non_auth_error_does_not_rotate(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("GOOGLE_API_KEY", "primary-key")
+    monkeypatch.setenv("GOOGLE_API_KEY_FALLBACK", "fallback-key")
+    fake = _install_fake_modules(monkeypatch)
+    search = _import_search()
+
+    backend = search.GoogleAdkSearch(model="gemini-2.5-flash", crawl=False)
+    fake["Runner"].instances[0].raise_exc = RuntimeError("network unreachable")
+    with caplog.at_level("WARNING", logger="venturescope.planner.search"):
+        result = backend.search("q")
+
+    assert result.hits == []
+    # Only the initial pair of runners exists — no rotation happened.
+    assert len(fake["Runner"].instances) == 2
+    assert not any("rotating to fallback" in rec.message for rec in caplog.records)
+
+
+def test_model_is_required_kwarg() -> None:
+    search = _import_search()
+    adk_sig = inspect.signature(search.GoogleAdkSearch)
+    genai_sig = inspect.signature(search.GoogleGenaiSearch)
+    assert adk_sig.parameters["model"].default is inspect.Parameter.empty
+    assert genai_sig.parameters["model"].default is inspect.Parameter.empty
+    # Constructing without ``model`` raises TypeError.
+    with pytest.raises(TypeError):
+        search.GoogleAdkSearch(api_key="dummy")  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        search.GoogleGenaiSearch(api_key="dummy")  # type: ignore[call-arg]
+
+
+def test_model_passed_through_to_agent(fake_google: dict[str, Any]) -> None:
+    search = _import_search()
+    backend = search.GoogleAdkSearch(model="gemini-2.5-pro", api_key="dummy")
+    # Both agents (search + url-context) must receive the configured model.
+    agents = fake_google["Agent"].instances
+    assert len(agents) >= 2
+    assert all(agent.model == "gemini-2.5-pro" for agent in agents[:2])
+    assert backend.model == "gemini-2.5-pro"
+    assert backend.crawl is False
+
+    # And for GoogleGenaiSearch the model propagates to generate_content calls.
+    genai_backend = search.GoogleGenaiSearch(model="gemini-2.5-pro", api_key="dummy")
+    client = fake_google["Client"].instances[0]
+    client.models.responses = [
+        types.SimpleNamespace(text="answer", candidates=[]),
+    ]
+    genai_backend.search("q")
+    assert client.models.calls, "generate_content should have been invoked"
+    assert client.models.calls[0]["model"] == "gemini-2.5-pro"

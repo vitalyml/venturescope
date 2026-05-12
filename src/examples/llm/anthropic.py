@@ -78,6 +78,3 @@ class AnthropicClient:
             ],
             assistant_message={"role": "assistant", "content": response.content},
         )
-
-    def chat_completion(self, **kwargs: Any) -> Any:
-        raise NotImplementedError("Anthropic does not expose token logprobs.")

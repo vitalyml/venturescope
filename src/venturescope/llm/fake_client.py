@@ -154,14 +154,22 @@ class FakeLLMClient:
     def _pop_matching_or_first(self, schema: type[BaseModel]) -> StructuredValue:
         """Pop the first queue item whose runtime type matches ``schema``.
 
-        Falls back to popping the head of the queue if no item matches.
-        This keeps the queue robust to interleaved schema requests in
-        runtime fake mode without breaking strict-order test fakes.
+        Falls back to popping the head of the queue if no item matches AND the
+        head item is dict-shaped (and so could plausibly be coerced into the
+        requested schema). When the only queued items are typed Pydantic models
+        whose class differs from ``schema``, raise without consuming so the
+        caller can recover (e.g. observe and retry) without losing the queued
+        response that was meant for a later call.
         """
         for index, item in enumerate(self._structured_queue):
             if isinstance(item, schema):
                 return self._structured_queue.pop(index)
-        return self._structured_queue.pop(0)
+        head = self._structured_queue[0]
+        if not isinstance(head, BaseModel):
+            return self._structured_queue.pop(0)
+        raise LLMInvalidOutputError(
+            "FakeLLMClient has no scripted structured response for the given prompt."
+        )
 
 
 def _normalize(text: str) -> str:

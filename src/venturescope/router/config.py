@@ -1,8 +1,8 @@
 """Shared router configuration constants."""
 
-# Models used by the dialog agent and token-probability classifier.
+# Models used by the dialog agent and agent-scoring classify tool.
 DEFAULT_AGENT_MODEL = "gpt-5"  # Model that drives the dialog and tool calls.
-DEFAULT_CLASSIFIER_MODEL = "gpt-5.4"  # Model used for single-token profile scoring.
+DEFAULT_CLASSIFIER_MODEL = "gpt-5.4"  # Advertised name; agent runs its own scoring tool.
 
 # Safety limits for the dialog loop.
 DEFAULT_MAX_ITERATIONS = 15  # Hard stop for internal agent/tool turns.
@@ -11,17 +11,13 @@ DEFAULT_MAX_QUESTIONS = 5  # Maximum number of questions shown to the user.
 # Profile and probability conventions.
 GENERIC_PROFILE_NAME = "generic"  # Fallback schema excluded from concrete routing.
 UNCLEAR_LABEL_NAME = "unclear"  # Classifier label for "not enough monetization info".
-UNCLEAR_DOMINANT_THRESHOLD = 0.30  # Raw logprob above this triggers a forced question.
-LABEL_PROB_SMOOTHING = 0.25  # Uniform smoothing mixed into classifier probabilities.
+HIGH_CONFIDENCE_THRESHOLD_PCT = 80  # Min top-profile percent to treat distribution as confident.
 PERCENT_MIN = 0  # Lower bound for percent-like fields.
 PERCENT_TOTAL = 100  # Total probability mass after percent normalization.
 
 # OpenAI call settings.
 AGENT_TEMPERATURE = 0.3  # Sampling temperature for non-reasoning dialog models.
-CLASSIFIER_MAX_COMPLETION_TOKENS = 32  # Short cap because classifier returns one label.
-CLASSIFIER_TEMPERATURE = 0  # Deterministic classifier setting for non-reasoning models.
 MAX_AGENT_COMPLETION_TOKENS = 2000  # Completion cap for non-reasoning dialog models.
-MAX_TOP_LOGPROBS = 20  # Maximum token alternatives requested from classifier.
 MAX_REASONING_COMPLETION_TOKENS = 4000  # Larger cap for reasoning-model tool planning.
 REASONING_MODEL_PREFIXES = ("gpt-5", "o")  # Models that should not receive temperature.
 

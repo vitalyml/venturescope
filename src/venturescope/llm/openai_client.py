@@ -17,16 +17,6 @@ from venturescope.llm.tools import ToolCall, ToolParam, ToolTurnResult
 T = TypeVar("T", bound=BaseModel)
 
 
-class OpenAIChatCompletionAdapter:
-    """Adapter for OpenAI-compatible clients exposing ``chat.completions.create``."""
-
-    def __init__(self, client: Any) -> None:
-        self._client = client
-
-    def chat_completion(self, **kwargs: Any) -> Any:
-        return self._client.chat.completions.create(**kwargs)
-
-
 class OpenAIClient:
     """OpenAI client using the raw OpenAI SDK throughout."""
 

@@ -181,12 +181,12 @@ def _evidence_high(value: float, *, unit: str = "USD/month") -> FieldEvidence:
 
 
 def _evidence_zero() -> FieldEvidence:
-    """Evidence the planner will reject (value==0) → records 'no_data'."""
+    """Evidence the planner will reject as unusable no-data output."""
     return FieldEvidence(
         value=0.0,
         unit="USD/month",
         source=SourceType.USER,
-        confidence="medium",
+        confidence="low",
         note="user gave nothing parseable",
     )
 
@@ -365,8 +365,39 @@ def test_router_multi_turn_dialog_then_planner_asks(install_fake_llm: Any) -> No
     )
 
     assert second["detected_profile"] == "subscription_recurring"
-    assert second["assistant_reply"] == "What is your monthly subscription price?"
+    assert second["new_schema"]["active_profile_name"] == "subscription_recurring"
+    assert second["new_schema"]["domain_profile_name"] == "subscription_recurring"
+    assert second["new_schema"]["schema_revision"] == 1
+    assert second["new_schema"]["input_revision"] == 1
+    # Planner asks region first, then currency, before any field question.
+    assert (
+        "based" in second["assistant_reply"].lower()
+        or "region" in second["assistant_reply"].lower()
+        or "country" in second["assistant_reply"].lower()
+    )
     _assert_english(second["assistant_reply"])
+
+    third = run_turn(
+        graph,
+        {
+            "conversation_id": conversation_id,
+            "last_user_message": "United States",
+        },
+        thread_id=thread_id,
+    )
+    assert "currency" in third["assistant_reply"].lower()
+    _assert_english(third["assistant_reply"])
+
+    fourth = run_turn(
+        graph,
+        {
+            "conversation_id": conversation_id,
+            "last_user_message": "USD",
+        },
+        thread_id=thread_id,
+    )
+    assert fourth["assistant_reply"] == "What is your monthly subscription price?"
+    _assert_english(fourth["assistant_reply"])
 
 
 def test_first_turn_routes_then_planner_asks_field(install_fake_llm: Any) -> None:
@@ -394,6 +425,26 @@ def test_first_turn_routes_then_planner_asks_field(install_fake_llm: Any) -> Non
     )
 
     assert state_out["detected_profile"] == "subscription_recurring"
+    assert state_out["new_schema"]["active_profile_name"] == "subscription_recurring"
+    assert state_out["new_schema"]["domain_profile_name"] == "subscription_recurring"
+    assert state_out["new_schema"]["schema_revision"] == 1
+    assert state_out["new_schema"]["input_revision"] == 1
+    # Planner asks region first, then currency, before any field question.
+    assert state_out["planner_target_field"] == "core.region"
+    _assert_english(state_out["assistant_reply"])
+
+    state_out = run_turn(
+        graph,
+        {"conversation_id": conversation_id, "last_user_message": "United States"},
+        thread_id=str(conversation_id),
+    )
+    assert state_out["planner_target_field"] == "core.currency"
+
+    state_out = run_turn(
+        graph,
+        {"conversation_id": conversation_id, "last_user_message": "USD"},
+        thread_id=str(conversation_id),
+    )
     assert state_out["assistant_reply"] == "What is your monthly subscription price?"
     assert state_out["planner_target_field"] == target
     _assert_english(state_out["assistant_reply"])
@@ -412,7 +463,7 @@ def test_soft_extraction_retry_prefixes_notice(install_fake_llm: Any) -> None:
         )
     )
 
-    graph, _ = _build_outer(router_profile="subscription_recurring")
+    graph, _ = _build_outer(router_profile="generic")
     conversation_id = uuid4()
     thread_id = str(conversation_id)
 
@@ -420,15 +471,30 @@ def test_soft_extraction_retry_prefixes_notice(install_fake_llm: Any) -> None:
         graph,
         {
             "conversation_id": conversation_id,
-            "messages": [{"role": "user", "content": "I run a SaaS", "seq": 0}],
-            "last_user_message": "I run a SaaS",
+            "messages": [{"role": "user", "content": "I sell consulting packages", "seq": 0}],
+            "last_user_message": "I sell consulting packages",
         },
         thread_id=thread_id,
     )
-    assert first["assistant_reply"] == "What is your monthly subscription price?"
-    assert first["planner_target_field"] == target
+    # Planner asks region first, then currency, before any field question.
+    assert first["planner_target_field"] == "core.region"
+
+    region_done = run_turn(
+        graph,
+        {"conversation_id": conversation_id, "last_user_message": "United States"},
+        thread_id=thread_id,
+    )
+    assert region_done["planner_target_field"] == "core.currency"
 
     second = run_turn(
+        graph,
+        {"conversation_id": conversation_id, "last_user_message": "USD"},
+        thread_id=thread_id,
+    )
+    assert second["assistant_reply"] == "What is your monthly subscription price?"
+    assert second["planner_target_field"] == target
+
+    third = run_turn(
         graph,
         {
             "conversation_id": conversation_id,
@@ -437,10 +503,10 @@ def test_soft_extraction_retry_prefixes_notice(install_fake_llm: Any) -> None:
         thread_id=thread_id,
     )
 
-    assert second["planner_target_field"] == target
-    assert second["assistant_reply"].startswith(SOFT_NOTICE_PREFIX)
-    assert "Could you give the monthly price as a number?" in second["assistant_reply"]
-    _assert_english(second["assistant_reply"])
+    assert third["planner_target_field"] == target
+    assert third["assistant_reply"].startswith(SOFT_NOTICE_PREFIX)
+    assert "Could you give the monthly price as a number?" in third["assistant_reply"]
+    _assert_english(third["assistant_reply"])
 
 
 def test_finalizes_when_planner_decides_finish(install_fake_llm: Any) -> None:
@@ -456,7 +522,7 @@ def test_finalizes_when_planner_decides_finish(install_fake_llm: Any) -> None:
         )
     )
 
-    graph, _ = _build_outer(router_profile="subscription_recurring")
+    graph, _ = _build_outer(router_profile="generic")
     conversation_id = uuid4()
     thread_id = str(conversation_id)
 
@@ -464,15 +530,31 @@ def test_finalizes_when_planner_decides_finish(install_fake_llm: Any) -> None:
         graph,
         {
             "conversation_id": conversation_id,
-            "messages": [{"role": "user", "content": "I run a SaaS", "seq": 0}],
-            "last_user_message": "I run a SaaS",
+            "messages": [{"role": "user", "content": "I sell consulting packages", "seq": 0}],
+            "last_user_message": "I sell consulting packages",
         },
         thread_id=thread_id,
     )
-    assert first["assistant_reply"] == "Price per month?"
+    # Planner asks region first, then currency, before any field question.
+    assert first["planner_target_field"] == "core.region"
     assert first.get("status") != "finalized"
 
+    region_done = run_turn(
+        graph,
+        {"conversation_id": conversation_id, "last_user_message": "United States"},
+        thread_id=thread_id,
+    )
+    assert region_done["planner_target_field"] == "core.currency"
+
     second = run_turn(
+        graph,
+        {"conversation_id": conversation_id, "last_user_message": "USD"},
+        thread_id=thread_id,
+    )
+    assert second["assistant_reply"] == "Price per month?"
+    assert second.get("status") != "finalized"
+
+    third = run_turn(
         graph,
         {
             "conversation_id": conversation_id,
@@ -481,10 +563,10 @@ def test_finalizes_when_planner_decides_finish(install_fake_llm: Any) -> None:
         thread_id=thread_id,
     )
 
-    assert second["status"] == "finalized"
-    assert second["assistant_reply"].startswith("Profile: Subscription / Recurring Model.")
-    assert "Key parameters collected:" in second["assistant_reply"]
-    _assert_english(second["assistant_reply"])
+    assert third["status"] == "finalized"
+    assert third["assistant_reply"].startswith("Profile: Generic (fallback).")
+    assert "Key parameters collected:" in third["assistant_reply"]
+    _assert_english(third["assistant_reply"])
 
 
 def test_run_turn_supports_implicit_conversation_id_from_thread_id(

@@ -69,13 +69,16 @@ def build_tools(profile_names: list[str]) -> list[ToolParam]:
             parameters={
                 "type": "object",
                 "properties": {
-                    "question": {"type": "string", "description": "Short question, no jargon"},
+                    "question": {
+                        "type": "string",
+                        "description": "Short English question, no jargon",
+                    },
                     "options": {
                         "type": "array",
                         "items": {"type": "string"},
                         "minItems": MIN_ANSWER_OPTIONS,
                         "maxItems": MAX_ANSWER_OPTIONS,
-                        "description": "Answer options",
+                        "description": "English answer options",
                     },
                     "question_kind": {
                         "type": "string",
@@ -90,7 +93,7 @@ def build_tools(profile_names: list[str]) -> list[ToolParam]:
                     },
                     "reason": {
                         "type": "string",
-                        "description": "Short reason why this question is needed now",
+                        "description": "Short English reason why this question is needed now",
                     },
                 },
                 "required": ["question", "options", "question_kind", "reason"],
@@ -108,7 +111,10 @@ def build_tools(profile_names: list[str]) -> list[ToolParam]:
             parameters={
                 "type": "object",
                 "properties": {
-                    "question": {"type": "string", "description": "Open-ended question, no jargon"},
+                    "question": {
+                        "type": "string",
+                        "description": "Open-ended English question, no jargon",
+                    },
                     "question_kind": {
                         "type": "string",
                         "enum": [
@@ -122,7 +128,7 @@ def build_tools(profile_names: list[str]) -> list[ToolParam]:
                     },
                     "reason": {
                         "type": "string",
-                        "description": "Short reason why a free-text answer is needed",
+                        "description": "Short English reason why a free-text answer is needed",
                     },
                 },
                 "required": ["question", "question_kind", "reason"],

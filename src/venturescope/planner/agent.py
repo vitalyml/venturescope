@@ -1,24 +1,42 @@
 from __future__ import annotations
 
+import contextvars
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping
 from functools import lru_cache
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
+from venturescope.calculators import calculate_subscription_recurring
+from venturescope.checkpoint_serde import build_serializer
 from venturescope.config import get_settings as get_app_settings
+from venturescope.contracts import BusinessDocument, CalculatorRunStatus, SourceType
+from venturescope.contracts.profiles import FieldAcquisition
 from venturescope.llm.client import LLMClient
 from venturescope.llm.errors import LLMError, LLMInvalidOutputError, LLMTimeoutError
 from venturescope.llm.factory import LLMOverrides, build_llm
 from venturescope.observability.logging import get_logger
 
+from .acquisition import (
+    acquisition_task_summary,
+    actionable_missing_fields,
+    attempt_key,
+    component_prompt_context,
+    compose_ready_fields,
+    is_derived_field,
+    merge_component_evidence,
+    next_acquisition_task,
+)
 from .config import get_planner_settings
+from .decompose import build_dynamic_recipes, generate_decomposition
+from .lightpanda import LightpandaError, LightpandaNotInstalledError
 from .prompts import (
     field_doc_for,
+    observer_multi_component_prompt,
     observer_prompt,
     observer_user_answer_prompt,
     planner_prompt,
@@ -38,6 +56,25 @@ from .schema_adapter import (
     iter_schema_leaves,
     merge_evidence,
     missing_leaves,
+    navigate_schema_path,
+)
+from .search import (
+    ADK_SYNTHESIS_URL,
+    BingLightpandaSerp,
+    BraveAuthError,
+    BraveSerp,
+    FirecrawlAuthError,
+    FirecrawlSearch,
+    GoogleAdkAuthError,
+    GoogleAdkSearch,
+    GoogleGenaiSearch,
+    LightpandaSearch,
+    NoopSearch,
+    SearchProtocol,
+    SerperAuthError,
+    SerperSerp,
+    SerpProvider,
+    SerpProviderError,
 )
 
 # Structured logs use ``log.bind(**fields).<level>(msg)`` (equivalent to the prior
@@ -73,19 +110,139 @@ def _llm() -> LLMClient:
     )
 
 
-def _field_sources(schema_dict: dict[str, Any]) -> dict[str, str]:
-    return {path: field_source(path) for path, _ in iter_schema_leaves(schema_dict)}
+def _search() -> SearchProtocol:
+    settings = get_planner_settings()
+    backend = settings.search_backend
+
+    # Firecrawl bundles SERP + content extraction in one call — no lightpanda
+    # render needed. Fall back to lightpanda+Bing on missing key.
+    if backend == "firecrawl":
+        try:
+            return FirecrawlSearch()
+        except FirecrawlAuthError as exc:
+            log.warning("Firecrawl unavailable (%s) — falling back to lightpanda+Bing" % exc)  # noqa: UP031
+
+    if backend == "google_adk":
+        try:
+            return GoogleAdkSearch(
+                model=settings.search_adk_model,
+                crawl=settings.search_adk_crawl,
+            )
+        except GoogleAdkAuthError as exc:
+            log.warning(f"google_adk unavailable ({exc}) — falling back to google.genai grounding")
+            try:
+                return GoogleGenaiSearch(
+                    model=settings.search_adk_model,
+                    crawl=settings.search_adk_crawl,
+                )
+            except SerpProviderError as exc:
+                log.warning(
+                    f"google.genai grounding unavailable ({exc}) — falling back to NoopSearch"
+                )
+                return NoopSearch()
+
+    serp: SerpProvider
+    if backend == "brave":
+        try:
+            serp = BraveSerp()
+        except BraveAuthError as exc:
+            log.warning("Brave SERP unavailable (%s) — falling back to Bing" % exc)  # noqa: UP031
+            serp = BingLightpandaSerp()
+    elif backend == "serper":
+        try:
+            serp = SerperSerp()
+        except SerperAuthError as exc:
+            log.warning("Serper SERP unavailable (%s) — falling back to Bing" % exc)  # noqa: UP031
+            serp = BingLightpandaSerp()
+    else:
+        serp = BingLightpandaSerp()
+
+    try:
+        return LightpandaSearch(serp=serp)
+    except LightpandaNotInstalledError:
+        log.warning("lightpanda not installed — falling back to NoopSearch")
+        return NoopSearch()
 
 
-def _attempts_for(state: State, field: str | None) -> list[Attempt]:
+def _field_sources(
+    schema_dict: dict[str, Any],
+    recipes: Mapping[str, FieldAcquisition] | None = None,
+) -> dict[str, str]:
+    """Map each leaf path to its prompt-visible source label.
+
+    The profile's ``source_preference`` is the source of truth — when a recipe
+    is available, derive ``web/either/user`` from it directly so the planner LLM
+    cannot misclassify a field as user-only when the profile says to search.
+    Falls back to the path-based heuristic in :func:`field_source` for leaves
+    without a recipe (e.g. ad-hoc fields).
+    """
+    sources: dict[str, str] = {}
+    for path, _ in iter_schema_leaves(schema_dict):
+        recipe = recipes.get(path) if recipes else None
+        pref = recipe.source_preference if recipe is not None else None
+        if pref:
+            has_web = SourceType.WEB in pref
+            has_user = SourceType.USER in pref
+            if has_web and has_user:
+                sources[path] = "either"
+            elif has_web:
+                sources[path] = "web"
+            else:
+                sources[path] = "user"
+        else:
+            sources[path] = field_source(path)
+    return sources
+
+
+_BLOCKED_PATH_RE = re.compile(r"(?P<path>[a-zA-Z_]\w*(?:\[\d+\])?(?:\.[a-zA-Z_]\w*(?:\[\d+\])?)+)")
+
+
+def _first_blocked_field_without_recipe(
+    errors: list[str],
+    recipes: Mapping[str, FieldAcquisition],
+) -> str | None:
+    for error in errors:
+        if "requires components" not in error:
+            continue
+        match = _BLOCKED_PATH_RE.search(error)
+        if match:
+            path = match.group("path")
+            if path not in recipes:
+                return path
+    return None
+
+
+def _attempts_for(
+    state: State,
+    field: str | None,
+    component: str | None = None,
+) -> list[Attempt]:
     if not field:
         return []
-    return state["attempts"].get(field, [])
+    return state["attempts"].get(attempt_key(field, component), [])
 
 
 def _record(state_attempts: dict[str, list[Attempt]], field: str | None, attempt: Attempt) -> None:
-    key = field or "_global"
+    key = attempt_key(field, attempt.target_component) if field else "_global"
     state_attempts.setdefault(key, []).append(attempt)
+
+
+def _decision_from_acquisition_task(task: Any) -> PlannerDecision:
+    if task.action == "search":
+        return PlannerDecision(
+            action="search",
+            target_field=task.target_field,
+            target_component=task.target_component,
+            search_query=task.query_or_question,
+            reasoning=task.reasoning,
+        )
+    return PlannerDecision(
+        action="ask_user",
+        target_field=task.target_field,
+        target_component=task.target_component,
+        user_question=task.query_or_question,
+        reasoning=task.reasoning,
+    )
 
 
 _CURRENCY_SYMBOLS = {
@@ -149,9 +306,201 @@ def _capex_sanity(
     return evidence.value > 10 * capex
 
 
+def _profile_has_calculator(profile_name: str | None) -> bool:
+    return profile_name == "subscription_recurring"
+
+
+def _requires_components_paths(
+    static_field_acquisition: Mapping[str, Any] | None,
+) -> tuple[str, ...]:
+    if not static_field_acquisition:
+        return ()
+    return tuple(static_field_acquisition.keys())
+
+
+def _proactive_decompositions(
+    static_field_acquisition: Mapping[str, Any] | None,
+    schema_dict: dict[str, Any],
+    dynamic_decomps: dict[str, list[dict[str, Any]]],
+    idea: BusinessIdea,
+) -> dict[str, list[dict[str, Any]]]:
+    """Ensure every requires-components path has a decomposition recipe before the
+    planner can ask the user for the aggregate.
+
+    Lookup order:
+    1. Existing entry in ``dynamic_decomps`` (e.g. carried across a re-bootstrap).
+    2. Components already attached to the schema leaf (preserved from a prior
+       planner run that aborted) — reuse their keys/labels so values survive.
+    3. Fresh LLM-generated decomposition.
+    """
+    needs_decomp: list[str] = []
+    updated = dict(dynamic_decomps)
+    for path in _requires_components_paths(static_field_acquisition):
+        if path in updated:
+            continue
+        leaf = navigate_schema_path(schema_dict, path, create_missing=False)
+        if leaf is not None and leaf.get("value") is not None:
+            # Aggregate already filled (e.g. from search) — no decomposition needed.
+            continue
+        existing_specs = _specs_from_schema_components(leaf)
+        if existing_specs:
+            updated[path] = existing_specs
+            continue
+        needs_decomp.append(path)
+    # Lazy: only one fresh LLM decomposition per plan tick. The first loop above
+    # still does free reuse for every path; only LLM calls are rate-limited so the
+    # decomposition checklist grows incrementally as the planner walks paths.
+    for path in needs_decomp:
+        specs = generate_decomposition(path, idea, _llm())
+        if specs:
+            updated[path] = specs
+            break
+    return updated
+
+
+def _specs_from_schema_components(
+    leaf: Mapping[str, Any] | None,
+) -> list[dict[str, Any]] | None:
+    """Reconstruct decomposition specs from components already present on the leaf.
+
+    When a previous planner run collected component values before aborting, the
+    components survive on the BusinessDocument leaf. Reusing their keys/labels
+    keeps any collected values matchable on the next run.
+    """
+    if not isinstance(leaf, Mapping):
+        return None
+    components = leaf.get("components")
+    if not isinstance(components, list) or not components:
+        return None
+    specs: list[dict[str, Any]] = []
+    for component in components:
+        if not isinstance(component, Mapping):
+            continue
+        key = component.get("key")
+        label_payload = component.get("label")
+        if isinstance(label_payload, Mapping):
+            label = label_payload.get("value")
+        else:
+            label = label_payload
+        if not isinstance(key, str) or not isinstance(label, str) or not key or not label:
+            continue
+        specs.append({"key": key, "label": label, "web_query": None})
+    return specs or None
+
+
+def _subscription_calculation_status(schema_dict: dict[str, Any]) -> tuple[str | None, bool]:
+    computed = schema_dict.get("computed") if isinstance(schema_dict, dict) else None
+    if not isinstance(computed, Mapping):
+        return None, False
+    subscription = computed.get("subscription_recurring")
+    if not isinstance(subscription, Mapping):
+        return None, False
+    status = subscription.get("status")
+    status_text = str(status) if status is not None else None
+    context = subscription.get("calculation_context")
+    current = isinstance(context, Mapping) and context.get("input_revision") == schema_dict.get(
+        "input_revision"
+    )
+    return status_text, current
+
+
+def _successful_calculation_current(state: State) -> bool:
+    status, current = _subscription_calculation_status(state["schema"])
+    return status == CalculatorRunStatus.SUCCESS.value and current
+
+
+def _calculation_attempt_limit_reached(state: State) -> bool:
+    settings = get_planner_settings()
+    return state.get("calculation_attempts", 0) >= settings.max_calculation_attempts
+
+
+def _blocked_calculation_question(question: str) -> str:
+    lowered = question.lower()
+    if "tried to run" in lowered or "already attempted" in lowered:
+        return question
+    return (
+        "I tried to run the subscription financial model, but it still needs more "
+        f"information. {question}"
+    )
+
+
+def _adjust_calculation_decision(state: State, decision: PlannerDecision) -> PlannerDecision:
+    profile_name = state.get("profile_name")
+    if not _profile_has_calculator(profile_name):
+        return decision
+
+    if (
+        state.get("last_calculation_status") == CalculatorRunStatus.BLOCKED.value
+        and decision.action == "ask_user"
+        and decision.user_question is not None
+    ):
+        return decision.model_copy(
+            update={"user_question": _blocked_calculation_question(decision.user_question)}
+        )
+
+    if (
+        state.get("last_calculation_status") == CalculatorRunStatus.BLOCKED.value
+        and decision.action == "finish"
+    ):
+        return PlannerDecision(
+            action="reflect",
+            reasoning="Calculator was blocked; inspect missing inputs before finishing.",
+        )
+
+    if decision.action == "finish" and not _successful_calculation_current(state):
+        if _calculation_attempt_limit_reached(state):
+            return decision
+        return PlannerDecision(
+            action="calculate",
+            reasoning="Run the deterministic calculator before finishing this profile.",
+        )
+
+    return decision
+
+
+def _redirect_derived_direct_decision(
+    state: State,
+    recipes: Mapping[str, FieldAcquisition],
+    decision: PlannerDecision,
+) -> PlannerDecision:
+    if (
+        decision.action not in {"search", "ask_user"}
+        or not decision.target_field
+        or decision.target_component is not None
+        or not is_derived_field(decision.target_field, recipes)
+    ):
+        return decision
+
+    settings = get_planner_settings()
+    task = next_acquisition_task(
+        recipes=recipes,
+        schema_dict=state["schema"],
+        attempts=state["attempts"],
+        idea=state["idea"],
+        last_calculation_errors=state.get("last_calculation_errors", []),
+        max_attempts_per_field=settings.max_attempts_per_field,
+        only_field=decision.target_field,
+    )
+    if task is None:
+        return PlannerDecision(
+            action="reflect",
+            reasoning=(
+                f"{decision.target_field} is component-derived; inspect component state before "
+                "asking for the aggregate."
+            ),
+        )
+    return _decision_from_acquisition_task(task)
+
+
 def plan_node(state: State) -> dict[str, Any]:
     settings = get_planner_settings()
     iters = state["iterations"] + 1
+
+    _emit_event(f"🧠 planning step {iters}")
+
+    if state.get("status") == "aborted":
+        decision = PlannerDecision(action="finish", reasoning="Planner already aborted.")
+        return {"decision": decision, "iterations": iters, "status": "aborted"}
 
     if iters > settings.max_iters:
         log.info("max_iters reached → finishing")
@@ -161,9 +510,139 @@ def plan_node(state: State) -> dict[str, Any]:
         )
         return {"decision": decision, "iterations": iters, "status": "running"}
 
-    schema_dict = state["schema"]
+    if _needs_region_question(state):
+        decision = PlannerDecision(
+            action="ask_user",
+            target_field=_REGION_FIELD,
+            user_question=(
+                "Where is this business based? (Country or region — "
+                "this anchors all the searches and currency defaults.)"
+            ),
+            reasoning="Confirm region before any value lookups so searches use the right market.",
+            suggested_answers=[],
+        )
+        return {"decision": decision, "iterations": iters, "status": "running"}
+
+    if _needs_currency_question(state):
+        decision = PlannerDecision(
+            action="ask_user",
+            target_field=_CURRENCY_FIELD,
+            user_question=(
+                "What reporting currency should I use for this business? (e.g. USD, EUR, RUB)"
+            ),
+            reasoning="Confirm reporting currency before any value lookups.",
+            suggested_answers=_currency_suggestions_for(state["idea"].location),
+        )
+        return {"decision": decision, "iterations": iters, "status": "running"}
+
+    dynamic_decomps: dict[str, list[dict[str, Any]]] = dict(
+        state.get("dynamic_decompositions") or {}
+    )
+    # Proactively generate decompositions for known requires-components paths so
+    # the planner never asks the user for the aggregate of a composite field.
+    # Without this, the user is asked twice: once for the total, then again
+    # broken into components after the calculator blocks.
+    dynamic_decomps = _proactive_decompositions(
+        state.get("static_field_acquisition") or {},
+        state["schema"],
+        dynamic_decomps,
+        state["idea"],
+    )
+    all_recipes = build_dynamic_recipes(
+        dynamic_decomps, state.get("static_field_acquisition") or {}
+    )
+    try:
+        schema_dict = compose_ready_fields(
+            state["schema"],
+            all_recipes,
+            expected_currency=state["idea"].currency,
+        )
+    except ValueError as exc:
+        log.bind(**{"error_class": type(exc).__name__}).warning(
+            "component composition failed: %s" % exc  # noqa: UP031
+        )
+        schema_dict = state["schema"]
+    schema_changed = schema_dict != state["schema"]
+    planning_state = cast(State, {**state, "schema": schema_dict})
+
+    if (
+        _profile_has_calculator(state.get("profile_name"))
+        and state.get("calculation_attempts", 0) >= settings.max_calculation_attempts
+        and state.get("last_calculation_status") in {CalculatorRunStatus.BLOCKED.value, "ERROR"}
+    ):
+        decision = PlannerDecision(
+            action="finish",
+            reasoning=f"Calculation cap {settings.max_calculation_attempts} reached.",
+        )
+        out = {"decision": decision, "iterations": iters, "status": "aborted"}
+        if schema_changed:
+            out["schema"] = schema_dict
+        return out
+
+    if _profile_has_calculator(state.get("profile_name")) and _successful_calculation_current(
+        planning_state
+    ):
+        decision = PlannerDecision(
+            action="finish",
+            reasoning="Deterministic calculator completed successfully.",
+        )
+        out = {"decision": decision, "iterations": iters, "status": "running"}
+        if schema_changed:
+            out["schema"] = schema_dict
+        return out
+
+    acquisition_task = None
+    if state.get("last_calculation_status") == CalculatorRunStatus.BLOCKED.value:
+        acquisition_task = next_acquisition_task(
+            recipes=all_recipes,
+            schema_dict=schema_dict,
+            attempts=state["attempts"],
+            idea=state["idea"],
+            last_calculation_errors=state.get("last_calculation_errors", []),
+            max_attempts_per_field=settings.max_attempts_per_field,
+        )
+        if acquisition_task is None:
+            # No static recipe covers the blocked field — try dynamic decomposition.
+            blocked_path = _first_blocked_field_without_recipe(
+                state.get("last_calculation_errors", []), all_recipes
+            )
+            if blocked_path and blocked_path not in dynamic_decomps:
+                specs = generate_decomposition(blocked_path, state["idea"], _llm())
+                # Store even empty specs as sentinel to prevent retrying on next iteration.
+                dynamic_decomps = {**dynamic_decomps, blocked_path: specs or []}
+                if specs:
+                    all_recipes = build_dynamic_recipes(
+                        dynamic_decomps,
+                        state.get("static_field_acquisition") or {},
+                    )
+            if blocked_path and blocked_path in dynamic_decomps:
+                acquisition_task = next_acquisition_task(
+                    recipes=all_recipes,
+                    schema_dict=schema_dict,
+                    attempts=state["attempts"],
+                    idea=state["idea"],
+                    last_calculation_errors=state.get("last_calculation_errors", []),
+                    max_attempts_per_field=settings.max_attempts_per_field,
+                    only_field=blocked_path,
+                )
+
+    if acquisition_task is not None:
+        decision = _decision_from_acquisition_task(acquisition_task)
+        decision = _adjust_calculation_decision(planning_state, decision)
+        out = {"decision": decision, "iterations": iters, "status": "running"}
+        if schema_changed:
+            out["schema"] = schema_dict
+        if dynamic_decomps != (state.get("dynamic_decompositions") or {}):
+            out["dynamic_decompositions"] = dynamic_decomps
+        return out
+
+    # Use a local alias so the rest of plan_node stays readable.
+    recipes = all_recipes
+
     auto_finish_ok = True
     for path, leaf in iter_schema_leaves(schema_dict):
+        if is_derived_field(path, recipes):
+            continue
         src = field_source(path)
         leaf_value = leaf.get("value") if isinstance(leaf, dict) else None
         if src in ("web", "either") and leaf_value is None:
@@ -174,12 +653,35 @@ def plan_node(state: State) -> dict[str, Any]:
             break
 
     missing = missing_leaves(schema_dict)
-    if auto_finish_ok and not missing:
+    actionable_missing = actionable_missing_fields(missing, recipes)
+    open_acquisition_tasks = acquisition_task_summary(recipes, schema_dict)
+    if not actionable_missing and open_acquisition_tasks:
+        acquisition_task = next_acquisition_task(
+            recipes=recipes,
+            schema_dict=schema_dict,
+            attempts=state["attempts"],
+            idea=state["idea"],
+            last_calculation_errors=state.get("last_calculation_errors", []),
+            max_attempts_per_field=settings.max_attempts_per_field,
+        )
+        if acquisition_task is not None:
+            decision = _decision_from_acquisition_task(acquisition_task)
+            decision = _adjust_calculation_decision(planning_state, decision)
+            out = {"decision": decision, "iterations": iters, "status": "running"}
+            if schema_changed:
+                out["schema"] = schema_dict
+            return out
+
+    if auto_finish_ok and not actionable_missing and not open_acquisition_tasks:
         decision = PlannerDecision(
             action="finish",
             reasoning="All raw inputs collected.",
         )
-        return {"decision": decision, "iterations": iters, "status": "running"}
+        decision = _adjust_calculation_decision(planning_state, decision)
+        out = {"decision": decision, "iterations": iters, "status": "running"}
+        if schema_changed:
+            out["schema"] = schema_dict
+        return out
 
     system, user = planner_prompt(
         idea=state["idea"],
@@ -188,13 +690,17 @@ def plan_node(state: State) -> dict[str, Any]:
         notes=state["notes"],
         iterations=iters,
         max_iters=settings.max_iters,
-        field_sources=_field_sources(schema_dict),
-        missing=missing,
+        field_sources=_field_sources(schema_dict, recipes),
+        missing=actionable_missing,
+        acquisition_tasks=open_acquisition_tasks,
         profile_name=state.get("profile_name", ""),
         terminology=state.get("terminology", {}),
         critical_parameters=state.get("critical_parameters", []),
+        last_calculation_status=state.get("last_calculation_status"),
+        last_calculation_errors=state.get("last_calculation_errors", []),
     )
 
+    llm_failed = False
     try:
         decision = _llm().structured(system, user, schema=PlannerDecision, temperature=0.0)
     except (LLMInvalidOutputError, LLMTimeoutError, LLMError, ValidationError, ValueError) as e:
@@ -205,9 +711,36 @@ def plan_node(state: State) -> dict[str, Any]:
             action="finish",
             reasoning=f"Planner output invalid: {e}",
         )
+        llm_failed = True
+
+    # If LLM targeted a requires-components field without an existing decomposition,
+    # generate one now so _redirect_derived_direct_decision can route to components.
+    if (
+        decision.action in {"search", "ask_user"}
+        and decision.target_field
+        and decision.target_component is None
+        and decision.target_field
+        in _requires_components_paths(state.get("static_field_acquisition") or {})
+        and decision.target_field not in dynamic_decomps
+    ):
+        specs = generate_decomposition(decision.target_field, state["idea"], _llm())
+        # Store even empty specs as sentinel to prevent retrying on next iteration.
+        dynamic_decomps = {**dynamic_decomps, decision.target_field: specs or []}
+        if specs:
+            all_recipes = build_dynamic_recipes(
+                dynamic_decomps,
+                state.get("static_field_acquisition") or {},
+            )
+            recipes = all_recipes
+
+    decision = _redirect_derived_direct_decision(planning_state, recipes, decision)
 
     if decision.action == "search" and decision.target_field:
-        same = [a for a in _attempts_for(state, decision.target_field) if a.action == "search"]
+        same = [
+            a
+            for a in _attempts_for(state, decision.target_field, decision.target_component)
+            if a.action == "search"
+        ]
         prior_queries = {a.query_or_question for a in same if a.query_or_question}
         duplicate = decision.search_query in prior_queries
         if len(same) >= settings.max_attempts_per_field or duplicate:
@@ -222,16 +755,72 @@ def plan_node(state: State) -> dict[str, Any]:
                 "field %s search loop (%s, attempts=%d) → forcing ask_user"  # noqa: UP031
                 % (decision.target_field, reason, len(same))
             )
-            decision = PlannerDecision(
-                action="ask_user",
-                target_field=decision.target_field,
-                user_question=(
-                    f"I couldn't find reliable data for {decision.target_field}. "
-                    "Could you provide a value (with units) based on your own assumptions?"
-                ),
-                reasoning="Per-field search cap reached.",
-            )
+            if decision.target_component:
+                task = next_acquisition_task(
+                    recipes=recipes,
+                    schema_dict=schema_dict,
+                    attempts=state["attempts"],
+                    idea=state["idea"],
+                    last_calculation_errors=state.get("last_calculation_errors", []),
+                    max_attempts_per_field=settings.max_attempts_per_field,
+                    only_field=decision.target_field,
+                )
+                decision = (
+                    _decision_from_acquisition_task(task)
+                    if task is not None
+                    else PlannerDecision(action="reflect", reasoning="Search cap reached.")
+                )
+            else:
+                decision = PlannerDecision(
+                    action="ask_user",
+                    target_field=decision.target_field,
+                    user_question=(
+                        f"I couldn't find reliable data for {decision.target_field}. "
+                        "Could you provide a value (with units) based on your own assumptions?"
+                    ),
+                    reasoning="Per-field search cap reached.",
+                )
 
+    if decision.action == "ask_user" and decision.target_field:
+        same = [
+            a
+            for a in _attempts_for(state, decision.target_field, decision.target_component)
+            if a.action == "ask_user"
+        ]
+        if len(same) >= settings.max_attempts_per_field:
+            log.bind(
+                **{
+                    "target_field": decision.target_field,
+                    "attempts": len(same),
+                }
+            ).info(
+                "field %s ask_user cap reached (attempts=%d) → finishing"  # noqa: UP031
+                % (decision.target_field, len(same))
+            )
+            decision = PlannerDecision(
+                action="finish",
+                reasoning=(
+                    f"Ask-user cap {settings.max_attempts_per_field} reached for "
+                    f"{decision.target_field}."
+                ),
+            )
+            decision = _adjust_calculation_decision(planning_state, decision)
+            log.bind(
+                **{
+                    "iteration": iters,
+                    "action": decision.action,
+                    "reasoning": decision.reasoning,
+                }
+            ).info(f"[{iters}] plan → {decision.action} | {decision.reasoning}")
+            out = {"decision": decision, "iterations": iters, "status": "aborted"}
+            if schema_changed:
+                out["schema"] = schema_dict
+            return out
+
+    # When the LLM call itself failed, do not redirect "finish" to "reflect" — reflect
+    # also requires LLM and would produce an identical failure, creating an infinite loop.
+    if not llm_failed:
+        decision = _adjust_calculation_decision(planning_state, decision)
     log.bind(
         **{
             "iteration": iters,
@@ -239,11 +828,354 @@ def plan_node(state: State) -> dict[str, Any]:
             "reasoning": decision.reasoning,
         }
     ).info("[%d] plan → %s | %s" % (iters, decision.action, decision.reasoning))  # noqa: UP031
-    return {"decision": decision, "iterations": iters, "status": "running"}
+    out = {"decision": decision, "iterations": iters, "status": "running"}
+    if schema_changed:
+        out["schema"] = schema_dict
+    if dynamic_decomps != (state.get("dynamic_decompositions") or {}):
+        out["dynamic_decompositions"] = dynamic_decomps
+    return out
+
+
+# Live progress emitter for the planner subgraph. Set by ``run_planner_step``
+# so node functions (search, observe, plan) can push short status messages out
+# to the surrounding UI in real time while a subgraph step is in flight.
+# Default is a no-op so non-UI callers stay quiet.
+planner_event_emitter: contextvars.ContextVar[Callable[[str], None] | None] = (
+    contextvars.ContextVar("planner_event_emitter", default=None)
+)
+
+
+def _emit_event(message: str) -> None:
+    emitter = planner_event_emitter.get()
+    if emitter is None:
+        return
+    try:
+        emitter(message)
+    except Exception:
+        # Telemetry is best-effort — never let UI plumbing break the planner.
+        pass
+
+
+_REGION_FIELD = "core.region"
+_CURRENCY_FIELD = "core.currency"
+_CURRENCY_CODE_RE = re.compile(r"\b([A-Za-z]{3})\b")
+
+_REGION_CURRENCY_SUGGESTIONS: dict[str, list[str]] = {
+    "russia": ["RUB", "USD", "EUR"],
+    "россия": ["RUB", "USD", "EUR"],
+    "serbia": ["RSD", "EUR", "USD"],
+    "сербия": ["RSD", "EUR", "USD"],
+    "usa": ["USD", "EUR", "GBP"],
+    "united states": ["USD", "EUR", "GBP"],
+    "us": ["USD", "EUR", "GBP"],
+    "kazakhstan": ["KZT", "USD", "RUB"],
+    "казахстан": ["KZT", "USD", "RUB"],
+    "ukraine": ["UAH", "EUR", "USD"],
+    "украина": ["UAH", "EUR", "USD"],
+    "poland": ["PLN", "EUR", "USD"],
+    "польша": ["PLN", "EUR", "USD"],
+    "uk": ["GBP", "EUR", "USD"],
+    "united kingdom": ["GBP", "EUR", "USD"],
+    "great britain": ["GBP", "EUR", "USD"],
+    "belarus": ["BYN", "RUB", "USD"],
+    "беларусь": ["BYN", "RUB", "USD"],
+    "germany": ["EUR", "USD", "GBP"],
+    "франция": ["EUR", "USD", "GBP"],
+    "france": ["EUR", "USD", "GBP"],
+    "spain": ["EUR", "USD", "GBP"],
+    "italy": ["EUR", "USD", "GBP"],
+    "china": ["CNY", "USD", "EUR"],
+    "india": ["INR", "USD", "EUR"],
+    "uae": ["AED", "USD", "EUR"],
+    "turkey": ["TRY", "USD", "EUR"],
+    "турция": ["TRY", "USD", "EUR"],
+}
+
+
+def _currency_suggestions_for(location: str | None) -> list[str]:
+    """Pick currency suggestions ordered by relevance to the known region."""
+    if location:
+        key = location.strip().lower()
+        if key in _REGION_CURRENCY_SUGGESTIONS:
+            return list(_REGION_CURRENCY_SUGGESTIONS[key])
+    return ["USD", "EUR", "RUB", "GBP"]
+
+
+def _needs_region_question(state: State) -> bool:
+    """True when no region has been recorded yet and we have not exhausted retries."""
+    schema_dict = state.get("schema") or {}
+    core = schema_dict.get("core") if isinstance(schema_dict, dict) else None
+    if isinstance(core, dict):
+        param = core.get("region")
+        if isinstance(param, dict) and param.get("value"):
+            return False
+    if len(state["attempts"].get(_REGION_FIELD, [])) >= 3:
+        return False
+    return True
+
+
+def _handle_region_answer(state: State, answer: str, decision: PlannerDecision) -> dict[str, Any]:
+    """Store the user's region answer on both ``idea.location`` and document core.region."""
+    text = answer.strip()
+    attempts = dict(state["attempts"])
+    if not text:
+        _record(
+            attempts,
+            _REGION_FIELD,
+            Attempt(
+                iteration=state["iterations"],
+                action="ask_user",
+                target_field=_REGION_FIELD,
+                query_or_question=decision.user_question,
+                outcome="no_data",
+                note="empty answer",
+            ),
+        )
+        return {"attempts": attempts, "last_user_answer": None}
+
+    new_idea = state["idea"].model_copy(update={"location": text})
+    schema_dict: dict[str, Any] = dict(state["schema"])
+    core = dict(schema_dict.get("core") or {})
+    region_param = dict(core.get("region") or {})
+    region_param.update({"value": text, "source": "USER", "confidence": 1.0, "status": "FOUND"})
+    core["region"] = region_param
+    schema_dict["core"] = core
+
+    _record(
+        attempts,
+        _REGION_FIELD,
+        Attempt(
+            iteration=state["iterations"],
+            action="ask_user",
+            target_field=_REGION_FIELD,
+            query_or_question=decision.user_question,
+            outcome="filled",
+            note=f"value={text}",
+        ),
+    )
+    return {
+        "attempts": attempts,
+        "schema": schema_dict,
+        "idea": new_idea,
+        "last_user_answer": None,
+    }
+
+
+def _needs_currency_question(state: State) -> bool:
+    """True when no reporting currency has been recorded yet and we have not asked.
+
+    Re-asks if a prior reply could not be parsed, up to a small retry cap so a
+    confused user never blocks the planner indefinitely.
+    """
+    schema_dict = state.get("schema") or {}
+    core = schema_dict.get("core") if isinstance(schema_dict, dict) else None
+    if isinstance(core, dict):
+        param = core.get("currency")
+        if isinstance(param, dict) and param.get("value"):
+            return False
+    if len(state["attempts"].get(_CURRENCY_FIELD, [])) >= 3:
+        return False
+    return True
+
+
+def _parse_currency_code(answer: str) -> str | None:
+    """Parse an ISO 4217 code from a free-text user reply.
+
+    Accepts a bare 3-letter code, a currency symbol (₽, $, €, ...), or a
+    common name token ("dollars", "евро", "рублей"). Returns the uppercase
+    ISO code or ``None`` if no match.
+    """
+    if not answer:
+        return None
+    text_lower = answer.strip().lower()
+    for code, markers in _CURRENCY_SYMBOLS.items():
+        for marker in markers:
+            if marker.lower() and marker.lower() in text_lower:
+                return code
+    match = _CURRENCY_CODE_RE.search(answer.upper())
+    if match:
+        return match.group(1)
+    return None
+
+
+def _handle_currency_answer(state: State, answer: str, decision: PlannerDecision) -> dict[str, Any]:
+    """Parse the user's currency answer; update both ``idea`` and document core.currency."""
+    code = _parse_currency_code(answer)
+    attempts = dict(state["attempts"])
+    if code is None:
+        _record(
+            attempts,
+            _CURRENCY_FIELD,
+            Attempt(
+                iteration=state["iterations"],
+                action="ask_user",
+                target_field=_CURRENCY_FIELD,
+                query_or_question=decision.user_question,
+                outcome="no_data",
+                note=f"could not parse currency from {answer!r}",
+            ),
+        )
+        return {"attempts": attempts, "last_user_answer": None}
+
+    new_idea = state["idea"].model_copy(update={"currency": code})
+    schema_dict: dict[str, Any] = dict(state["schema"])
+    core = dict(schema_dict.get("core") or {})
+    currency_param = dict(core.get("currency") or {})
+    currency_param.update({"value": code, "source": "USER", "confidence": 1.0, "status": "FOUND"})
+    core["currency"] = currency_param
+    schema_dict["core"] = core
+
+    _record(
+        attempts,
+        _CURRENCY_FIELD,
+        Attempt(
+            iteration=state["iterations"],
+            action="ask_user",
+            target_field=_CURRENCY_FIELD,
+            query_or_question=decision.user_question,
+            outcome="filled",
+            note=f"value={code}",
+        ),
+    )
+    return {
+        "attempts": attempts,
+        "schema": schema_dict,
+        "idea": new_idea,
+        "last_user_answer": None,
+    }
+
+
+def _filter_synthesis_urls(urls: Iterable[str]) -> list[str]:
+    """Drop the Google ADK synthesis URL — it's not a real source."""
+    return [u for u in urls if u and u.rstrip("/") != ADK_SYNTHESIS_URL.rstrip("/")][:3]
+
+
+def _collect_source_urls(evidence: FieldEvidence, obs: SearchResult) -> list[str]:
+    """Prefer real grounding/hit URLs; the ADK synthesis URL is never a real source.
+
+    The observer can pick ``ADK_SYNTHESIS_URL`` (``gemini.google.com/``) as its
+    ``evidence.source_url`` when the synthesis is the only hit it sees in the
+    prompt — that URL is a placeholder, not a real source. Skip it everywhere
+    and surface the backend's grounding URLs (set by Google ADK / genai even
+    when ``crawl=False``) instead.
+    """
+    synthesis_root = ADK_SYNTHESIS_URL.rstrip("/")
+    urls: list[str] = []
+    if evidence.source_url and evidence.source_url.rstrip("/") != synthesis_root:
+        urls.append(evidence.source_url)
+    candidates: list[str] = [h.url for h in obs.hits if h.url]
+    candidates.extend(obs.grounding_urls or [])
+    for candidate in candidates:
+        if candidate.rstrip("/") == synthesis_root:
+            continue
+        if candidate in urls:
+            continue
+        urls.append(candidate)
+        if len(urls) >= 3:
+            break
+    return urls
 
 
 def search_node(state: State) -> dict[str, Any]:
-    raise NotImplementedError("planner search not yet wired")
+    decision = state["decision"]
+    assert decision and decision.target_field and decision.search_query
+    target = decision.target_field
+    location = state["idea"].location
+
+    _emit_event(f"🔍 web search: «{decision.search_query}»")
+
+    try:
+        result = _search().search(decision.search_query, location=location)
+    except (LightpandaError, NotImplementedError) as exc:
+        log.warning("search backend failure for %s: %s" % (target, exc))  # noqa: UP031
+        attempts = dict(state["attempts"])
+        _record(
+            attempts,
+            target,
+            Attempt(
+                iteration=state["iterations"],
+                action="search",
+                target_field=target,
+                target_component=decision.target_component,
+                query_or_question=decision.search_query,
+                outcome="no_data",
+                note=f"search backend error: {exc}",
+            ),
+        )
+        return {"attempts": attempts, "last_observation": None}
+
+    if not result.hits:
+        log.info("search ∅ no hits for %r (target=%s)" % (decision.search_query, target))  # noqa: UP031
+        attempts = dict(state["attempts"])
+        _record(
+            attempts,
+            target,
+            Attempt(
+                iteration=state["iterations"],
+                action="search",
+                target_field=target,
+                target_component=decision.target_component,
+                query_or_question=decision.search_query,
+                outcome="no_data",
+                note="search returned no hits",
+            ),
+        )
+        return {"attempts": attempts, "last_observation": None}
+
+    log.info("search → %d hits for %r" % (len(result.hits), decision.search_query))  # noqa: UP031
+    return {"last_observation": result}
+
+
+def calculate_node(state: State) -> dict[str, Any]:
+    _emit_event("🧮 running financial calculator")
+    settings = get_planner_settings()
+    attempts = state.get("calculation_attempts", 0) + 1
+    if attempts > settings.max_calculation_attempts:
+        return {
+            "calculation_attempts": attempts,
+            "last_calculation_status": "ERROR",
+            "last_calculation_errors": ["calculator failed: attempt limit reached"],
+            "status": "aborted",
+        }
+
+    if state.get("profile_name") != "subscription_recurring":
+        return {
+            "calculation_attempts": attempts,
+            "last_calculation_status": "ERROR",
+            "last_calculation_errors": [
+                f"calculator failed: no calculator for profile {state.get('profile_name')!r}"
+            ],
+            "status": "aborted",
+        }
+
+    app_settings = get_app_settings()
+    try:
+        calculated = calculate_subscription_recurring(
+            BusinessDocument.model_validate(state["schema"]),
+            projection_months=app_settings.calculator_projection_months,
+            monte_carlo_runs=app_settings.calculator_monte_carlo_runs,
+            random_seed=app_settings.calculator_random_seed,
+        )
+    except Exception as exc:
+        error_class = type(exc).__name__
+        log.opt(exception=True).error("subscription calculator failed: %s" % error_class)  # noqa: UP031
+        return {
+            "calculation_attempts": attempts,
+            "last_calculation_status": "ERROR",
+            "last_calculation_errors": [f"calculator failed: {error_class}"],
+            "status": "aborted",
+        }
+
+    computed = calculated.computed.subscription_recurring if calculated.computed else None
+    status = computed.status.value if computed is not None else "ERROR"
+    errors = list(computed.errors) if computed is not None else ["calculator produced no result"]
+    return {
+        "schema": calculated.model_dump(mode="json"),
+        "calculation_attempts": attempts,
+        "last_calculation_status": status,
+        "last_calculation_errors": errors,
+        "status": "running",
+    }
 
 
 def observe_node(state: State) -> dict[str, Any]:
@@ -252,6 +1184,13 @@ def observe_node(state: State) -> dict[str, Any]:
     assert decision and decision.target_field and obs is not None
     target = decision.target_field
     field_doc = field_doc_for(target, state.get("terminology"))
+    recipes = build_dynamic_recipes(
+        dict(state.get("dynamic_decompositions") or {}),
+        state.get("static_field_acquisition") or {},
+    )
+    component_context = component_prompt_context(recipes, target, decision.target_component)
+    if component_context is not None:
+        field_doc = f"{component_context} for {field_doc}"
 
     system, user = observer_prompt(
         idea=state["idea"],
@@ -276,16 +1215,37 @@ def observe_node(state: State) -> dict[str, Any]:
                 iteration=state["iterations"],
                 action="search",
                 target_field=target,
+                target_component=decision.target_component,
                 query_or_question=decision.search_query,
                 outcome="no_data",
                 note=f"observer parse error: {e}",
+                source_urls=_filter_synthesis_urls(
+                    [h.url for h in obs.hits if h.url] + list(obs.grounding_urls or [])
+                ),
             ),
         )
         return {"attempts": attempts, "last_observation": None}
 
     return _merge_evidence_into_state(
-        state, target, evidence, source_action="search", query_or_question=decision.search_query
+        state,
+        target,
+        evidence,
+        source_action="search",
+        query_or_question=decision.search_query,
+        target_component=decision.target_component,
+        source_urls=_collect_source_urls(evidence, obs),
     )
+
+
+class _ComponentValueExtraction(BaseModel):
+    key: str
+    value: float
+    confidence: Literal["low", "medium", "high"] = "high"
+    note: str | None = None
+
+
+class _MultiComponentExtraction(BaseModel):
+    components: list[_ComponentValueExtraction] = Field(default_factory=list)
 
 
 def observe_user_node(state: State) -> dict[str, Any]:
@@ -293,12 +1253,34 @@ def observe_user_node(state: State) -> dict[str, Any]:
     answer = state["last_user_answer"]
     assert decision and decision.target_field and answer is not None
     target = decision.target_field
+
+    if target == _REGION_FIELD:
+        return _handle_region_answer(state, answer, decision)
+    if target == _CURRENCY_FIELD:
+        return _handle_currency_answer(state, answer, decision)
+
     field_doc = field_doc_for(target, state.get("terminology"))
+    recipes = build_dynamic_recipes(
+        dict(state.get("dynamic_decompositions") or {}),
+        state.get("static_field_acquisition") or {},
+    )
+    component_context = component_prompt_context(recipes, target, decision.target_component)
+    field_doc_with_component = (
+        f"{component_context} for {field_doc}" if component_context is not None else field_doc
+    )
+
+    # When the user is being asked about one component of a composite field, they
+    # often answer for several components in one message ("social=200, search=200,
+    # content=59"). Try a multi-component parse first; on success, apply every
+    # extracted value in one go and skip the single-value fallback.
+    multi_result = _maybe_apply_multi_component(state, decision, recipes, target, answer, field_doc)
+    if multi_result is not None:
+        return multi_result
 
     system, user = observer_user_answer_prompt(
         idea=state["idea"],
         target_field=target,
-        field_doc=field_doc,
+        field_doc=field_doc_with_component,
         user_answer=answer,
     )
 
@@ -318,6 +1300,7 @@ def observe_user_node(state: State) -> dict[str, Any]:
                 iteration=state["iterations"],
                 action="ask_user",
                 target_field=target,
+                target_component=decision.target_component,
                 query_or_question=decision.user_question,
                 outcome="no_data",
                 note=f"parse error: {e}",
@@ -332,7 +1315,89 @@ def observe_user_node(state: State) -> dict[str, Any]:
         source_action="ask_user",
         query_or_question=decision.user_question,
         clear_user_answer=True,
+        target_component=decision.target_component,
     )
+
+
+def _maybe_apply_multi_component(
+    state: State,
+    decision: PlannerDecision,
+    recipes: Mapping[str, Any],
+    target: str,
+    answer: str,
+    field_doc: str,
+) -> dict[str, Any] | None:
+    recipe = recipes.get(target)
+    if recipe is None:
+        return None
+    components = list(getattr(recipe, "components", []) or [])
+    if len(components) < 2:
+        return None
+    # Don't try multi-parse for very short numeric-looking answers; the user
+    # almost certainly meant only the asked component.
+    stripped = answer.strip()
+    if len(stripped) <= 6 and all(ch.isdigit() or ch in ".,- " for ch in stripped):
+        return None
+
+    component_pairs = [(c.key, c.label) for c in components]
+    system, user = observer_multi_component_prompt(
+        idea=state["idea"],
+        target_field=target,
+        field_doc=field_doc,
+        user_answer=answer,
+        components=component_pairs,
+    )
+    try:
+        extraction: _MultiComponentExtraction = _llm().structured(
+            system, user, schema=_MultiComponentExtraction, temperature=0.0
+        )
+    except (LLMInvalidOutputError, LLMTimeoutError, LLMError, ValidationError, ValueError) as e:
+        log.bind(**{"target_field": target, "error_class": type(e).__name__}).warning(
+            "multi-component parser failure: %s" % e  # noqa: UP031
+        )
+        return None
+
+    valid_keys = {c.key for c in components}
+    extracted = [e for e in extraction.components if e.key in valid_keys]
+    # Fall back to single-value parsing unless the user gave us at least two
+    # mappable values — anything less is what the single-value path handles.
+    if len(extracted) < 2:
+        return None
+
+    accumulated_state = cast(State, dict(state))
+    last_out: dict[str, Any] = {}
+    for entry in extracted:
+        evidence = FieldEvidence(
+            value=entry.value,
+            unit=None,
+            source=SourceType.USER,
+            confidence=entry.confidence,
+            note=entry.note,
+        )
+        out = _merge_evidence_into_state(
+            accumulated_state,
+            target,
+            evidence,
+            source_action="ask_user",
+            query_or_question=decision.user_question,
+            clear_user_answer=True,
+            target_component=entry.key,
+        )
+        if "schema" in out:
+            accumulated_state["schema"] = out["schema"]
+        accumulated_state["attempts"] = out.get("attempts", accumulated_state["attempts"])
+        last_out = out
+
+    # Carry over the final schema/attempts; clear last_user_answer once.
+    final: dict[str, Any] = {
+        "attempts": accumulated_state["attempts"],
+        "last_user_answer": None,
+    }
+    if "schema" in accumulated_state and accumulated_state["schema"] is not state["schema"]:
+        final["schema"] = accumulated_state["schema"]
+    elif "schema" in last_out:
+        final["schema"] = last_out["schema"]
+    return final
 
 
 def _merge_evidence_into_state(
@@ -343,11 +1408,14 @@ def _merge_evidence_into_state(
     source_action: Literal["search", "ask_user"],
     query_or_question: str | None,
     clear_user_answer: bool = False,
+    target_component: str | None = None,
+    source_urls: list[str] | None = None,
 ) -> dict[str, Any]:
     idea = state["idea"]
     attempts = dict(state["attempts"])
     schema_dict = state["schema"]
     out: dict[str, Any] = {"attempts": attempts}
+    urls = list(source_urls or [])
 
     if clear_user_answer:
         out["last_user_answer"] = None
@@ -355,15 +1423,20 @@ def _merge_evidence_into_state(
         out["last_observation"] = None
 
     rejected_reason: str | None = None
-    numeric_value = evidence.value if isinstance(evidence.value, int | float) else None
-    if evidence.confidence == "low" or numeric_value == 0:
-        rejected_reason = "low confidence or zero value"
+    if evidence.confidence == "low":
+        rejected_reason = "low confidence"
     elif _currency_mismatch(idea.currency, target, evidence):
         rejected_reason = f"currency mismatch (expected {idea.currency})"
     elif _capex_sanity(idea, schema_dict, target, evidence):
         rejected_reason = "opex_rent_utilities_monthly implausibly large vs capex_initial"
 
     if rejected_reason:
+        value_str = f"{evidence.value} {evidence.unit or ''}".strip()
+        rejected_note = (
+            f"{rejected_reason}; observed value={value_str}" if value_str else rejected_reason
+        )
+        if evidence.source_url and evidence.source_url not in urls:
+            urls = [evidence.source_url, *urls]
         _record(
             attempts,
             target,
@@ -371,9 +1444,11 @@ def _merge_evidence_into_state(
                 iteration=state["iterations"],
                 action=source_action,
                 target_field=target,
+                target_component=target_component,
                 query_or_question=query_or_question,
                 outcome="low_confidence" if evidence.confidence == "low" else "no_data",
-                note=rejected_reason,
+                note=rejected_note,
+                source_urls=urls,
             ),
         )
         log.bind(**{"target_field": target, "rejected_reason": rejected_reason}).info(
@@ -382,7 +1457,29 @@ def _merge_evidence_into_state(
         return out
 
     try:
-        new_schema = merge_evidence(schema_dict, target, evidence)
+        if target_component is not None:
+            all_recipes = build_dynamic_recipes(
+                dict(state.get("dynamic_decompositions") or {}),
+                state.get("static_field_acquisition") or {},
+            )
+            recipe = all_recipes.get(target)
+            if recipe is None:
+                raise KeyError(f"field acquisition recipe not found: {target}")
+            new_schema = merge_component_evidence(
+                schema_dict,
+                target,
+                target_component,
+                recipe,
+                evidence,
+                expected_currency=idea.currency,
+            )
+        else:
+            new_schema = merge_evidence(
+                schema_dict,
+                target,
+                evidence,
+                expected_currency=idea.currency,
+            )
     except (KeyError, ValidationError, ValueError) as e:
         log.bind(**{"target_field": target, "error_class": type(e).__name__}).warning(
             "merge_evidence failed for %s: %s" % (target, e)  # noqa: UP031
@@ -394,9 +1491,11 @@ def _merge_evidence_into_state(
                 iteration=state["iterations"],
                 action=source_action,
                 target_field=target,
+                target_component=target_component,
                 query_or_question=query_or_question,
                 outcome="no_data",
                 note=f"merge error: {e}",
+                source_urls=urls,
             ),
         )
         return out
@@ -408,9 +1507,11 @@ def _merge_evidence_into_state(
             iteration=state["iterations"],
             action=source_action,
             target_field=target,
+            target_component=target_component,
             query_or_question=query_or_question,
             outcome="filled",
             note=f"value={evidence.value} {evidence.unit or ''}".strip(),
+            source_urls=urls,
         ),
     )
     log.bind(
@@ -438,13 +1539,17 @@ def _merge_evidence_into_state(
 def reflect_node(state: State) -> dict[str, Any]:
     settings = get_planner_settings()
     schema_dict = state["schema"]
+    recipes = build_dynamic_recipes(
+        dict(state.get("dynamic_decompositions") or {}),
+        state.get("static_field_acquisition") or {},
+    )
     system, user = reflector_prompt(
         idea=state["idea"],
         schema_dict=schema_dict,
         attempts=state["attempts"],
         iterations=state["iterations"],
         max_iters=settings.max_iters,
-        missing=missing_leaves(schema_dict),
+        missing=actionable_missing_fields(missing_leaves(schema_dict), recipes),
     )
     try:
         text = _llm().complete(system, user, temperature=0.2).strip()
@@ -476,6 +1581,7 @@ def ask_user_node(state: State) -> dict[str, Any]:
     assert decision and decision.user_question and decision.target_field
     payload = {
         "field": decision.target_field,
+        "component": decision.target_component,
         "question": decision.user_question,
         "reasoning": decision.reasoning,
         "suggested_answers": list(decision.suggested_answers),
@@ -486,7 +1592,15 @@ def ask_user_node(state: State) -> dict[str, Any]:
 
 def finish_node(state: State) -> dict[str, Any]:
     settings = get_planner_settings()
-    if state["iterations"] >= settings.max_iters and missing_leaves(state["schema"]):
+    if state.get("status") == "aborted":
+        return {"status": "aborted"}
+    recipes = build_dynamic_recipes(
+        dict(state.get("dynamic_decompositions") or {}),
+        state.get("static_field_acquisition") or {},
+    )
+    missing = actionable_missing_fields(missing_leaves(state["schema"]), recipes)
+    open_tasks = acquisition_task_summary(recipes, state["schema"])
+    if state["iterations"] >= settings.max_iters and (missing or open_tasks):
         return {"status": "aborted"}
     return {"status": "done"}
 
@@ -497,11 +1611,18 @@ def route_after_plan(state: State) -> str:
     return decision.action
 
 
+def route_after_search(state: State) -> str:
+    if state.get("last_observation") is None:
+        return "plan"
+    return "observe"
+
+
 def _build_state_graph() -> Any:
     builder = StateGraph(State)
     builder.add_node("plan", plan_node)
     builder.add_node("search", search_node)
     builder.add_node("observe", observe_node)
+    builder.add_node("calculate", calculate_node)
     builder.add_node("ask_user", ask_user_node)
     builder.add_node("observe_user", observe_user_node)
     builder.add_node("reflect", reflect_node)
@@ -515,11 +1636,20 @@ def _build_state_graph() -> Any:
             "search": "search",
             "reflect": "reflect",
             "ask_user": "ask_user",
+            "calculate": "calculate",
             "finish": "finish",
         },
     )
-    builder.add_edge("search", "observe")
+    builder.add_conditional_edges(
+        "search",
+        route_after_search,
+        {
+            "observe": "observe",
+            "plan": "plan",
+        },
+    )
     builder.add_edge("observe", "plan")
+    builder.add_edge("calculate", "plan")
     builder.add_edge("ask_user", "observe_user")
     builder.add_edge("observe_user", "plan")
     builder.add_edge("reflect", "plan")
@@ -532,15 +1662,22 @@ def build_planner_graph(checkpointer: Any) -> Any:
 
 
 def compile_graph() -> Any:
-    return build_planner_graph(MemorySaver())
+    return build_planner_graph(MemorySaver(serde=build_serializer()))
 
 
 def initial_state(
     idea: BusinessIdea,
     profile: Mapping[str, Any] | None = None,
+    prior_schema: Mapping[str, Any] | None = None,
+    prior_dynamic_decompositions: Mapping[str, list[dict[str, Any]]] | None = None,
 ) -> State:
     profile_dict = dict(profile) if profile else {}
-    schema_dict = empty_schema_for_profile(profile_dict)
+    if prior_schema is not None:
+        schema_dict = BusinessDocument.model_validate(prior_schema).model_dump(mode="json")
+    else:
+        schema_dict = empty_schema_for_profile(
+            profile_dict, currency=idea.currency, region=idea.location
+        )
     profile_name = str(profile_dict.get("name", "")) if profile_dict else ""
     terminology_raw = profile_dict.get("terminology") if profile_dict else None
     terminology = (
@@ -550,17 +1687,33 @@ def initial_state(
     )
     critical_raw = profile_dict.get("critical_parameters") if profile_dict else None
     critical_parameters = [str(p) for p in critical_raw] if isinstance(critical_raw, list) else []
+    static_field_acquisition_raw = profile_dict.get("field_acquisition") if profile_dict else None
+    static_field_acquisition: dict[str, dict[str, Any]] = (
+        {str(k): dict(v) for k, v in static_field_acquisition_raw.items() if isinstance(v, Mapping)}
+        if isinstance(static_field_acquisition_raw, Mapping)
+        else {}
+    )
+    decomps: dict[str, list[dict[str, Any]]] = (
+        {k: list(v) for k, v in prior_dynamic_decompositions.items()}
+        if prior_dynamic_decompositions
+        else {}
+    )
     return State(
         idea=idea,
         schema=schema_dict,
         profile_name=profile_name,
         terminology=terminology,
         critical_parameters=critical_parameters,
+        static_field_acquisition=static_field_acquisition,
+        dynamic_decompositions=decomps,
         decision=None,
         last_observation=None,
         last_user_answer=None,
         notes=[],
         attempts={},
+        calculation_attempts=0,
+        last_calculation_status=None,
+        last_calculation_errors=[],
         iterations=0,
         status="running",
     )

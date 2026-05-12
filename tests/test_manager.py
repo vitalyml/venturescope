@@ -65,7 +65,7 @@ def _schema() -> Iterator[None]:
     try:
         setup_checkpointer(pool, settings.langgraph_schema)
     finally:
-        pool.close()
+        pool.close()  # type: ignore[attr-defined]
     yield
 
 
@@ -183,7 +183,7 @@ def _evidence_zero() -> FieldEvidence:
         value=0.0,
         unit="USD/month",
         source=SourceType.USER,
-        confidence="medium",
+        confidence="low",
         note="no parseable value",
     )
 
@@ -235,7 +235,13 @@ def test_turn_in_progress_rejected(install_fake_llm: Any, scrubber: list[uuid.UU
         pool.close()
 
 
-def test_planner_finalizes_conversation(install_fake_llm: Any, scrubber: list[uuid.UUID]) -> None:
+def test_planner_finalizes_conversation(
+    install_fake_llm: Any,
+    scrubber: list[uuid.UUID],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Disable calculator to isolate conversation lifecycle from calculator logic.
+    monkeypatch.setattr(planner_agent, "_profile_has_calculator", lambda _: False)
     install_fake_llm(
         FakeLLMClient(
             structured_responses=[
@@ -253,7 +259,17 @@ def test_planner_finalizes_conversation(install_fake_llm: Any, scrubber: list[uu
         first = manager.handle_user_message(conversation_id, "I run a SaaS", "fin-0")
         assert first.turn_status == "complete"
         assert not first.finalized
+        # Planner asks region first, then currency, before any field question.
         _assert_no_cyrillic(first.content)
+
+        region_turn = manager.handle_user_message(conversation_id, "United States", "fin-reg")
+        assert region_turn.turn_status == "complete"
+        assert not region_turn.finalized
+        assert "currency" in region_turn.content.lower()
+
+        currency_turn = manager.handle_user_message(conversation_id, "USD", "fin-cur")
+        assert currency_turn.turn_status == "complete"
+        assert not currency_turn.finalized
 
         second = manager.handle_user_message(conversation_id, "$99 per month", "fin-1")
         assert second.turn_status == "complete"
@@ -294,6 +310,9 @@ def test_planner_soft_retry_prefixes_notice(
         scrubber.append(conversation_id)
 
         manager.handle_user_message(conversation_id, "I run a SaaS", "soft-0")
+        # Planner asks region, then currency, before any field question.
+        manager.handle_user_message(conversation_id, "United States", "soft-reg")
+        manager.handle_user_message(conversation_id, "USD", "soft-cur")
         soft = manager.handle_user_message(conversation_id, "uhh I don't really know", "soft-1")
 
         assert soft.turn_status == "complete"
@@ -379,7 +398,7 @@ def test_unexpected_exception_marks_failed(
         assert ERROR_BANNER_TEMPLATE.split(":", 1)[0] in banner.content
         assert _snapshot_count(conversation_id) == 0
     finally:
-        pool.close()
+        pool.close()  # type: ignore[attr-defined]
 
 
 def test_handle_user_message_binds_conversation_scope(
@@ -401,7 +420,7 @@ def test_handle_user_message_binds_conversation_scope(
         monkeypatch.setattr(
             manager,
             "_invoke_graph",
-            lambda conversation_id, state_in: {
+            lambda conversation_id, state_in, **_: {
                 "assistant_reply": "ok",
                 "status": "complete",
                 "detected_profile": None,

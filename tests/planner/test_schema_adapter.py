@@ -64,6 +64,10 @@ def test_merge_evidence_is_idempotent_and_validates() -> None:
     assert leaf_once["status"] == "FOUND"
     assert leaf_once["unit"] == "USD/month"
     assert leaf_once["confidence"] == pytest.approx(0.9)
+    assert once["schema_revision"] == 2
+    assert once["input_revision"] == 2
+    assert twice["schema_revision"] == 3
+    assert twice["input_revision"] == 3
 
     BusinessSchema.model_validate(twice)
 
@@ -91,6 +95,9 @@ def test_merge_evidence_supports_textual_fields() -> None:
 def test_empty_schema_for_profile_populates_first_revenue_stream() -> None:
     schema = empty_schema_for_profile(_profile("transactional_retail"))
     assert schema["domain_profile_name"] == "transactional_retail"
+    assert schema["active_profile_name"] == "transactional_retail"
+    assert schema["schema_revision"] == 1
+    assert schema["input_revision"] == 1
     assert isinstance(schema["revenue_streams"], list)
     assert len(schema["revenue_streams"]) >= 1
     first_stream = schema["revenue_streams"][0]
@@ -99,6 +106,9 @@ def test_empty_schema_for_profile_populates_first_revenue_stream() -> None:
 
     no_profile = empty_schema_for_profile({})
     assert no_profile["domain_profile_name"] is None
+    assert no_profile["active_profile_name"] is None
+    assert no_profile["schema_revision"] == 0
+    assert no_profile["input_revision"] == 0
     assert no_profile["revenue_streams"][0]["price_per_unit"]["status"] == "MISSING"
 
 

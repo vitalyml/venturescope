@@ -2,6 +2,66 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## Python / Poetry setup
+
+System Python is 3.11; project requires 3.12. Poetry 2.4.0 is installed at `~/.local/bin/poetry` (not in PATH by default). Always prefix commands with `PATH="/usr/local/opt/python@3.12/bin:$PATH"` or add that to shell profile.
+
+```bash
+# Run any script
+PATH="/usr/local/opt/python@3.12/bin:$PATH" poetry run python <script>
+
+# Notebooks as .py scripts
+PATH="/usr/local/opt/python@3.12/bin:$PATH" MPLBACKEND=Agg poetry run python notebooks/contracts/fit_demo.py
+```
+
+If `poetry` is not found, use `~/.local/bin/poetry` explicitly. Python 3.12.2 is at `/usr/local/opt/python@3.12/bin/python3.12`.
+
+## Jupyter notebooks
+
+Do not inspect or edit raw `.ipynb` JSON unless explicitly requested.
+
+For notebook work, use the paired Jupytext `.py:percent` file as the source of truth.
+
+When changing a notebook:
+
+1. Edit the paired `.py` file.
+2. Keep cell boundaries as `# %%`.
+3. Run `poetry run jupytext --sync path/to/notebook.py` only after checking that overwriting notebook outputs is acceptable.
+4. Do not commit notebook outputs unless explicitly requested.
+
+Avoid loading large outputs, base64 images, widget state, execution counts, and notebook metadata into context.
+
+If reusable logic grows beyond a few cells, move it into a regular `.py` module and keep the notebook thin.
+
+When runtime execution is needed, use the Jupyter MCP server connected to the live Jupyter kernel.
+
+Use Jupyter MCP for running cells, inspecting outputs, and debugging execution errors.
+
+Do not use Jupyter MCP as a reason to edit raw `.ipynb` JSON. Source edits still belong in the paired `.py:percent` file.
+
+## code-review-graph usage
+
+Use code-review-graph before broad file reads, but avoid full architecture overview by default.
+
+Preferred flow:
+
+1. Use get_minimal_context for the current task.
+2. Use query_graph for specific modules/classes/functions.
+3. Use detail_level="minimal" by default.
+4. Do not call get_architecture_overview unless explicitly requested.
+5. If a graph tool returns a large JSON file, inspect it with jq/python and summarize only relevant slices.
+
+When exploring the codebase, prefer lightweight code-review-graph tools:
+
+- graph stats for sanity check
+- communities for top-level module clusters
+- targeted graph queries for specific files, symbols, importers, and dependencies
+
+Avoid broad architecture overview unless explicitly needed.
+
+If graph search gives empty or ambiguous results, use shell only for a targeted fallback.
+Do not use broad grep/find unless the graph cannot identify relevant files.
+
 ## Commands
 
 ```bash
@@ -30,22 +90,38 @@ Use `poetry run ...` for all Python execution — direct `python` is not idiomat
 ```text
 User browser
   └─ Streamlit (app.py)
-       └─ ConversationManager          ← single facade the UI calls
-            ├─ LangGraph StateGraph    ← 5-node graph, checkpointer-backed
-            │    ├─ SchemaDialogRouter ← delegates to router/
-            │    ├─ BusinessSchemaExtractor ← delegates to extraction/
-            │    └─ LLMClient          ← delegates to llm/
-            ├─ SQLAlchemy repos        ← public schema (db/)
-            └─ LangGraph PostgresSaver ← langgraph schema (checkpointer)
+       ├─ Chat tab
+       │   └─ ConversationManager              ← single facade the chat UI calls
+       │        ├─ LangGraph StateGraph        ← outer 3-node graph, checkpointer-backed
+       │        │   ├─ route_if_needed
+       │        │   │    └─ SchemaDialogRouter ← delegates to router/
+       │        │   ├─ planner_step
+       │        │   │    └─ Planner subgraph   ← planner/ (plan / search / calculate)
+       │        │   │         ├─ calculators/  ← deterministic calculator engine
+       │        │   │         └─ extraction/   ← prompts + deep-merge helpers
+       │        │   └─ persist
+       │        ├─ LLMClient                   ← shared, llm/
+       │        ├─ SQLAlchemy repos            ← public schema (db/)
+       │        └─ LangGraph PostgresSaver     ← langgraph schema (checkpointer)
+       └─ Calculator tab
+           └─ ui.render_calculator_panel()     ← standalone, calls calculators/ directly
 ```
 
+The chat flow drives a `BusinessDocument` through router → planner → calculator and back to the user. The Calculator tab is a parallel UI that builds a `BusinessDocument` from edited scalar inputs and runs the same calculator without touching conversation state.
+
+## Codebase navigation
+
+Before reading files broadly, use code-review-graph MCP.
+
 **Turn lifecycle** (`ConversationManager.handle_user_message`):
+
 1. Persist user message idempotently; reject if a different turn is still `processing`.
 2. Release the SQLAlchemy session.
 3. Invoke the LangGraph graph (`run_turn`); on `LLMTimeoutError` retry once.
 4. Write assistant reply + optional schema snapshot + turn status in one new transaction.
 
 **State ownership** — two storages, never merged:
+
 - **LangGraph checkpointer** (`langgraph` schema): `detected_profile`, `current_question_index`, `profile_questions`, `prior_schema`, `router_session`, `router_rationale`, `suggested_answers`. Read from checkpointer via `thread_id = str(conversation_id)`.
 - **SQLAlchemy public schema**: `Conversation`, `Message`, `SchemaSnapshot`. Durable product-facing records only.
 
@@ -58,12 +134,22 @@ User browser
 | Task | Location |
 |---|---|
 | Change chat / turn flow | `conversation/graph.py` |
+| Change off-topic guard / intake classification | `conversation/intake.py` |
 | Change turn persistence or idempotency | `conversation/manager.py`, `db/repositories.py` |
 | Change DB schema | `db/models.py`, `alembic/` |
-| Change extraction logic or prompts | `extraction/` |
-| Change schema fields or profiles | `schema/`, `schema/profiles/` |
+| Change business document contract | `src/venturescope/contracts/IMPLEMENTATION.md`, `docs/adr/adr-0002-business-document-contracts.md` |
+| Change planner agent / decision policy | `planner/agent.py` |
+| Change planner search / acquisition tools | `planner/search.py`, `planner/acquisition.py`, `planner/lightpanda.py` |
+| Change planner prompts / decomposition | `planner/prompts.py`, `planner/decompose.py` |
+| Change calculator engine | `calculators/subscription_recurring.py`, `calculators/SIMPLE_SUBSCRIPTION_V1.md` |
+| Change extraction prompts / merge helpers | `extraction/` (prompts + deep-merge; main extraction loop lives in planner) |
+| Change schema fields | `contracts/` first; `schema/` is a compatibility re-export layer |
+| Change profile JSON | `schema/profiles/` |
 | Change routing / classifier | `router/` |
 | Change LLM behaviour | `llm/` |
+| Change calculator UI panel (inputs / charts) | `ui/` |
+| Change checkpointer serializer allowlist | `checkpoint_serde.py` |
+| Change logging | `observability/logging.py` |
 | Add config variable | `config.py`, `.env.example` |
 | Browser smoke tests | `tests/e2e/` |
 | Architecture decision records | `docs/adr/` |
@@ -76,9 +162,16 @@ User browser
 | `build_graph` / `run_turn` | `conversation/graph.py` | LangGraph state machine and invocation wrapper |
 | `ConversationState` | `conversation/state.py` | Checkpointer-owned runtime state |
 | `Conversation`, `Message`, `SchemaSnapshot` | `db/models.py` | SQL ORM for product-facing records |
-| `BusinessSchema` | `schema/business.py` | Top-level financial schema with `completeness()` |
-| `BusinessSchemaExtractor` | `extraction/extractor.py` | Structured LLM extraction + deep-merge + validation |
+| `BusinessDocument` | `src/venturescope/contracts/business.py` | Canonical shared business document contract |
+| `BusinessSchema` | `schema/business.py` | Compatibility alias for `BusinessDocument` during migration |
+| `BusinessSchemaExtractor` | `extraction/extractor.py` | Legacy structured-extraction wrapper (deep-merge + validate). The chat flow now extracts via the planner; this class survives for tests and ad-hoc reuse. |
 | `SchemaDialogRouter` | `conversation/router_adapter.py` | Wraps `router/` into `ConversationRouter` protocol |
+| `run_planner_step` / `build_planner_graph` | `planner/__init__.py`, `planner/agent.py` | Outer-turn entry to the planner subgraph; returns `PlannerStepResult`. |
+| `BusinessIdea` / `PlannerDecision` / `FieldEvidence` | `planner/schema.py` | Planner state, decision, and evidence records. |
+| `calculate_subscription_recurring` | `calculators/subscription_recurring.py` | Deterministic Simple Subscription V1 calculator: monthly rows, summary KPIs, tornado, Monte Carlo. |
+| `render_calculator_panel` | `ui/panel.py` | Renders the Streamlit Calculator tab (inputs, KPIs, charts) |
+| `MSGPACK_ALLOWLIST` | `checkpoint_serde.py` | Single source of truth for LangGraph msgpack-serializable types across both checkpointers. |
+| `configure_logging` / `get_logger` | `observability/logging.py` | Loguru-based JSON logging facade. |
 | `Settings` / `get_settings` | `config.py` | Single configuration source |
 
 ---
@@ -89,30 +182,83 @@ User browser
 
 Entry point. Two cached resources built once per process: `get_checkpointer_pool()` and `get_manager(pool)`. UI state held in `st.session_state` as IDs/flags only, never full objects.
 
+The main area renders two tabs: **Chat** (the conversation flow described below) and **Calculator** (the standalone subscription/recurring calculator panel from `ui/`, see the `ui/` module section).
+
 **Two-phase turn**: on submit, phase 1 sets `turn_in_flight=True` and re-renders with input disabled (so Playwright can observe it); phase 2 calls `manager.handle_user_message` then re-renders with input re-enabled.
 
 Suggested answers come from `manager.active_suggested_answers()`, which reads `suggested_answers` from the LangGraph checkpointer state without invoking the graph.
 
 ---
 
-### `conversation/` — orchestration layer
+### `ui/` — interactive calculator panel
+
+Streamlit components that wrap the Simple Subscription V1 calculator into a FitTrack-style panel. Rendered as the Calculator tab in `app.py` via `render_calculator_panel()`. Independent of the chat / `ConversationManager` flow — does not read or write conversation state.
+
+| File | Role |
+|---|---|
+| `panel.py` | `render_calculator_panel()` — composes runtime controls (projection horizon, Monte Carlo runs, random seed), input editors, summary KPIs, and chart tabs. Single entry point exported from the package. |
+| `calculator.py` | Editable scalar input specs that build a `BusinessDocument`, then run the subscription/recurring calculator. |
+| `charts.py` | Altair charts driven by the calculator's result document: cash balance, MRR, subscribers, net cash flow, two tornado views, Monte Carlo ranges, raw data. |
+
+---
+
+### `conversation/` — outer-graph orchestration
 
 | File | Role |
 |---|---|
 | `manager.py` | `ConversationManager` — the only class the UI imports. Owns transaction choreography, idempotency, hard-failure recording. |
-| `graph.py` | `build_graph()` composes the 5-node LangGraph: `route_if_needed → extract_if_applicable → decide_stop → compose_reply → advance`. `run_turn()` invokes it. |
+| `graph.py` | `build_graph()` composes the outer 3-node LangGraph: `route_if_needed → planner_step → persist`. `run_turn()` invokes it. The heavy lifting lives in the planner subgraph (see `planner/`). |
 | `state.py` | `ConversationState` Pydantic model (checkpointer payload). Also holds `FIELD_TO_PATH` / `PATH_TO_FIELD` mappings for schema dot-path navigation. |
-| `router_adapter.py` | `SchemaDialogRouter` wraps `router/` into the `ConversationRouter` protocol. After router resolves, asks user to confirm the detected profile before proceeding. `_FakeRouterOpenAIClient` enables deterministic smoke tests. |
+| `intake.py` | Off-topic intake guard. `is_off_topic_message()` calls `llm.structured()` to classify a user message as out-of-scope; fails open on any error. `off_topic_redirect_reply()` builds the redirect message. `pending_open_router_question()` extracts a pending free-text router question from the session payload. |
+| `router_adapter.py` | `SchemaDialogRouter` wraps `router/` into the `ConversationRouter` protocol. After router resolves, asks user to confirm the detected profile before proceeding. `_FakeRouterOpenAIClient` enables deterministic smoke tests. RESOLVED result with empty `selected_profiles` returns a soft redirect reply (logged as warning) instead of raising `RuntimeError`. |
 | `checkpointer.py` | Builds `AsyncPostgresSaver` from the pool. |
 | `checkpointer_setup.py` | One-time `CREATE TABLE IF NOT EXISTS` for LangGraph's `langgraph` schema — called by `make migrate`. |
 
-**Graph node summary:**
+**Outer-graph node summary:**
 
-- `route_if_needed` — if no profile yet, calls `router.advance()`. Returns a question turn (sets `assistant_reply` + `suggested_answers`) or a `RoutingResult` (sets `detected_profile` + `profile_questions`). If router resolves unresolved, sets `status=finalized`.
-- `extract_if_applicable` — after profile is set and `current_question_index > 0`, calls `extractor.extract()` focused on the previous question's field. On `ExtractionError` sets `retry_current_question=True`.
-- `decide_stop` — finalizes when `is_profile_complete()` or all questions exhausted without retry.
-- `compose_reply` — calls LLM to phrase the next question or the finalization summary. With `FakeLLMClient` returns a deterministic fallback string.
-- `advance` — increments `current_question_index` (skipped on retry), promotes `new_schema` → `prior_schema`, clears per-turn fields.
+- `route_if_needed` — if no profile yet, first runs the off-topic intake guard (`intake.is_off_topic_message()`); if off-topic, returns a redirect reply immediately without calling the router. Otherwise calls `router.advance()`. Returns a question turn (sets `assistant_reply` + `suggested_answers`) or a `RoutingResult` (sets `detected_profile` + `profile_questions`). If router resolves unresolved, sets `status=finalized`.
+- `planner_step` — once a profile is set, calls `run_planner_step(...)`. The planner subgraph runs its own plan / search / calculate loop and returns a `PlannerStepResult` with the new schema, optional question text, suggested answers, target field, and finalisation flag. On `result.soft_extraction_retry` the outer graph keeps `current_question_index` pinned and re-asks the same field.
+- `persist` — finalises the turn: writes the chosen reply, updates `prior_schema` from the planner's `new_schema`, advances or pins the question index, and clears per-turn scratch fields. Schema snapshots written to SQL come from this node's payload.
+
+See `docs/adr/0002-planner-subgraph.md` for the rationale behind the subgraph split.
+
+---
+
+### `planner/` — iterative extraction & calculator subgraph
+
+Owns the inner LangGraph subgraph that drives evidence search, structured proposal of field values, deterministic calculator runs, and decisions about when to ask the user vs. continue internally. Operates on its own state, namespaced as `{conversation_id}:planner` in the checkpointer (see `docs/adr/0002-planner-subgraph.md`). Contributor notes live in `planner/AGENTS.md` and `planner/README.md`.
+
+| File | Role |
+|---|---|
+| `__init__.py` | Public surface: `run_planner_step`, `planner_thread_id`, `PlannerStepResult`, plus re-exports of `BusinessIdea`, `PlannerDecision`, `FieldEvidence`, `Attempt`, `SearchResult`, `State`. |
+| `agent.py` | Inner graph nodes — `plan_node` (LLM agent picking the next action), `search_node` (evidence retrieval), `calculate_node` (invokes `calculators/`). Hosts policy guards: capex sanity, currency mismatch detection, calculation-attempt limits, proactive component decomposition. |
+| `schema.py` | Pydantic models for planner state: `PlannerState`, `State`, `Attempt`, `FieldEvidence`, `PlannerDecision`, `BusinessIdea`, `SearchHit`, `SearchResult`. |
+| `schema_adapter.py` | Translates between the planner's evidence/decisions and `BusinessDocument` patches. |
+| `prompts.py` | Agent prompts for plan/search/decompose turns. |
+| `decompose.py` | Splits an aggregate field into one-level components when the user-supplied total is unexplained. |
+| `acquisition.py` | Helpers that turn a planner decision into a question for the outer graph. |
+| `search.py`, `lightpanda.py` | Search backends and the Lightpanda HTTP fetcher used during evidence gathering. |
+| `config.py` | `PlannerSettings` / `get_planner_settings()` — model names, iteration limits, max ask-user attempts. |
+
+The planner's checkpointed state is co-serialized with the outer graph's state via `checkpoint_serde.MSGPACK_ALLOWLIST`; any new Pydantic type stored in planner state must be added there.
+
+---
+
+### `calculators/` — deterministic financial engine
+
+Pure-Python deterministic calculator for the subscription/recurring profile. Called both from the planner's `calculate_node` and the standalone `ui/` panel.
+
+| File | Role |
+|---|---|
+| `subscription_recurring.py` | `calculate_subscription_recurring(document, *, projection_months, monte_carlo_runs, random_seed)` — returns a new `BusinessDocument` with `computed.subscription_recurring` populated (monthly rows, summary KPIs, tornado, Monte Carlo). Validates required fields and aggregate-component constraints; on failure returns `status=BLOCKED` with explicit error list. |
+| `SIMPLE_SUBSCRIPTION_V1.md` | Product/spec notes describing the V1 model boundary, the "honest but limited" rule, and which inputs are required vs. blocked vs. warned. |
+
+Constraints worth knowing:
+
+- Single revenue stream only (multi-stream input is blocked).
+- `launch_horizon_months > 0` requires `units_per_month_initial == 0`.
+- Aggregates on `capex_initial`, `opex_salaries_monthly`, `opex_marketing_monthly`, `opex_other_monthly`, `variable_cost_per_unit` must carry at least one explanatory `ParameterComponent`. The `ui/` panel wraps scalar inputs into a single-component aggregate to satisfy this.
+- Never vary in tornado/Monte Carlo: `founding_capital`, `opex_marketing` (management choices). Ranges come from `Parameter.valid_range`, falling back to confidence-derived widths in `contracts/uncertainty.py`.
 
 ---
 
@@ -120,7 +266,7 @@ Suggested answers come from `manager.active_suggested_answers()`, which reads `s
 
 | File | Role |
 |---|---|
-| `client.py` | `LLMClient` Protocol: `complete()`, `structured()`, `complete_with_tools()`, `chat_completion()`. |
+| `client.py` | `LLMClient` Protocol: `complete()`, `structured()`, `complete_with_tools()`. |
 | `openai_client.py` | Real implementation using the `openai` SDK. |
 | `fake_client.py` | `FakeLLMClient` — deterministic responses for tests and local fake mode (`VENTURESCOPE_FAKE_LLM=1`). |
 | `factory.py` | `build_llm(settings)` — selects `FakeLLMClient` or `OpenAIClient`. |
@@ -136,12 +282,13 @@ Suggested answers come from `manager.active_suggested_answers()`, which reads `s
 
 Classifies a startup idea into a business profile via a stateful multi-turn LLM dialog. Used exclusively through `router_adapter.SchemaDialogRouter`.
 
-**Two LLM roles:**
-- **Agent** (`agent.py`) — decides next action by calling one of four tools.
-- **Classifier** (`classifier.py`) — scores profiles via single-token `logprobs`; produces a probability distribution.
+**Single LLM role:**
+
+- **Agent** (`agent.py`) — decides next action by calling one of four tools. Scoring is part of the agent's own `classify` tool call (agent emits `profile_scores`); `classifier.py` only provides normalization/threshold helpers, not a separate LLM call. See `docs/adr/0004-drop-classifier-logprobs.md`.
 
 **Tools the agent can call:**
-- `classify` — runs classifier; updates `session.last_distribution`. Blocked if monetization evidence is missing.
+
+- `classify` — agent supplies `profile_scores` (one score per profile); dialog normalizes them into a percent distribution and stores it in `session.last_distribution`. Blocked if monetization evidence is missing.
 - `ask_user` / `ask_open` — pauses dialog and returns `RouterStep(status=QUESTION)` to caller.
 - `submit_final_answer` — builds `RouterResult` from `session.last_distribution` (agent-provided profile names are ignored). Requires prior `classify` call and at least one question asked.
 - `submit_unresolved_answer` — ends with `RouterResult(resolution != "resolved")`.
@@ -164,15 +311,15 @@ Classifies a startup idea into a business profile via a stateful multi-turn LLM 
 
 ---
 
-### `extraction/` — schema extraction
+### `extraction/` — extraction prompts and merge helpers
 
-Extracts structured financial parameters from free-form user text.
+Originally the chat flow's structured-extraction layer. Most of that logic now lives in the planner subgraph; `extraction/` survives as a shared prompts + merge utility module. `conversation/graph.py` still imports `PromptBuilder` for question rephrasing.
 
 | File | Role |
 |---|---|
-| `extractor.py` | `BusinessSchemaExtractor.extract(request)` — calls `llm.structured()` with `_LLMExtractionResponse`, deep-merges with `prior_schema`, validates against `BusinessSchema`. Raises `ExtractionError` on any failure. |
+| `extractor.py` | `BusinessSchemaExtractor.extract(request)` — calls `llm.structured()` with `_LLMExtractionResponse`, deep-merges with `prior_schema`, validates against `BusinessSchema`. Raises `ExtractionError` on any failure. Used by tests and as a fallback path. |
 | `merge.py` | `deep_merge(prior, partial)` — deterministic merge rules: dicts merge recursively; `Parameter`-shaped dicts (`{"value": ...}`) merge with non-null winning; lists of dicts merge index-wise; scalar lists replaced wholesale; `computed` key is never touched. |
-| `prompts.py` | `PromptBuilder` — builds extraction and question-text prompts. |
+| `prompts.py` | `PromptBuilder` — builds extraction and question-text prompts. Imported by both the planner and the outer graph. |
 | `models.py` | `ExtractionRequest`, `ExtractionResult`. |
 | `errors.py` | `ExtractionError`. |
 
@@ -180,19 +327,55 @@ Extracts structured financial parameters from free-form user text.
 
 ---
 
-### `schema/` — business data model
+### `contracts/` — business document contract
 
-Pydantic models defining the financial schema collected during conversations.
+The shared contract layer for the gradually filled business document.
+Read `src/venturescope/contracts/IMPLEMENTATION.md` and
+`docs/adr/adr-0002-business-document-contracts.md` before changing
+`BusinessSchema`, `Parameter`, computed metrics, profile field policy, schema
+patching, or snapshot semantics.
+
+Current direction:
+
+- `BusinessDocument` is the canonical Pydantic object.
+- `BusinessSchema` remains as a temporary compatibility alias.
+- `contracts/` must stay dependency-light: standard library + Pydantic only.
+- Conversation runtime state stays in LangGraph/conversation state, not in the
+
+  business document.
+
+- Modules propose field patches; they do not mutate the document directly.
+- `Parameter[T]` is the canonical business claim wrapper: `value` is the
+
+  calculator-facing aggregate, with provenance, confidence, source, status,
+  dates, unit, currency, and notes.
+
+- Aggregate parameters may use one-level decomposition:
+
+  `Parameter.components: list[ParameterComponent]`. Components use
+  `AtomicParameter`, not `Parameter`, so recursive component trees are not
+  allowed.
+
+- `Parameter.components_aggregation_valid` records whether the aggregate
+
+  `value` has been checked against current `components` and `aggregation`;
+  patching resets it to `None` when components or aggregation change.
+
+- Patch paths target whole parameters or document-level fields, not parameter
+
+  subfields such as `.value`, `.confidence`, or component internals.
+
+### `schema/` — compatibility exports and profile JSON
+
+Temporary compatibility layer for legacy imports. Real Pydantic model
+definitions live in `contracts/`; `schema/` re-exports them while internal
+imports migrate. Profile JSON files still live in `schema/profiles/`.
 
 | File | Role |
 |---|---|
-| `business.py` | `BusinessSchema` — top-level model with `core`, `revenue_streams`, `customer_dynamics`, `computed`. `completeness()` counts filled `Parameter` fields. |
-| `core.py` | `CoreSchema` — founding capital, team size, operating costs, capex. |
-| `revenue.py` | `RevenueStream` — price per unit, units per month, variable cost. |
-| `customer_dynamics.py` | `CustomerDynamics` — churn rate, acquisition cost. |
-| `computed.py` | `ComputedMetrics` — derived metrics; never written by extraction (merge skips this key). |
-| `base.py` | `Parameter[T]` — wrapper for schema fields with `value`, `unit`, `status` (`MISSING`/`PROVIDED`/`ESTIMATED`). |
-| `profiles/` | JSON files, one per business profile. Each file has `name`, `display_name`, `critical_parameters` (dot-path list), `suggested_question_order`, `terminology`. |
+| `business.py` | Re-exports `BusinessDocument` and `BusinessSchema` alias. |
+| `core.py`, `revenue.py`, `customer_dynamics.py`, `computed.py`, `base.py` | Re-export compatibility modules for contract models. |
+| `profiles/` | Legacy JSON files, one per business profile. Each file has `name`, `display_name`, `critical_parameters` / `required_parameters`, `suggested_question_order` / `question_order`, and `terminology`. |
 
 `ConversationState.FIELD_TO_PATH` maps question field names (e.g. `"price_per_unit"`) to `BusinessSchema` dot-paths (e.g. `"revenue_streams[0].price_per_unit"`).
 
@@ -209,11 +392,24 @@ SQLAlchemy 2.0, `public` schema only. Alembic manages this schema exclusively.
 | `engine.py` | `get_engine()`, `SessionLocal` factory. |
 
 **DB tables:**
+
 - `conversations(id, created_at, updated_at, status, title, detected_profile, detected_profile_confidence)`
 - `messages(id, conversation_id, seq, role, content, created_at, client_message_id, turn_status, meta)`
 - `schema_snapshots(id, conversation_id, message_id, created_at, business_schema JSONB)`
 
 `detected_profile` is the only graph-derived field written to SQL — it's needed for the conversation list display. All other runtime state lives in the checkpointer.
+
+---
+
+### `observability/` — logging facade
+
+`logging.py` is the single configuration owner for first-party logging. `configure_logging(settings)` wires a JSON console sink, an optional rotated JSON file sink, and a stdlib intercept handler. `get_logger(name)` returns a Loguru logger; downstream modules should import this rather than configure their own. Records carry IDs, statuses, and error class names only — never user content, prompts, or checkpoint payloads.
+
+---
+
+### `checkpoint_serde.py` — LangGraph msgpack allowlist
+
+Single source of truth for the Pydantic / enum types that LangGraph's checkpoint serializer must recognise. Both `conversation/checkpointer.py` (Postgres-backed) and `planner/agent.py` (in-memory planner saver) load this allowlist. Any new Pydantic type stored in graph state must be appended here, otherwise LangGraph will warn (or, in strict mode, refuse to serialize) on every conversation.
 
 ---
 
@@ -234,6 +430,7 @@ Standalone scripts demonstrating each LLM client variant (`anthropic.py`, `opena
 | `deploy` | Manual (or auto flag) | SCP compose files + run `infra/deploy/deploy.sh` on production host |
 
 **Docker** (`Dockerfile`):
+
 - Base: `python:3.12-slim`
 - Installs Poetry, then `poetry install --no-root` (deps layer), then `poetry install` (app layer)
 - Runs as non-root `appuser` (uid 1000)
@@ -241,6 +438,7 @@ Standalone scripts demonstrating each LLM client variant (`anthropic.py`, `opena
 - `CMD`: `streamlit run src/venturescope/app.py --server.headless true`
 
 **Infrastructure:**
+
 - `infra/compose/docker-compose.dev.yml` — local Postgres on default port
 - `infra/compose/docker-compose.prod.yml` — production placeholder
 - Production URL: `https://venturecalculator.online`
