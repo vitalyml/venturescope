@@ -178,6 +178,16 @@ def build_graph(
             "suggested_answers": list(result.suggested_answers),
             # Persist decompositions so they survive an abort+rebootstrap.
             "planner_dynamic_decompositions": dict(result.dynamic_decompositions),
+            # Surfaced to the progress panel so the UI can show what the agent did.
+            "planner_turn_searches": [
+                {
+                    "query": s.query,
+                    "outcome": s.outcome,
+                    "source_urls": list(s.source_urls),
+                    "note": s.note,
+                }
+                for s in result.turn_searches
+            ],
         }
 
         if result.finalized:
@@ -439,6 +449,8 @@ def _format_search_findings(findings: list[SearchFinding]) -> str:
     for finding in findings:
         outcome_label = _SEARCH_OUTCOME_LABELS.get(finding.outcome, finding.outcome)
         bullet = f'- "{finding.query}" → {outcome_label}'
+        if finding.note:
+            bullet += f" — {finding.note}"
         if finding.source_urls:
             sources = ", ".join(finding.source_urls[:3])
             bullet += f" ({sources})"

@@ -64,7 +64,7 @@ def _schema() -> Iterator[None]:
     try:
         setup_checkpointer(pool, settings.langgraph_schema)
     finally:
-        pool.close()
+        pool.close()  # type: ignore[attr-defined]
     yield
 
 
@@ -258,7 +258,17 @@ def test_planner_finalizes_conversation(
         first = manager.handle_user_message(conversation_id, "I run a SaaS", "fin-0")
         assert first.turn_status == "complete"
         assert not first.finalized
+        # Planner asks region first, then currency, before any field question.
         _assert_no_cyrillic(first.content)
+
+        region_turn = manager.handle_user_message(conversation_id, "United States", "fin-reg")
+        assert region_turn.turn_status == "complete"
+        assert not region_turn.finalized
+        assert "currency" in region_turn.content.lower()
+
+        currency_turn = manager.handle_user_message(conversation_id, "USD", "fin-cur")
+        assert currency_turn.turn_status == "complete"
+        assert not currency_turn.finalized
 
         second = manager.handle_user_message(conversation_id, "$99 per month", "fin-1")
         assert second.turn_status == "complete"
@@ -299,6 +309,9 @@ def test_planner_soft_retry_prefixes_notice(
         scrubber.append(conversation_id)
 
         manager.handle_user_message(conversation_id, "I run a SaaS", "soft-0")
+        # Planner asks region, then currency, before any field question.
+        manager.handle_user_message(conversation_id, "United States", "soft-reg")
+        manager.handle_user_message(conversation_id, "USD", "soft-cur")
         soft = manager.handle_user_message(conversation_id, "uhh I don't really know", "soft-1")
 
         assert soft.turn_status == "complete"
@@ -384,7 +397,7 @@ def test_unexpected_exception_marks_failed(
         assert ERROR_BANNER_TEMPLATE.split(":", 1)[0] in banner.content
         assert _snapshot_count(conversation_id) == 0
     finally:
-        pool.close()
+        pool.close()  # type: ignore[attr-defined]
 
 
 def test_no_raw_content_in_logs(

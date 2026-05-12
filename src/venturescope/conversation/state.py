@@ -36,6 +36,9 @@ class ConversationState(BaseModel):
     planner_initialized: bool = False
     planner_target_field: str | None = None
     planner_dynamic_decompositions: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
+    # Per-turn list of web searches the planner ran; surfaced to the progress UI.
+    # Overwritten every turn; not load-bearing for correctness.
+    planner_turn_searches: list[dict[str, Any]] = Field(default_factory=list)
 
     @field_validator("router_session", mode="before")
     @classmethod

@@ -211,6 +211,7 @@ def empty_schema_for_profile(
     profile: dict[str, Any],
     *,
     currency: str | None = None,
+    region: str | None = None,
 ) -> dict[str, Any]:
     schema = BusinessDocument.empty()
     changes: list[FieldPatch] = []
@@ -218,6 +219,8 @@ def empty_schema_for_profile(
         changes.append(FieldPatch(path="active_profile_name", payload=profile["name"]))
     if currency is not None:
         changes.append(FieldPatch(path="core.currency", payload=currency))
+    if region is not None:
+        changes.append(FieldPatch(path="core.region", payload=region))
     if changes:
         patch_result = apply_schema_patch(
             schema,

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from functools import lru_cache
 from typing import Any, Literal, cast
 
@@ -59,6 +59,7 @@ from .schema_adapter import (
     navigate_schema_path,
 )
 from .search import (
+    ADK_SYNTHESIS_URL,
     BingLightpandaSerp,
     BraveAuthError,
     BraveSerp,
@@ -163,8 +164,34 @@ def _search() -> SearchProtocol:
         return NoopSearch()
 
 
-def _field_sources(schema_dict: dict[str, Any]) -> dict[str, str]:
-    return {path: field_source(path) for path, _ in iter_schema_leaves(schema_dict)}
+def _field_sources(
+    schema_dict: dict[str, Any],
+    recipes: Mapping[str, FieldAcquisition] | None = None,
+) -> dict[str, str]:
+    """Map each leaf path to its prompt-visible source label.
+
+    The profile's ``source_preference`` is the source of truth — when a recipe
+    is available, derive ``web/either/user`` from it directly so the planner LLM
+    cannot misclassify a field as user-only when the profile says to search.
+    Falls back to the path-based heuristic in :func:`field_source` for leaves
+    without a recipe (e.g. ad-hoc fields).
+    """
+    sources: dict[str, str] = {}
+    for path, _ in iter_schema_leaves(schema_dict):
+        recipe = recipes.get(path) if recipes else None
+        pref = recipe.source_preference if recipe is not None else None
+        if pref:
+            has_web = SourceType.WEB in pref
+            has_user = SourceType.USER in pref
+            if has_web and has_user:
+                sources[path] = "either"
+            elif has_web:
+                sources[path] = "web"
+            else:
+                sources[path] = "user"
+        else:
+            sources[path] = field_source(path)
+    return sources
 
 
 _BLOCKED_PATH_RE = re.compile(r"(?P<path>[a-zA-Z_]\w*(?:\[\d+\])?(?:\.[a-zA-Z_]\w*(?:\[\d+\])?)+)")
@@ -216,59 +243,6 @@ def _decision_from_acquisition_task(task: Any) -> PlannerDecision:
         user_question=task.query_or_question,
         reasoning=task.reasoning,
     )
-
-
-def _augment_component_question(
-    decision: PlannerDecision,
-    state: State,
-    recipes: Mapping[str, FieldAcquisition],
-) -> PlannerDecision:
-    """Add a one-time orientation hint when first asking about a multi-component field.
-
-    Tells the user (a) that this field has been broken into several pieces, (b) which
-    other pieces will follow, and (c) that they may answer for several at once.
-    Suppressed on subsequent turns for the same field so we don't repeat ourselves.
-    """
-    if decision.action != "ask_user" or decision.user_question is None:
-        return decision
-    target_field = decision.target_field
-    asked_component = decision.target_component
-    if target_field is None or asked_component is None:
-        return decision
-    recipe = recipes.get(target_field)
-    if recipe is None:
-        return decision
-    components = list(getattr(recipe, "components", []) or [])
-    if len(components) < 2:
-        return decision
-    # Suppress on retries: any prior ask_user attempt for any component of this
-    # field means the user has already seen the orientation.
-    attempts = state.get("attempts", {})
-    prefix = f"{target_field}#"
-    for key, history in attempts.items():
-        if not isinstance(key, str) or not key.startswith(prefix):
-            continue
-        for attempt in history:
-            if _attempt_action_name(attempt) == "ask_user":
-                return decision
-
-    other_labels = [c.label for c in components if c.key != asked_component]
-    if not other_labels:
-        return decision
-    others = ", ".join(other_labels)
-    hint = (
-        f" (We're breaking this down into pieces; after this we'll also cover: {others}. "
-        f'You can answer for several at once, e.g. "{components[0].label}=100, '
-        f'{components[1].label}=50".)'
-    )
-    return decision.model_copy(update={"user_question": decision.user_question + hint})
-
-
-def _attempt_action_name(attempt: Any) -> str | None:
-    action = getattr(attempt, "action", None)
-    if action is None and isinstance(attempt, Mapping):
-        action = attempt.get("action")
-    return str(action) if action is not None else None
 
 
 _CURRENCY_SYMBOLS = {
@@ -534,6 +508,31 @@ def plan_node(state: State) -> dict[str, Any]:
         )
         return {"decision": decision, "iterations": iters, "status": "running"}
 
+    if _needs_region_question(state):
+        decision = PlannerDecision(
+            action="ask_user",
+            target_field=_REGION_FIELD,
+            user_question=(
+                "Where is this business based? (Country or region — "
+                "this anchors all the searches and currency defaults.)"
+            ),
+            reasoning="Confirm region before any value lookups so searches use the right market.",
+            suggested_answers=[],
+        )
+        return {"decision": decision, "iterations": iters, "status": "running"}
+
+    if _needs_currency_question(state):
+        decision = PlannerDecision(
+            action="ask_user",
+            target_field=_CURRENCY_FIELD,
+            user_question=(
+                "What reporting currency should I use for this business? (e.g. USD, EUR, RUB)"
+            ),
+            reasoning="Confirm reporting currency before any value lookups.",
+            suggested_answers=_currency_suggestions_for(state["idea"].location),
+        )
+        return {"decision": decision, "iterations": iters, "status": "running"}
+
     dynamic_decomps: dict[str, list[dict[str, Any]]] = dict(
         state.get("dynamic_decompositions") or {}
     )
@@ -627,7 +626,6 @@ def plan_node(state: State) -> dict[str, Any]:
 
     if acquisition_task is not None:
         decision = _decision_from_acquisition_task(acquisition_task)
-        decision = _augment_component_question(decision, state, all_recipes)
         decision = _adjust_calculation_decision(planning_state, decision)
         out = {"decision": decision, "iterations": iters, "status": "running"}
         if schema_changed:
@@ -666,7 +664,6 @@ def plan_node(state: State) -> dict[str, Any]:
         )
         if acquisition_task is not None:
             decision = _decision_from_acquisition_task(acquisition_task)
-            decision = _augment_component_question(decision, state, recipes)
             decision = _adjust_calculation_decision(planning_state, decision)
             out = {"decision": decision, "iterations": iters, "status": "running"}
             if schema_changed:
@@ -691,7 +688,7 @@ def plan_node(state: State) -> dict[str, Any]:
         notes=state["notes"],
         iterations=iters,
         max_iters=settings.max_iters,
-        field_sources=_field_sources(schema_dict),
+        field_sources=_field_sources(schema_dict, recipes),
         missing=actionable_missing,
         acquisition_tasks=open_acquisition_tasks,
         profile_name=state.get("profile_name", ""),
@@ -735,7 +732,6 @@ def plan_node(state: State) -> dict[str, Any]:
             recipes = all_recipes
 
     decision = _redirect_derived_direct_decision(planning_state, recipes, decision)
-    decision = _augment_component_question(decision, state, recipes)
 
     if decision.action == "search" and decision.target_field:
         same = [
@@ -836,6 +832,223 @@ def plan_node(state: State) -> dict[str, Any]:
     if dynamic_decomps != (state.get("dynamic_decompositions") or {}):
         out["dynamic_decompositions"] = dynamic_decomps
     return out
+
+
+_REGION_FIELD = "core.region"
+_CURRENCY_FIELD = "core.currency"
+_CURRENCY_CODE_RE = re.compile(r"\b([A-Za-z]{3})\b")
+
+_REGION_CURRENCY_SUGGESTIONS: dict[str, list[str]] = {
+    "russia": ["RUB", "USD", "EUR"],
+    "россия": ["RUB", "USD", "EUR"],
+    "serbia": ["RSD", "EUR", "USD"],
+    "сербия": ["RSD", "EUR", "USD"],
+    "usa": ["USD", "EUR", "GBP"],
+    "united states": ["USD", "EUR", "GBP"],
+    "us": ["USD", "EUR", "GBP"],
+    "kazakhstan": ["KZT", "USD", "RUB"],
+    "казахстан": ["KZT", "USD", "RUB"],
+    "ukraine": ["UAH", "EUR", "USD"],
+    "украина": ["UAH", "EUR", "USD"],
+    "poland": ["PLN", "EUR", "USD"],
+    "польша": ["PLN", "EUR", "USD"],
+    "uk": ["GBP", "EUR", "USD"],
+    "united kingdom": ["GBP", "EUR", "USD"],
+    "great britain": ["GBP", "EUR", "USD"],
+    "belarus": ["BYN", "RUB", "USD"],
+    "беларусь": ["BYN", "RUB", "USD"],
+    "germany": ["EUR", "USD", "GBP"],
+    "франция": ["EUR", "USD", "GBP"],
+    "france": ["EUR", "USD", "GBP"],
+    "spain": ["EUR", "USD", "GBP"],
+    "italy": ["EUR", "USD", "GBP"],
+    "china": ["CNY", "USD", "EUR"],
+    "india": ["INR", "USD", "EUR"],
+    "uae": ["AED", "USD", "EUR"],
+    "turkey": ["TRY", "USD", "EUR"],
+    "турция": ["TRY", "USD", "EUR"],
+}
+
+
+def _currency_suggestions_for(location: str | None) -> list[str]:
+    """Pick currency suggestions ordered by relevance to the known region."""
+    if location:
+        key = location.strip().lower()
+        if key in _REGION_CURRENCY_SUGGESTIONS:
+            return list(_REGION_CURRENCY_SUGGESTIONS[key])
+    return ["USD", "EUR", "RUB", "GBP"]
+
+
+def _needs_region_question(state: State) -> bool:
+    """True when no region has been recorded yet and we have not exhausted retries."""
+    schema_dict = state.get("schema") or {}
+    core = schema_dict.get("core") if isinstance(schema_dict, dict) else None
+    if isinstance(core, dict):
+        param = core.get("region")
+        if isinstance(param, dict) and param.get("value"):
+            return False
+    if len(state["attempts"].get(_REGION_FIELD, [])) >= 3:
+        return False
+    return True
+
+
+def _handle_region_answer(state: State, answer: str, decision: PlannerDecision) -> dict[str, Any]:
+    """Store the user's region answer on both ``idea.location`` and document core.region."""
+    text = answer.strip()
+    attempts = dict(state["attempts"])
+    if not text:
+        _record(
+            attempts,
+            _REGION_FIELD,
+            Attempt(
+                iteration=state["iterations"],
+                action="ask_user",
+                target_field=_REGION_FIELD,
+                query_or_question=decision.user_question,
+                outcome="no_data",
+                note="empty answer",
+            ),
+        )
+        return {"attempts": attempts, "last_user_answer": None}
+
+    new_idea = state["idea"].model_copy(update={"location": text})
+    schema_dict: dict[str, Any] = dict(state["schema"])
+    core = dict(schema_dict.get("core") or {})
+    region_param = dict(core.get("region") or {})
+    region_param.update({"value": text, "source": "USER", "confidence": 1.0, "status": "FOUND"})
+    core["region"] = region_param
+    schema_dict["core"] = core
+
+    _record(
+        attempts,
+        _REGION_FIELD,
+        Attempt(
+            iteration=state["iterations"],
+            action="ask_user",
+            target_field=_REGION_FIELD,
+            query_or_question=decision.user_question,
+            outcome="filled",
+            note=f"value={text}",
+        ),
+    )
+    return {
+        "attempts": attempts,
+        "schema": schema_dict,
+        "idea": new_idea,
+        "last_user_answer": None,
+    }
+
+
+def _needs_currency_question(state: State) -> bool:
+    """True when no reporting currency has been recorded yet and we have not asked.
+
+    Re-asks if a prior reply could not be parsed, up to a small retry cap so a
+    confused user never blocks the planner indefinitely.
+    """
+    schema_dict = state.get("schema") or {}
+    core = schema_dict.get("core") if isinstance(schema_dict, dict) else None
+    if isinstance(core, dict):
+        param = core.get("currency")
+        if isinstance(param, dict) and param.get("value"):
+            return False
+    if len(state["attempts"].get(_CURRENCY_FIELD, [])) >= 3:
+        return False
+    return True
+
+
+def _parse_currency_code(answer: str) -> str | None:
+    """Parse an ISO 4217 code from a free-text user reply.
+
+    Accepts a bare 3-letter code, a currency symbol (₽, $, €, ...), or a
+    common name token ("dollars", "евро", "рублей"). Returns the uppercase
+    ISO code or ``None`` if no match.
+    """
+    if not answer:
+        return None
+    text_lower = answer.strip().lower()
+    for code, markers in _CURRENCY_SYMBOLS.items():
+        for marker in markers:
+            if marker.lower() and marker.lower() in text_lower:
+                return code
+    match = _CURRENCY_CODE_RE.search(answer.upper())
+    if match:
+        return match.group(1)
+    return None
+
+
+def _handle_currency_answer(state: State, answer: str, decision: PlannerDecision) -> dict[str, Any]:
+    """Parse the user's currency answer; update both ``idea`` and document core.currency."""
+    code = _parse_currency_code(answer)
+    attempts = dict(state["attempts"])
+    if code is None:
+        _record(
+            attempts,
+            _CURRENCY_FIELD,
+            Attempt(
+                iteration=state["iterations"],
+                action="ask_user",
+                target_field=_CURRENCY_FIELD,
+                query_or_question=decision.user_question,
+                outcome="no_data",
+                note=f"could not parse currency from {answer!r}",
+            ),
+        )
+        return {"attempts": attempts, "last_user_answer": None}
+
+    new_idea = state["idea"].model_copy(update={"currency": code})
+    schema_dict: dict[str, Any] = dict(state["schema"])
+    core = dict(schema_dict.get("core") or {})
+    currency_param = dict(core.get("currency") or {})
+    currency_param.update({"value": code, "source": "USER", "confidence": 1.0, "status": "FOUND"})
+    core["currency"] = currency_param
+    schema_dict["core"] = core
+
+    _record(
+        attempts,
+        _CURRENCY_FIELD,
+        Attempt(
+            iteration=state["iterations"],
+            action="ask_user",
+            target_field=_CURRENCY_FIELD,
+            query_or_question=decision.user_question,
+            outcome="filled",
+            note=f"value={code}",
+        ),
+    )
+    return {
+        "attempts": attempts,
+        "schema": schema_dict,
+        "idea": new_idea,
+        "last_user_answer": None,
+    }
+
+
+def _filter_synthesis_urls(urls: Iterable[str]) -> list[str]:
+    """Drop the Google ADK synthesis URL — it's not a real source."""
+    return [u for u in urls if u and u.rstrip("/") != ADK_SYNTHESIS_URL.rstrip("/")][:3]
+
+
+def _collect_source_urls(evidence: FieldEvidence, obs: SearchResult) -> list[str]:
+    """Prefer the observer-chosen source URL; fall back to real hit + grounding URLs.
+
+    The Google ADK synthesis URL (`gemini.google.com/`) is a placeholder, never a
+    real source — drop it. ``obs.grounding_urls`` carries the actual web sources
+    even when ``crawl=False`` and the synthesis is the only hit.
+    """
+    urls: list[str] = []
+    if evidence.source_url:
+        urls.append(evidence.source_url)
+    candidates: list[str] = [h.url for h in obs.hits if h.url]
+    candidates.extend(obs.grounding_urls or [])
+    for candidate in candidates:
+        if candidate.rstrip("/") == ADK_SYNTHESIS_URL.rstrip("/"):
+            continue
+        if candidate in urls:
+            continue
+        urls.append(candidate)
+        if len(urls) >= 3:
+            break
+    return urls
 
 
 def search_node(state: State) -> dict[str, Any]:
@@ -978,7 +1191,9 @@ def observe_node(state: State) -> dict[str, Any]:
                 query_or_question=decision.search_query,
                 outcome="no_data",
                 note=f"observer parse error: {e}",
-                source_urls=[h.url for h in obs.hits[:3] if h.url],
+                source_urls=_filter_synthesis_urls(
+                    [h.url for h in obs.hits if h.url] + list(obs.grounding_urls or [])
+                ),
             ),
         )
         return {"attempts": attempts, "last_observation": None}
@@ -990,7 +1205,7 @@ def observe_node(state: State) -> dict[str, Any]:
         source_action="search",
         query_or_question=decision.search_query,
         target_component=decision.target_component,
-        source_urls=[h.url for h in obs.hits[:3] if h.url],
+        source_urls=_collect_source_urls(evidence, obs),
     )
 
 
@@ -1010,6 +1225,12 @@ def observe_user_node(state: State) -> dict[str, Any]:
     answer = state["last_user_answer"]
     assert decision and decision.target_field and answer is not None
     target = decision.target_field
+
+    if target == _REGION_FIELD:
+        return _handle_region_answer(state, answer, decision)
+    if target == _CURRENCY_FIELD:
+        return _handle_currency_answer(state, answer, decision)
+
     field_doc = field_doc_for(target, state.get("terminology"))
     recipes = build_dynamic_recipes(
         dict(state.get("dynamic_decompositions") or {}),
@@ -1182,6 +1403,12 @@ def _merge_evidence_into_state(
         rejected_reason = "opex_rent_utilities_monthly implausibly large vs capex_initial"
 
     if rejected_reason:
+        value_str = f"{evidence.value} {evidence.unit or ''}".strip()
+        rejected_note = (
+            f"{rejected_reason}; observed value={value_str}" if value_str else rejected_reason
+        )
+        if evidence.source_url and evidence.source_url not in urls:
+            urls = [evidence.source_url, *urls]
         _record(
             attempts,
             target,
@@ -1192,7 +1419,7 @@ def _merge_evidence_into_state(
                 target_component=target_component,
                 query_or_question=query_or_question,
                 outcome="low_confidence" if evidence.confidence == "low" else "no_data",
-                note=rejected_reason,
+                note=rejected_note,
                 source_urls=urls,
             ),
         )
@@ -1420,7 +1647,9 @@ def initial_state(
     if prior_schema is not None:
         schema_dict = BusinessDocument.model_validate(prior_schema).model_dump(mode="json")
     else:
-        schema_dict = empty_schema_for_profile(profile_dict, currency=idea.currency)
+        schema_dict = empty_schema_for_profile(
+            profile_dict, currency=idea.currency, region=idea.location
+        )
     profile_name = str(profile_dict.get("name", "")) if profile_dict else ""
     terminology_raw = profile_dict.get("terminology") if profile_dict else None
     terminology = (
