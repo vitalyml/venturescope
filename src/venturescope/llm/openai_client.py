@@ -11,6 +11,7 @@ from venturescope.llm.errors import (
     LLMInvalidOutputError,
     LLMTimeoutError,
 )
+from venturescope.llm.logging_decorator import _extract_usage, _last_usage_var
 from venturescope.llm.tools import ToolCall, ToolParam, ToolTurnResult
 
 T = TypeVar("T", bound=BaseModel)
@@ -64,6 +65,7 @@ class OpenAIClient:
             if _is_timeout(exc):
                 raise LLMTimeoutError(str(exc)) from exc
             raise LLMError(str(exc)) from exc
+        _last_usage_var.set(_extract_usage(response))
         return response.choices[0].message.content or ""
 
     def structured(
@@ -100,17 +102,20 @@ class OpenAIClient:
         result = response.choices[0].message.parsed
         if result is None:
             raise LLMInvalidOutputError(f"Structured output returned None for {schema.__name__}")
+        _last_usage_var.set(_extract_usage(response))
         return result
 
     def chat_completion(self, **kwargs: Any) -> Any:
         try:
-            return self._get_openai_client().chat.completions.create(**kwargs)
+            response = self._get_openai_client().chat.completions.create(**kwargs)
         except TimeoutError as exc:
             raise LLMTimeoutError(str(exc)) from exc
         except Exception as exc:
             if _is_timeout(exc):
                 raise LLMTimeoutError(str(exc)) from exc
             raise LLMError(str(exc)) from exc
+        _last_usage_var.set(_extract_usage(response))
+        return response
 
     def complete_with_tools(
         self,
@@ -149,6 +154,7 @@ class OpenAIClient:
             )
             for tc in (message.tool_calls or [])
         ]
+        _last_usage_var.set(_extract_usage(response))
         return ToolTurnResult(
             text=text,
             tool_calls=tool_calls,

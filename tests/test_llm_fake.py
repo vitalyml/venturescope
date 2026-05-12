@@ -20,6 +20,7 @@ from venturescope.llm import (
     ToolTurnResult,
     build_llm,
 )
+from venturescope.llm.logging_decorator import LoggingLLMClient
 
 
 class DummySchema(BaseModel):
@@ -198,7 +199,8 @@ def test_build_llm_returns_fake_when_enabled() -> None:
 
     client = build_llm(settings)
 
-    assert isinstance(client, FakeLLMClient)
+    assert isinstance(client, LoggingLLMClient)
+    assert isinstance(client._inner, FakeLLMClient)
 
 
 def test_build_llm_override_can_enable_fake_without_api_key() -> None:
@@ -209,7 +211,8 @@ def test_build_llm_override_can_enable_fake_without_api_key() -> None:
 
     client = build_llm(settings, overrides=LLMOverrides(fake_llm=True))
 
-    assert isinstance(client, FakeLLMClient)
+    assert isinstance(client, LoggingLLMClient)
+    assert isinstance(client._inner, FakeLLMClient)
 
 
 def test_build_llm_applies_model_and_timeout_overrides() -> None:
@@ -226,9 +229,11 @@ def test_build_llm_applies_model_and_timeout_overrides() -> None:
         overrides=LLMOverrides(model="gpt-planner", timeout_s=9.5),
     )
 
-    assert isinstance(client, OpenAIClient)
-    assert client._model == "gpt-planner"
-    assert client._timeout == 9.5
+    assert isinstance(client, LoggingLLMClient)
+    inner = client._inner
+    assert isinstance(inner, OpenAIClient)
+    assert inner._model == "gpt-planner"
+    assert inner._timeout == 9.5
 
 
 def test_fake_client_from_env_builds_empty_instance() -> None:

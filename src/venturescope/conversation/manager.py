@@ -33,6 +33,7 @@ from venturescope.db.repositories import (
     MessageRepo,
     SnapshotRepo,
 )
+from venturescope.llm.context import conversation_id_scope
 from venturescope.llm.errors import LLMTimeoutError
 from venturescope.observability.logging import get_logger
 
@@ -176,33 +177,34 @@ class ConversationManager:
         text: str,
         client_message_id: str,
     ) -> AssistantReply:
-        user_message_id, is_duplicate = self._persist_user_or_short_circuit(
-            conversation_id, text, client_message_id
-        )
+        with conversation_id_scope(str(conversation_id)):
+            user_message_id, is_duplicate = self._persist_user_or_short_circuit(
+                conversation_id, text, client_message_id
+            )
 
-        if is_duplicate:
-            reply = self._cached_assistant_reply_for(conversation_id, user_message_id)
-            if reply is not None:
-                return reply
-            # Rare: duplicate submit but no assistant yet -> treat as in-flight.
-            raise TurnInProgressError("Previous turn is still being prepared; please wait.")
+            if is_duplicate:
+                reply = self._cached_assistant_reply_for(conversation_id, user_message_id)
+                if reply is not None:
+                    return reply
+                # Rare: duplicate submit but no assistant yet -> treat as in-flight.
+                raise TurnInProgressError("Previous turn is still being prepared; please wait.")
 
-        # Build sparse payload the graph expects. Graph-owned fields are read
-        # from the checkpointer via thread_id.
-        messages_payload = self._load_messages_payload(conversation_id)
-        state_in: dict[str, Any] = {
-            "conversation_id": conversation_id,
-            "messages": messages_payload,
-            "last_user_message": text,
-        }
+            # Build sparse payload the graph expects. Graph-owned fields are read
+            # from the checkpointer via thread_id.
+            messages_payload = self._load_messages_payload(conversation_id)
+            state_in: dict[str, Any] = {
+                "conversation_id": conversation_id,
+                "messages": messages_payload,
+                "last_user_message": text,
+            }
 
-        try:
-            state_out = self._invoke_graph(conversation_id, state_in)
-        except Exception as exc:  # hard failure path
-            self._record_hard_failure(conversation_id, user_message_id, exc)
-            raise ManagerError(str(exc)) from exc
+            try:
+                state_out = self._invoke_graph(conversation_id, state_in)
+            except Exception as exc:  # hard failure path
+                self._record_hard_failure(conversation_id, user_message_id, exc)
+                raise ManagerError(str(exc)) from exc
 
-        return self._finalize_turn(conversation_id, user_message_id, state_out)
+            return self._finalize_turn(conversation_id, user_message_id, state_out)
 
     # ------------------------------------------------------------------
     # Internal helpers

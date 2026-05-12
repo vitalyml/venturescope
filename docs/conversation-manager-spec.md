@@ -644,9 +644,8 @@ Restriction:
 Logging rules:
 
 - log IDs, statuses, and error classes only,
-- never log raw user content,
-- never log prompts,
-- never log checkpoint payloads.
+- only the authorized LoggingLLMClient layer may emit full invocation details (prompts, responses, token usage),
+- never emit full prompts, responses, or checkpoint payloads in other subsystems.
 
 ## Makefile and Operational Targets
 

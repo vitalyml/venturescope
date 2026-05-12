@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from venturescope.llm.fake_client import FakeLLMClient
+from venturescope.llm.logging_decorator import LoggingLLMClient
 from venturescope.llm.openai_client import OpenAIClient
 from venturescope.planner import agent as planner_agent
 from venturescope.planner.agent import (
@@ -290,9 +291,11 @@ def test_planner_llm_uses_planner_model_and_timeout_overrides(
 
     client = planner_agent._llm()
 
-    assert isinstance(client, OpenAIClient)
-    assert client._model == "gpt-5.4"
-    assert client._timeout == 30.0
+    assert isinstance(client, LoggingLLMClient)
+    inner = client._inner
+    assert isinstance(inner, OpenAIClient)
+    assert inner._model == "gpt-5.4"
+    assert inner._timeout == 30.0
 
     app_config.get_settings.cache_clear()
 

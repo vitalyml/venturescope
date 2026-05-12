@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from venturescope.config import Settings
 from venturescope.llm.client import LLMClient
 from venturescope.llm.fake_client import FakeLLMClient
+from venturescope.llm.logging_decorator import LoggingLLMClient
 from venturescope.llm.openai_client import OpenAIClient
 
 
@@ -38,13 +39,19 @@ def build_llm(
     )
 
     if fake_llm:
-        return FakeLLMClient.from_env()
+        return LoggingLLMClient(
+            FakeLLMClient.from_env(),
+            max_payload_chars=settings.llm_log_max_payload_chars,
+        )
 
     if api_key is None:
         raise RuntimeError("OPENAI_API_KEY is required when fake_llm is disabled.")
 
-    return OpenAIClient(
-        model=model,
-        api_key=api_key,
-        timeout=timeout_s,
+    return LoggingLLMClient(
+        OpenAIClient(
+            model=model,
+            api_key=api_key,
+            timeout=timeout_s,
+        ),
+        max_payload_chars=settings.llm_log_max_payload_chars,
     )

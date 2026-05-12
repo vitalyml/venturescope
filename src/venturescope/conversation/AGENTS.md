@@ -67,7 +67,7 @@ route_if_needed
 - Do not rebuild graph state from SQL message history.
 - Do not store legacy question-loop or extractor state in `Conversation` rows.
 - Do not let repositories create sessions; callers pass explicit `Session` objects.
-- Do not log raw user messages, prompts, or checkpoint payloads.
+- Do not emit full prompts, responses, or checkpoint payloads in subsystems; only the authorized LoggingLLMClient layer may record detailed invocation data (including user messages). All other code logs IDs/status/error classes only.
 - Do not skip `client_message_id` idempotency checks in UI or manager code.
 - Do not create async variants without reworking Streamlit, SQLAlchemy, and LangGraph assumptions together.
 
