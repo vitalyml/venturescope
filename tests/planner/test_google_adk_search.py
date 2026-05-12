@@ -510,6 +510,100 @@ def test_genai_missing_api_key_raises_auth_error(
         search.GoogleGenaiSearch(model="gemini-2.5-flash")
 
 
+def test_adk_rotates_to_fallback_key_on_quota_error(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("GOOGLE_API_KEY", "primary-key")
+    monkeypatch.setenv("GOOGLE_API_KEY_FALLBACK", "fallback-key")
+    fake = _install_fake_modules(monkeypatch)
+    search = _import_search()
+
+    backend = search.GoogleAdkSearch(model="gemini-2.5-flash", crawl=False)
+    runners = fake["Runner"].instances
+    # First search runner raises quota error; rotation rebuilds runners,
+    # so the next search runner serves a real grounded event.
+    runners[0].raise_exc = RuntimeError("429 RESOURCE_EXHAUSTED quota exceeded")
+    # After _build_runners() is called again, two more runners are appended.
+    # We pre-queue an event on a callback by patching: simpler — observe state
+    # after rotation by inspecting that os.environ was updated.
+    with caplog.at_level("WARNING", logger="venturescope.planner.search"):
+        # We can't pre-queue on a not-yet-created runner; instead, schedule
+        # via a side-effect: rebuild creates fresh runners with empty queues.
+        # The follow-up search call will yield no events, but it must succeed.
+        result = backend.search("q")
+
+    # After rotation, env var must point to the fallback key.
+    import os as _os
+
+    assert _os.environ["GOOGLE_API_KEY"] == "fallback-key"
+    # Two pairs of runners should now exist (initial + rebuilt).
+    assert len(fake["Runner"].instances) == 4
+    assert any("rotating to fallback" in rec.message for rec in caplog.records)
+    # Empty response from rebuilt runner is fine — synthesis hit still emitted.
+    assert result.query == "q"
+
+
+def test_adk_no_fallback_when_only_one_key(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("GOOGLE_API_KEY", "primary-key")
+    monkeypatch.delenv("GOOGLE_API_KEY_FALLBACK", raising=False)
+    fake = _install_fake_modules(monkeypatch)
+    search = _import_search()
+
+    backend = search.GoogleAdkSearch(model="gemini-2.5-flash", crawl=False)
+    fake["Runner"].instances[0].raise_exc = RuntimeError("429 RESOURCE_EXHAUSTED")
+    with caplog.at_level("WARNING", logger="venturescope.planner.search"):
+        result = backend.search("q")
+
+    assert result.hits == []
+    assert not any("rotating to fallback" in rec.message for rec in caplog.records)
+
+
+def test_genai_rotates_to_fallback_key_on_quota_error(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("GOOGLE_API_KEY", "primary-key")
+    monkeypatch.setenv("GOOGLE_API_KEY_FALLBACK", "fallback-key")
+    fake = _install_fake_modules(monkeypatch)
+    search = _import_search()
+
+    backend = search.GoogleGenaiSearch(model="gemini-2.5-flash", crawl=False)
+    clients = fake["Client"].instances
+    assert len(clients) == 1
+    assert clients[0].api_key == "primary-key"
+
+    # Primary client raises quota error; rotation builds a new client with the
+    # fallback key, and the retry produces a benign empty response.
+    clients[0].models.raise_exc = RuntimeError("PERMISSION_DENIED quota exceeded")
+    with caplog.at_level("WARNING", logger="venturescope.planner.search"):
+        result = backend.search("q")
+
+    assert len(fake["Client"].instances) == 2
+    assert fake["Client"].instances[1].api_key == "fallback-key"
+    assert any("rotating to fallback" in rec.message for rec in caplog.records)
+    assert result.query == "q"
+
+
+def test_non_auth_error_does_not_rotate(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("GOOGLE_API_KEY", "primary-key")
+    monkeypatch.setenv("GOOGLE_API_KEY_FALLBACK", "fallback-key")
+    fake = _install_fake_modules(monkeypatch)
+    search = _import_search()
+
+    backend = search.GoogleAdkSearch(model="gemini-2.5-flash", crawl=False)
+    fake["Runner"].instances[0].raise_exc = RuntimeError("network unreachable")
+    with caplog.at_level("WARNING", logger="venturescope.planner.search"):
+        result = backend.search("q")
+
+    assert result.hits == []
+    # Only the initial pair of runners exists — no rotation happened.
+    assert len(fake["Runner"].instances) == 2
+    assert not any("rotating to fallback" in rec.message for rec in caplog.records)
+
+
 def test_model_is_required_kwarg() -> None:
     search = _import_search()
     adk_sig = inspect.signature(search.GoogleAdkSearch)

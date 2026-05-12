@@ -355,7 +355,13 @@ class FirecrawlSearch:
 
 
 class GoogleAdkSearch:
-    """Google ADK grounded search with optional per-URL URL-context extraction."""
+    """Google ADK grounded search with optional per-URL URL-context extraction.
+
+    Supports an optional fallback API key via ``GOOGLE_API_KEY_FALLBACK``: on
+    HTTP 401/403/429 (auth/quota) from the initial grounded-search call the
+    backend rotates to the next key, rebuilds the ADK runners, and retries.
+    Rotation is sticky for the rest of the process lifetime.
+    """
 
     def __init__(
         self,
@@ -367,12 +373,12 @@ class GoogleAdkSearch:
     ) -> None:
         del request_timeout_s  # ADK runner does not expose a per-call timeout in this surface.
         self._model = _validate_adk_model(model)
-        self._api_key = _resolve_google_api_key(
+        self._api_keys = _resolve_google_api_keys(
             api_key,
             error_cls=GoogleAdkAuthError,
             backend_name="Google ADK",
         )
-        os.environ["GOOGLE_API_KEY"] = self._api_key
+        self._active_idx = 0
         self._crawl = crawl
         self._top_k = get_planner_settings().search_top_k
 
@@ -386,27 +392,12 @@ class GoogleAdkSearch:
                 "google-adk is required for the Google ADK search backend"
             ) from exc
 
+        self._Agent = Agent
+        self._InMemoryRunner = InMemoryRunner
+        self._google_search_tool = google_search
+        self._url_context_tool = url_context
         self._types = genai_types
-        self._search_runner = InMemoryRunner(
-            agent=Agent(
-                name="venturescope_search_agent",
-                model=self._model,
-                instruction="Use Google Search to answer with cited sources.",
-                tools=[google_search],
-            ),
-            app_name=_ADK_APP_NAME,
-        )
-        self._url_runner = InMemoryRunner(
-            agent=Agent(
-                name="venturescope_url_context_agent",
-                model=self._model,
-                instruction=(
-                    "Use URL context to extract concise factual page content from supplied URLs."
-                ),
-                tools=[url_context],
-            ),
-            app_name=_ADK_APP_NAME,
-        )
+        self._build_runners()
 
     @property
     def model(self) -> str:
@@ -416,9 +407,52 @@ class GoogleAdkSearch:
     def crawl(self) -> bool:
         return self._crawl
 
+    def _build_runners(self) -> None:
+        os.environ["GOOGLE_API_KEY"] = self._api_keys[self._active_idx]
+        self._search_runner = self._InMemoryRunner(
+            agent=self._Agent(
+                name="venturescope_search_agent",
+                model=self._model,
+                instruction="Use Google Search to answer with cited sources.",
+                tools=[self._google_search_tool],
+            ),
+            app_name=_ADK_APP_NAME,
+        )
+        self._url_runner = self._InMemoryRunner(
+            agent=self._Agent(
+                name="venturescope_url_context_agent",
+                model=self._model,
+                instruction=(
+                    "Use URL context to extract concise factual page content from supplied URLs."
+                ),
+                tools=[self._url_context_tool],
+            ),
+            app_name=_ADK_APP_NAME,
+        )
+
+    def _rotate_key(self) -> bool:
+        if self._active_idx + 1 >= len(self._api_keys):
+            return False
+        self._active_idx += 1
+        log.warning(
+            f"Google ADK: rotating to fallback GOOGLE_API_KEY "
+            f"(#{self._active_idx + 1} of {len(self._api_keys)})"
+        )
+        self._build_runners()
+        return True
+
     def search(self, query: str, *, location: str | None = None) -> SearchResult:
+        while True:
+            try:
+                grounded = _run_adk_async(self._grounded_search(query, location=location))
+            except Exception as exc:
+                if _is_google_auth_or_quota_error(exc) and self._rotate_key():
+                    continue
+                log.warning(f"Google ADK search failed for {query!r}: {type(exc).__name__}: {exc}")
+                return SearchResult(query=query, hits=[])
+            break
+
         try:
-            grounded = _run_adk_async(self._grounded_search(query, location=location))
             hits = [
                 SearchHit(
                     title="ADK synthesis",
@@ -486,7 +520,13 @@ class GoogleAdkSearch:
 
 
 class GoogleGenaiSearch:
-    """Direct ``google.genai`` fallback mirroring the Google ADK search contract."""
+    """Direct ``google.genai`` fallback mirroring the Google ADK search contract.
+
+    Same fallback-key behaviour as :class:`GoogleAdkSearch`: on auth/quota
+    errors from the initial grounded-search call the backend rotates to the
+    next ``GOOGLE_API_KEY_FALLBACK`` (if set), rebuilds its genai client, and
+    retries once. Rotation is sticky.
+    """
 
     def __init__(
         self,
@@ -498,11 +538,12 @@ class GoogleGenaiSearch:
     ) -> None:
         del request_timeout_s  # google.genai call timeout is not exposed in this minimal surface.
         self._model = _validate_adk_model(model)
-        self._api_key = _resolve_google_api_key(
+        self._api_keys = _resolve_google_api_keys(
             api_key,
             error_cls=GoogleGenaiAuthError,
             backend_name="Google genai",
         )
+        self._active_idx = 0
         self._crawl = crawl
         self._top_k = get_planner_settings().search_top_k
 
@@ -514,8 +555,9 @@ class GoogleGenaiSearch:
                 "google.genai is required for the Google genai search backend"
             ) from exc
 
+        self._genai = genai
         self._types = types
-        self._client = genai.Client(api_key=self._api_key)
+        self._build_client()
 
     @property
     def model(self) -> str:
@@ -525,9 +567,34 @@ class GoogleGenaiSearch:
     def crawl(self) -> bool:
         return self._crawl
 
+    def _build_client(self) -> None:
+        self._client = self._genai.Client(api_key=self._api_keys[self._active_idx])
+
+    def _rotate_key(self) -> bool:
+        if self._active_idx + 1 >= len(self._api_keys):
+            return False
+        self._active_idx += 1
+        log.warning(
+            f"Google genai: rotating to fallback GOOGLE_API_KEY "
+            f"(#{self._active_idx + 1} of {len(self._api_keys)})"
+        )
+        self._build_client()
+        return True
+
     def search(self, query: str, *, location: str | None = None) -> SearchResult:
+        while True:
+            try:
+                grounded = self._grounded_search(query, location=location)
+            except Exception as exc:
+                if _is_google_auth_or_quota_error(exc) and self._rotate_key():
+                    continue
+                log.warning(
+                    f"Google genai search failed for {query!r}: {type(exc).__name__}: {exc}"
+                )
+                return SearchResult(query=query, hits=[])
+            break
+
         try:
-            grounded = self._grounded_search(query, location=location)
             hits = [
                 SearchHit(
                     title="ADK synthesis",
@@ -665,6 +732,65 @@ def _resolve_google_api_key(
     if not key or not key.strip():
         raise error_cls(f"GOOGLE_API_KEY is required for the {backend_name} search backend")
     return key.strip()
+
+
+def _resolve_google_api_keys(
+    api_key: str | None,
+    *,
+    error_cls: type[SerpProviderError],
+    backend_name: str,
+) -> list[str]:
+    """Return ``[primary, ?fallback]`` API keys for Google backends.
+
+    If ``api_key`` is given explicitly, it is the only key (no env fallback).
+    Otherwise reads ``GOOGLE_API_KEY`` (primary) and optionally
+    ``GOOGLE_API_KEY_FALLBACK``. Duplicates are filtered.
+    """
+    if api_key is not None:
+        primary = api_key.strip()
+        if not primary:
+            raise error_cls(f"GOOGLE_API_KEY is required for the {backend_name} search backend")
+        return [primary]
+
+    keys: list[str] = []
+    primary = (os.getenv("GOOGLE_API_KEY") or "").strip()
+    if primary:
+        keys.append(primary)
+    fallback = (os.getenv("GOOGLE_API_KEY_FALLBACK") or "").strip()
+    if fallback and fallback not in keys:
+        keys.append(fallback)
+    if not keys:
+        raise error_cls(f"GOOGLE_API_KEY is required for the {backend_name} search backend")
+    return keys
+
+
+_GOOGLE_AUTH_QUOTA_TOKENS = (
+    "RESOURCE_EXHAUSTED",
+    "PERMISSION_DENIED",
+    "UNAUTHENTICATED",
+    "API key not valid",
+    "API_KEY_INVALID",
+    "quota",
+    "Quota",
+)
+
+
+def _is_google_auth_or_quota_error(exc: BaseException) -> bool:
+    """Detect 401/403/429-style errors from google.genai / google.adk surfaces.
+
+    The genai SDK raises ``ClientError``/``APIError`` subclasses that expose
+    HTTP ``code`` or ``status_code``; ADK wraps the same. We probe both and
+    fall back to scanning the message for the canonical Google error tokens.
+    """
+    for attr in ("code", "status_code", "http_status"):
+        value = getattr(exc, attr, None)
+        if isinstance(value, int) and value in (401, 403, 429):
+            return True
+    text = str(exc)
+    if any(token in text for token in _GOOGLE_AUTH_QUOTA_TOKENS):
+        return True
+    # HTTP code may appear as a bare token in the message body.
+    return any(f" {code}" in text or text.startswith(str(code)) for code in (401, 403, 429))
 
 
 def _run_adk_async(coro: Coroutine[Any, Any, _T]) -> _T:
