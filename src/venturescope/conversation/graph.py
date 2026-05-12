@@ -459,13 +459,59 @@ def _format_search_findings(findings: list[SearchFinding]) -> str:
     for finding in findings:
         outcome_label = _SEARCH_OUTCOME_LABELS.get(finding.outcome, finding.outcome)
         bullet = f'- "{finding.query}" → {outcome_label}'
-        if finding.note:
-            bullet += f" — {finding.note}"
+        cleaned_note = _clean_finding_note(finding.note)
+        if cleaned_note:
+            bullet += f" — {cleaned_note}"
         if finding.source_urls:
-            sources = ", ".join(finding.source_urls[:3])
-            bullet += f" ({sources})"
+            short_links = [f"[{_short_url_label(u)}]({u})" for u in finding.source_urls[:3] if u]
+            if short_links:
+                bullet += f" ({', '.join(short_links)})"
         lines.append(bullet)
     return "\n".join(lines)
+
+
+def _clean_finding_note(note: str | None) -> str:
+    """Drop the `observed value=0 …` suffix — observer emits 0 as a 'no data'
+    sentinel, so reporting it as an observation is misleading. Other parts of
+    the note (rejected_reason etc.) are kept intact."""
+    if not note:
+        return ""
+    parts = [p.strip() for p in note.split(";") if p.strip()]
+    keep: list[str] = []
+    for part in parts:
+        lowered = part.lower()
+        if lowered.startswith("observed value="):
+            rhs = part.split("=", 1)[1].strip().split()
+            try:
+                num = float(rhs[0].replace(",", ".")) if rhs else 0.0
+            except ValueError:
+                num = None  # unknown format — keep as-is
+            if num == 0.0:
+                continue
+        keep.append(part)
+    return "; ".join(keep)
+
+
+def _short_url_label(url: str) -> str:
+    """Make a long grounding/redirect URL readable as a markdown link label.
+
+    Google ADK/genai surfaces sources as ``vertexaisearch.cloud.google.com/
+    grounding-api-redirect/<long-token>`` — the full string overflows the chat
+    bubble and reveals nothing about the underlying publisher. Show a short
+    human label; the real URL stays in the link target.
+    """
+    if not url:
+        return url
+    try:
+        from urllib.parse import urlparse
+
+        parsed = urlparse(url)
+        host = parsed.hostname or url
+    except Exception:
+        return url
+    if host == "vertexaisearch.cloud.google.com":
+        return "Google grounding"
+    return host
 
 
 def _build_unresolved_router_reply(

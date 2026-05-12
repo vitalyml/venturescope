@@ -1432,7 +1432,16 @@ def _merge_evidence_into_state(
         rejected_reason = "opex_rent_utilities_monthly implausibly large vs capex_initial"
 
     if rejected_reason:
-        value_str = f"{evidence.value} {evidence.unit or ''}".strip()
+        # Only include the observer's value in the note when it's actually
+        # meaningful. Observer emits ``0`` as the "no data" sentinel, so
+        # surfacing it as ``observed value=0 EUR`` is misleading.
+        value_str = ""
+        try:
+            numeric = float(evidence.value) if evidence.value is not None else 0.0
+        except (TypeError, ValueError):
+            numeric = 0.0
+        if numeric != 0.0:
+            value_str = f"{evidence.value} {evidence.unit or ''}".strip()
         rejected_note = (
             f"{rejected_reason}; observed value={value_str}" if value_str else rejected_reason
         )
