@@ -314,9 +314,26 @@ def _profile_has_calculator(profile_name: str | None) -> bool:
 def _requires_components_paths(
     static_field_acquisition: Mapping[str, Any] | None,
 ) -> tuple[str, ...]:
+    """Profile paths that the planner should proactively decompose.
+
+    Per ADR-0005, ``field_acquisition`` entries with ``mode=="direct"`` are
+    aggregate-equivalent leaves (no component sum/weighted-average): they
+    declare source_preference for the planner but do not need decomposition.
+    Only entries with a composite ``mode`` are returned.
+    """
     if not static_field_acquisition:
         return ()
-    return tuple(static_field_acquisition.keys())
+    out: list[str] = []
+    for path, recipe in static_field_acquisition.items():
+        if isinstance(recipe, FieldAcquisition):
+            mode = recipe.mode
+        elif isinstance(recipe, Mapping):
+            mode = recipe.get("mode", "component_sum")
+        else:
+            mode = "component_sum"
+        if mode != "direct":
+            out.append(path)
+    return tuple(out)
 
 
 def _proactive_decompositions(

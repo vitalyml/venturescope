@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -442,12 +443,38 @@ class GoogleAdkSearch:
         return True
 
     def search(self, query: str, *, location: str | None = None) -> SearchResult:
+        same_key_transient_retries = 0
         while True:
             try:
                 grounded = _run_adk_async(self._grounded_search(query, location=location))
             except Exception as exc:
-                if _is_google_auth_or_quota_error(exc) and self._rotate_key():
-                    continue
+                if _is_google_auth_or_quota_error(exc):
+                    if self._rotate_key():
+                        same_key_transient_retries = 0
+                        continue
+                    log.warning(
+                        f"Google ADK auth/quota error, no fallback key for {query!r}: "
+                        f"{type(exc).__name__}: {exc}"
+                    )
+                    return SearchResult(query=query, hits=[])
+                if _is_transient_unavailable(exc):
+                    if same_key_transient_retries < _TRANSIENT_RETRIES_PER_KEY:
+                        same_key_transient_retries += 1
+                        log.warning(
+                            f"Google ADK transient ({type(exc).__name__}) for {query!r}; "
+                            f"retry {same_key_transient_retries}/{_TRANSIENT_RETRIES_PER_KEY} "
+                            f"after {_TRANSIENT_BACKOFF_S}s backoff"
+                        )
+                        time.sleep(_TRANSIENT_BACKOFF_S)
+                        continue
+                    if self._rotate_key():
+                        # No further retries on the new key — one attempt only.
+                        same_key_transient_retries = _TRANSIENT_RETRIES_PER_KEY
+                        log.warning(
+                            "Google ADK persistent transient errors; rotated key and "
+                            f"retrying once for {query!r}"
+                        )
+                        continue
                 log.warning(f"Google ADK search failed for {query!r}: {type(exc).__name__}: {exc}")
                 return SearchResult(query=query, hits=[])
             break
@@ -583,12 +610,37 @@ class GoogleGenaiSearch:
         return True
 
     def search(self, query: str, *, location: str | None = None) -> SearchResult:
+        same_key_transient_retries = 0
         while True:
             try:
                 grounded = self._grounded_search(query, location=location)
             except Exception as exc:
-                if _is_google_auth_or_quota_error(exc) and self._rotate_key():
-                    continue
+                if _is_google_auth_or_quota_error(exc):
+                    if self._rotate_key():
+                        same_key_transient_retries = 0
+                        continue
+                    log.warning(
+                        f"Google genai auth/quota error, no fallback key for {query!r}: "
+                        f"{type(exc).__name__}: {exc}"
+                    )
+                    return SearchResult(query=query, hits=[])
+                if _is_transient_unavailable(exc):
+                    if same_key_transient_retries < _TRANSIENT_RETRIES_PER_KEY:
+                        same_key_transient_retries += 1
+                        log.warning(
+                            f"Google genai transient ({type(exc).__name__}) for {query!r}; "
+                            f"retry {same_key_transient_retries}/{_TRANSIENT_RETRIES_PER_KEY} "
+                            f"after {_TRANSIENT_BACKOFF_S}s backoff"
+                        )
+                        time.sleep(_TRANSIENT_BACKOFF_S)
+                        continue
+                    if self._rotate_key():
+                        same_key_transient_retries = _TRANSIENT_RETRIES_PER_KEY
+                        log.warning(
+                            "Google genai persistent transient errors; rotated key and "
+                            f"retrying once for {query!r}"
+                        )
+                        continue
                 log.warning(
                     f"Google genai search failed for {query!r}: {type(exc).__name__}: {exc}"
                 )
@@ -793,6 +845,39 @@ def _is_google_auth_or_quota_error(exc: BaseException) -> bool:
         return True
     # HTTP code may appear as a bare token in the message body.
     return any(f" {code}" in text or text.startswith(str(code)) for code in (401, 403, 429))
+
+
+_GOOGLE_TRANSIENT_TOKENS = (
+    "UNAVAILABLE",
+    "INTERNAL",
+    "DEADLINE_EXCEEDED",
+    "high demand",
+    "Service Unavailable",
+    "currently experiencing",
+)
+
+
+def _is_transient_unavailable(exc: BaseException) -> bool:
+    """Detect 5xx / UNAVAILABLE-style transient errors from Google APIs.
+
+    These are short-lived server-side throttles or capacity spikes (most
+    commonly ``503 UNAVAILABLE`` from ``gemini-2.5-flash`` during peak load).
+    Per ADR-0005 they should trigger a bounded same-key retry, then a key
+    rotation, rather than collapsing immediately to ``0 hits``.
+    """
+    for attr in ("code", "status_code", "http_status"):
+        value = getattr(exc, attr, None)
+        if isinstance(value, int) and 500 <= value < 600:
+            return True
+    text = str(exc)
+    if any(token in text for token in _GOOGLE_TRANSIENT_TOKENS):
+        return True
+    return any(f" {code}" in text or text.startswith(str(code)) for code in (500, 502, 503, 504))
+
+
+# ADR-0005 §B: bounded retry policy for transient 5xx errors.
+_TRANSIENT_RETRIES_PER_KEY = 1
+_TRANSIENT_BACKOFF_S = 2.0
 
 
 def _run_adk_async(coro: Coroutine[Any, Any, _T]) -> _T:

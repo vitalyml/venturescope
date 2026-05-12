@@ -5,6 +5,9 @@ field_source heuristic:
 - paths containing price_per_unit, variable_cost_per_unit,
   units_per_month_initial, acquisition_cost_per_customer -> "web"
 - everything else -> "user"
+
+Profiles override this via ``field_acquisition[path].source_preference``;
+the heuristic only fires for paths without an explicit entry.
 """
 
 from __future__ import annotations

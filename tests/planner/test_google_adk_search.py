@@ -42,19 +42,26 @@ class _FakeInMemoryRunner:
         # Each call to run_async pops one batch from this queue.
         self.event_batches: list[list[Any]] = []
         # Optional exception to raise on next run_async call.
-        self.raise_exc: BaseException | None = None
+        # If set to a list, each call pops the next element (None = no raise).
+        self.raise_exc: BaseException | list[BaseException | None] | None = None
         _FakeInMemoryRunner.instances.append(self)
 
     def queue(self, events: list[Any]) -> None:
         self.event_batches.append(events)
+
+    def _next_exc(self) -> BaseException | None:
+        if isinstance(self.raise_exc, list):
+            return self.raise_exc.pop(0) if self.raise_exc else None
+        return self.raise_exc
 
     async def run_async(
         self, *, user_id: str, session_id: str, new_message: Any
     ) -> AsyncIterator[Any]:
         prompt = new_message.parts[0].text
         self.prompts.append(prompt)
-        if self.raise_exc is not None:
-            raise self.raise_exc
+        exc = self._next_exc()
+        if exc is not None:
+            raise exc
         batch = self.event_batches.pop(0) if self.event_batches else []
         for event in batch:
             yield event
@@ -196,12 +203,19 @@ def _install_fake_modules(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         def __init__(self) -> None:
             self.calls: list[dict[str, Any]] = []
             self.responses: list[Any] = []
-            self.raise_exc: BaseException | None = None
+            # If a list, each call pops the next element (None = no raise).
+            self.raise_exc: BaseException | list[BaseException | None] | None = None
+
+        def _next_exc(self) -> BaseException | None:
+            if isinstance(self.raise_exc, list):
+                return self.raise_exc.pop(0) if self.raise_exc else None
+            return self.raise_exc
 
         def generate_content(self, *, model: str, contents: str, config: Any) -> Any:
             self.calls.append({"model": model, "contents": contents, "config": config})
-            if self.raise_exc is not None:
-                raise self.raise_exc
+            exc = self._next_exc()
+            if exc is not None:
+                raise exc
             if not self.responses:
                 return types.SimpleNamespace(text="", candidates=[])
             return self.responses.pop(0)
@@ -636,3 +650,140 @@ def test_model_passed_through_to_agent(fake_google: dict[str, Any]) -> None:
     genai_backend.search("q")
     assert client.models.calls, "generate_content should have been invoked"
     assert client.models.calls[0]["model"] == "gemini-2.5-pro"
+
+
+# ---------------------------------------------------------------------------
+# ADR-0005: transient 5xx (503/UNAVAILABLE) retry + key rotation
+# ---------------------------------------------------------------------------
+
+
+def test_is_transient_unavailable_matches_5xx_and_unavailable() -> None:
+    search = _import_search()
+
+    class _ErrWithCode(RuntimeError):
+        def __init__(self, msg: str, code: int) -> None:
+            super().__init__(msg)
+            self.code = code
+
+    assert search._is_transient_unavailable(_ErrWithCode("boom", 503))
+    assert search._is_transient_unavailable(_ErrWithCode("boom", 500))
+    assert search._is_transient_unavailable(_ErrWithCode("boom", 504))
+    assert search._is_transient_unavailable(RuntimeError("503 UNAVAILABLE high demand"))
+    assert search._is_transient_unavailable(RuntimeError("Service Unavailable"))
+    # Auth/quota and generic errors are NOT transient-unavailable.
+    assert not search._is_transient_unavailable(RuntimeError("429 RESOURCE_EXHAUSTED"))
+    assert not search._is_transient_unavailable(RuntimeError("401 UNAUTHENTICATED"))
+    assert not search._is_transient_unavailable(RuntimeError("network unreachable"))
+
+
+def test_adk_retries_once_on_same_key_after_503(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """First 503 triggers one retry on the same key; second call succeeds → no rotation."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "primary-key")
+    monkeypatch.setenv("GOOGLE_API_KEY_FALLBACK", "fallback-key")
+    fake = _install_fake_modules(monkeypatch)
+    search = _import_search()
+    # Skip the 2s sleep — we don't want real wall-clock delay in tests.
+    monkeypatch.setattr(search.time, "sleep", lambda *_a, **_kw: None)
+
+    backend = search.GoogleAdkSearch(model="gemini-2.5-flash", crawl=False)
+    runner = fake["Runner"].instances[0]
+    # First call raises 503, second call succeeds (empty events).
+    runner.raise_exc = [RuntimeError("503 UNAVAILABLE high demand"), None]
+
+    with caplog.at_level("WARNING", logger="venturescope.planner.search"):
+        result = backend.search("q")
+
+    # Same runner invoked twice — exactly one retry happened.
+    assert len(runner.prompts) == 2
+    # No rotation: only the initial pair of runners.
+    assert len(fake["Runner"].instances) == 2
+    assert not any("rotating" in rec.message for rec in caplog.records)
+    assert any("transient" in rec.message.lower() for rec in caplog.records)
+    assert result.query == "q"
+
+
+def test_adk_rotates_after_persistent_503(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Persistent 503 on primary → after one retry, rotate to fallback and retry once."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "primary-key")
+    monkeypatch.setenv("GOOGLE_API_KEY_FALLBACK", "fallback-key")
+    fake = _install_fake_modules(monkeypatch)
+    search = _import_search()
+    monkeypatch.setattr(search.time, "sleep", lambda *_a, **_kw: None)
+
+    backend = search.GoogleAdkSearch(model="gemini-2.5-flash", crawl=False)
+    primary_runner = fake["Runner"].instances[0]
+    # Both calls on primary raise 503 (initial + retry).
+    primary_runner.raise_exc = [
+        RuntimeError("503 UNAVAILABLE"),
+        RuntimeError("503 UNAVAILABLE"),
+    ]
+
+    with caplog.at_level("WARNING", logger="venturescope.planner.search"):
+        result = backend.search("q")
+
+    # Rotation happened (2 more runners built on fallback key).
+    assert len(fake["Runner"].instances) == 4
+    import os as _os
+
+    assert _os.environ["GOOGLE_API_KEY"] == "fallback-key"
+    assert any("rotated" in rec.message.lower() for rec in caplog.records)
+    # The fallback runner was invoked exactly once — no retry post-rotation.
+    fallback_runner = fake["Runner"].instances[2]
+    assert len(fallback_runner.prompts) == 1
+    assert result.query == "q"
+
+
+def test_adk_returns_empty_after_503_exhausts_single_key(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """With one key only, after one retry on 503 the backend gives up."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "primary-key")
+    monkeypatch.delenv("GOOGLE_API_KEY_FALLBACK", raising=False)
+    fake = _install_fake_modules(monkeypatch)
+    search = _import_search()
+    monkeypatch.setattr(search.time, "sleep", lambda *_a, **_kw: None)
+
+    backend = search.GoogleAdkSearch(model="gemini-2.5-flash", crawl=False)
+    runner = fake["Runner"].instances[0]
+    runner.raise_exc = [
+        RuntimeError("503 UNAVAILABLE"),
+        RuntimeError("503 UNAVAILABLE"),
+    ]
+
+    with caplog.at_level("WARNING", logger="venturescope.planner.search"):
+        result = backend.search("q")
+
+    assert result.hits == []
+    assert len(runner.prompts) == 2  # initial + 1 retry, no more
+    # No rotation possible — only one key configured.
+    assert len(fake["Runner"].instances) == 2
+    assert not any("rotated" in rec.message.lower() for rec in caplog.records)
+
+
+def test_genai_retries_on_503(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """genai backend mirrors ADK retry behavior on transient errors."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "primary-key")
+    monkeypatch.delenv("GOOGLE_API_KEY_FALLBACK", raising=False)
+    fake = _install_fake_modules(monkeypatch)
+    search = _import_search()
+    monkeypatch.setattr(search.time, "sleep", lambda *_a, **_kw: None)
+
+    backend = search.GoogleGenaiSearch(model="gemini-2.5-flash", crawl=False)
+    client = fake["Client"].instances[0]
+    # First call: 503, second call: success with empty body.
+    client.models.raise_exc = [
+        RuntimeError("503 UNAVAILABLE high demand"),
+        None,
+    ]
+
+    with caplog.at_level("WARNING", logger="venturescope.planner.search"):
+        result = backend.search("q")
+
+    assert len(client.models.calls) == 2
+    assert result.query == "q"
