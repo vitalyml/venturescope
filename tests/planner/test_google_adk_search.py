@@ -787,3 +787,96 @@ def test_genai_retries_on_503(
 
     assert len(client.models.calls) == 2
     assert result.query == "q"
+
+
+# ---------------------------------------------------------------------------
+# Multi-key fallback resolution (GOOGLE_API_KEY_FALLBACK / _2 / _3 / ...)
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_keys_picks_up_numbered_fallbacks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Scanning collects FALLBACK + FALLBACK_2 + FALLBACK_3 in order, deduped."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "primary")
+    monkeypatch.setenv("GOOGLE_API_KEY_FALLBACK", "fallback-1")
+    monkeypatch.setenv("GOOGLE_API_KEY_FALLBACK_2", "fallback-2")
+    monkeypatch.setenv("GOOGLE_API_KEY_FALLBACK_3", "fallback-3")
+    search = _import_search()
+    keys = search._resolve_google_api_keys(
+        None,
+        error_cls=search.GoogleAdkAuthError,
+        backend_name="Google ADK",
+    )
+    assert keys == ["primary", "fallback-1", "fallback-2", "fallback-3"]
+
+
+def test_resolve_keys_stops_at_first_missing_numbered_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Scanning halts at the first missing FALLBACK_N (gaps not allowed)."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "primary")
+    monkeypatch.setenv("GOOGLE_API_KEY_FALLBACK", "fallback-1")
+    # _2 is missing; _3 must NOT be picked up.
+    monkeypatch.delenv("GOOGLE_API_KEY_FALLBACK_2", raising=False)
+    monkeypatch.setenv("GOOGLE_API_KEY_FALLBACK_3", "fallback-3-orphan")
+    search = _import_search()
+    keys = search._resolve_google_api_keys(
+        None,
+        error_cls=search.GoogleAdkAuthError,
+        backend_name="Google ADK",
+    )
+    assert keys == ["primary", "fallback-1"]
+
+
+def test_resolve_keys_dedupes_across_fallbacks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """If the same key is repeated across env vars, it appears only once."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "shared-key")
+    monkeypatch.setenv("GOOGLE_API_KEY_FALLBACK", "shared-key")
+    monkeypatch.setenv("GOOGLE_API_KEY_FALLBACK_2", "unique-2")
+    search = _import_search()
+    keys = search._resolve_google_api_keys(
+        None,
+        error_cls=search.GoogleAdkAuthError,
+        backend_name="Google ADK",
+    )
+    assert keys == ["shared-key", "unique-2"]
+
+
+def test_adk_rotates_through_three_keys_on_quota_exhaustion(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Persistent quota errors rotate primary → FALLBACK → FALLBACK_2 in order."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "key-primary")
+    monkeypatch.setenv("GOOGLE_API_KEY_FALLBACK", "key-fallback-1")
+    monkeypatch.setenv("GOOGLE_API_KEY_FALLBACK_2", "key-fallback-2")
+    fake = _install_fake_modules(monkeypatch)
+    search = _import_search()
+    monkeypatch.setattr(search.time, "sleep", lambda *_a, **_kw: None)
+
+    backend = search.GoogleAdkSearch(model="gemini-2.5-flash", crawl=False)
+    # Each successive runner pair raises quota → rotate; the third pair succeeds.
+    fake["Runner"].instances[0].raise_exc = RuntimeError("429 RESOURCE_EXHAUSTED")
+    # After first rotation, runners 2 & 3 are built; trigger another quota on them.
+    # We attach the next exception lazily by patching _rotate_key to seed runners.
+    original_rotate = backend._rotate_key
+
+    def _rotate_then_seed() -> bool:
+        rotated = original_rotate()
+        if rotated and len(fake["Runner"].instances) >= 4:
+            # Only the FIRST fallback (key-fallback-1) raises again; the
+            # second fallback (key-fallback-2) succeeds.
+            if backend._active_idx == 1:
+                fake["Runner"].instances[-2].raise_exc = RuntimeError("429 RESOURCE_EXHAUSTED")
+        return rotated
+
+    backend._rotate_key = _rotate_then_seed  # type: ignore[method-assign]
+
+    with caplog.at_level("WARNING", logger="venturescope.planner.search"):
+        result = backend.search("q")
+
+    import os as _os
+
+    assert _os.environ["GOOGLE_API_KEY"] == "key-fallback-2"
+    # Two rotations took place — at least two warning messages mention it.
+    rotation_logs = [r for r in caplog.records if "rotating to fallback" in r.message]
+    assert len(rotation_logs) == 2
+    assert result.query == "q"

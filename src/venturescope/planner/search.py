@@ -358,10 +358,12 @@ class FirecrawlSearch:
 class GoogleAdkSearch:
     """Google ADK grounded search with optional per-URL URL-context extraction.
 
-    Supports an optional fallback API key via ``GOOGLE_API_KEY_FALLBACK``: on
-    HTTP 401/403/429 (auth/quota) from the initial grounded-search call the
-    backend rotates to the next key, rebuilds the ADK runners, and retries.
-    Rotation is sticky for the rest of the process lifetime.
+    Supports an ordered list of fallback API keys:
+    ``GOOGLE_API_KEY_FALLBACK``, ``GOOGLE_API_KEY_FALLBACK_2``, … On HTTP
+    401/403/429 (auth/quota) or after the §B bounded-retry budget on
+    503/UNAVAILABLE is exhausted, the backend rotates to the next key,
+    rebuilds the ADK runners, and retries. Rotation is sticky for the rest
+    of the process lifetime.
     """
 
     def __init__(
@@ -550,10 +552,9 @@ class GoogleAdkSearch:
 class GoogleGenaiSearch:
     """Direct ``google.genai`` fallback mirroring the Google ADK search contract.
 
-    Same fallback-key behaviour as :class:`GoogleAdkSearch`: on auth/quota
-    errors from the initial grounded-search call the backend rotates to the
-    next ``GOOGLE_API_KEY_FALLBACK`` (if set), rebuilds its genai client, and
-    retries once. Rotation is sticky.
+    Same multi-key rotation behaviour as :class:`GoogleAdkSearch`: scans
+    ``GOOGLE_API_KEY_FALLBACK``, ``GOOGLE_API_KEY_FALLBACK_2``, … and rotates
+    on auth/quota or persistent 5xx errors. Rotation is sticky.
     """
 
     def __init__(
@@ -788,17 +789,25 @@ def _resolve_google_api_key(
     return key.strip()
 
 
+_MAX_NUMBERED_FALLBACK_KEYS = 9
+
+
 def _resolve_google_api_keys(
     api_key: str | None,
     *,
     error_cls: type[SerpProviderError],
     backend_name: str,
 ) -> list[str]:
-    """Return ``[primary, ?fallback]`` API keys for Google backends.
+    """Return the ordered list of API keys for Google backends.
 
     If ``api_key`` is given explicitly, it is the only key (no env fallback).
-    Otherwise reads ``GOOGLE_API_KEY`` (primary) and optionally
-    ``GOOGLE_API_KEY_FALLBACK``. Duplicates are filtered.
+    Otherwise reads ``GOOGLE_API_KEY`` (primary) and any of these fallbacks
+    in order:
+      - ``GOOGLE_API_KEY_FALLBACK``
+      - ``GOOGLE_API_KEY_FALLBACK_2``, ``GOOGLE_API_KEY_FALLBACK_3``, …
+        up to ``_{_MAX_NUMBERED_FALLBACK_KEYS}`` (scanning stops at the
+        first missing/empty variable).
+    Duplicates are filtered while preserving order.
     """
     if api_key is not None:
         primary = api_key.strip()
@@ -807,12 +816,20 @@ def _resolve_google_api_keys(
         return [primary]
 
     keys: list[str] = []
-    primary = (os.getenv("GOOGLE_API_KEY") or "").strip()
-    if primary:
-        keys.append(primary)
-    fallback = (os.getenv("GOOGLE_API_KEY_FALLBACK") or "").strip()
-    if fallback and fallback not in keys:
-        keys.append(fallback)
+
+    def _append(value: str) -> None:
+        v = (value or "").strip()
+        if v and v not in keys:
+            keys.append(v)
+
+    _append(os.getenv("GOOGLE_API_KEY") or "")
+    _append(os.getenv("GOOGLE_API_KEY_FALLBACK") or "")
+    for index in range(2, _MAX_NUMBERED_FALLBACK_KEYS + 1):
+        value = os.getenv(f"GOOGLE_API_KEY_FALLBACK_{index}")
+        if value is None or not value.strip():
+            break
+        _append(value)
+
     if not keys:
         raise error_cls(f"GOOGLE_API_KEY is required for the {backend_name} search backend")
     return keys
