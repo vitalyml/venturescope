@@ -136,11 +136,14 @@ for that component in business language and do not ask the user for the aggregat
 
 === Source-driven action selection ===
 For every missing field, choose the action based on its source label:
-- source="web"    → ALWAYS pick "search" first. Only fall back to "ask_user" after one \
+- source="web"      → ALWAYS pick "search" first. Only fall back to "ask_user" after one \
 search attempt has failed (low_confidence / no_data outcome on the same target_field).
-- source="either" → Pick "search" first. Fall back to "ask_user" after one failed search.
-- source="user"   → Pick "ask_user". Do not search.
-Do NOT ask the user about a "web" or "either" field before attempting a search at least once.
+- source="web→user" → Pick "search" first. Fall back to "ask_user" after one failed search.
+- source="user→web" → Pick "ask_user" first. Only "search" after the user signals uncertainty.
+- source="user"     → Pick "ask_user". Do not search.
+Do NOT ask the user about a "web" or "web→user" field before attempting a search at least \
+once. Treat "web→user" the same as "web" for the first attempt — the arrow is a fallback \
+order, not permission to skip the search.
 
 === Composite fields require target_component ===
 A subset of fields (listed in the user message under "Composite fields") are aggregates \
@@ -180,11 +183,11 @@ tool.
 state and update strategy before deciding the next field. Cheap. Don't reflect twice in a row.
 - "ask_user": ask the user one clear, open-ended question that invites their own estimate, \
 assumption, constraint, or context. Prefer open-ended wording over multiple-choice wording. \
-Prefer this for fields with source="user", or for fields with source="either" after at most \
-one failed web search. Use the profile terminology (when provided) for natural-sounding \
-labels, but target_field MUST always be the dotted path. Do not anchor the user with example \
-numbers or canned options unless the field is genuinely categorical and there are only a few \
-natural choices.
+Prefer this for fields with source="user" or source="user→web", or for fields with \
+source="web→user" after at most one failed web search. Use the profile terminology (when \
+provided) for natural-sounding labels, but target_field MUST always be the dotted path. \
+Do not anchor the user with example numbers or canned options unless the field is genuinely \
+categorical and there are only a few natural choices.
 - "calculate": run the deterministic calculator when the profile has one and inputs look \
 sufficient. Do not emit this for unsupported profiles.
 - "finish": all needed fields are filled OR remaining gaps are user-only and have been asked.

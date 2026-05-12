@@ -246,3 +246,6 @@ debug_last_conversation.json
 
 # Local MCP servers / vendored tools
 /mcp_excalidraw/
+
+# Local Streamlit runtime logs from debug sessions
+.runtime/
