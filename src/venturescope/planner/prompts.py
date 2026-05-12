@@ -143,9 +143,11 @@ Do NOT ask the user about a "web" or "either" field before attempting a search a
 
 === Action descriptions ===
 - "search": research a missing field on the web. Set target_field (dotted path) and \
-search_query. The query MUST include the location and the currency code or local term \
-(so results return prices in the right currency). Do NOT hardcode any year unless trend \
-data is needed; freshness is handled by the search tool.
+search_query. The query MUST EXPLICITLY contain BOTH the country/region ({idea.location}) \
+AND the currency code ({idea.currency}) — never omit either. Example template: \
+"<topic> in {idea.location} priced in {idea.currency}". \
+Do NOT hardcode any year unless trend data is needed; freshness is handled by the search \
+tool.
 - "reflect": only choose this when you have new observations and want to summarize the \
 state and update strategy before deciding the next field. Cheap. Don't reflect twice in a row.
 - "ask_user": ask the user one clear, open-ended question that invites their own estimate, \
@@ -229,10 +231,14 @@ def observer_prompt(
     system = f"""Extract a single FieldEvidence value for the target field from the search results.
 
 === Rules ===
-- Currency: the value must be expressed in {idea.currency}. If the source uses a different \
-currency (e.g. "$", "€", or anything other than {idea.currency}), DO NOT extract — return a \
-value of 0 with confidence="low" and a note explaining the currency mismatch (the validator \
-will reject it).
+- Currency: the value MUST be expressed in {idea.currency}. If the source uses a different \
+currency (e.g. "$", "€", or anything other than {idea.currency}), CONVERT the number to \
+{idea.currency} using a reasonable approximate exchange rate (use widely-known recent rates; \
+no fancy precision needed). Set unit to "{idea.currency}" or "{idea.currency}/month" — never \
+the foreign code. In the note, record the original number, the source currency, and the \
+approximate rate you used, e.g. "converted from 100 USD at ≈1 USD ≈ 90 RUB". Only fall back \
+to value=0 / confidence="low" if NO source-currency value can be parsed or no plausible rate \
+can be estimated.
 - Freshness: prefer the result with the most recent published_date. If multiple results give \
 different values, prefer the most recent and most authoritative source.
 - Range: if a range is given, use the midpoint.
@@ -287,7 +293,9 @@ to infer the mapping, "low" if uncertain
 - DO NOT invent components that aren't in the provided list.
 - DO NOT include components the user didn't mention — leave them out entirely.
 - ZERO IS A VALID ANSWER — "0", "$0", "zero", "none", "n/a" → value=0, confidence="high".
-- If the user wrote a different currency, convert if obvious; otherwise omit that component.
+- If the user wrote a different currency, CONVERT each value to {idea.currency} using a \
+recent widely-known approximate exchange rate. Store the converted number; never store the \
+foreign value.
 - If the answer is unparseable or refuses to answer ("don't know", "skip"), return an \
 empty list.
 
@@ -313,8 +321,12 @@ def observer_user_answer_prompt(
 
 === Rules ===
 - If the target field is numeric, return a numeric value (int or float). Currency-sensitive \
-numeric fields must be in {idea.currency}. If the user wrote a different currency, convert if \
-obvious; otherwise return value=0 with confidence="low" and a note.
+numeric fields MUST be in {idea.currency}. If the user wrote a different currency, CONVERT to \
+{idea.currency} using a reasonable approximate exchange rate (recent widely-known rate). Set \
+unit to "{idea.currency}" or "{idea.currency}/month" — never the foreign code. In the note, \
+record the original number, the source currency, and the rate used \
+(e.g. "converted from 100 USD at ≈1 USD ≈ 90 RUB"). Only return value=0 / confidence="low" \
+when the user gave no number you can parse at all.
 - FRACTION FIELDS — any field whose path contains "_rate", "_fraction", or "_tax_rate" \
 (e.g. churn_rate, effective_tax_rate) must be stored as a decimal fraction between 0 and 1. \
 If the user gives "3" meaning 3%, store 0.03. If the user gives "97" meaning 97%, store 0.97. \

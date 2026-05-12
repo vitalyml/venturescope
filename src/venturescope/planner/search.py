@@ -46,7 +46,7 @@ _BING_REDIRECT_HOSTS = {"www.bing.com", "bing.com", "cn.bing.com"}
 _BRAVE_ENDPOINT = "https://api.search.brave.com/res/v1/web/search"
 _SERPER_ENDPOINT = "https://google.serper.dev/search"
 _FIRECRAWL_ENDPOINT = "https://api.firecrawl.dev/v2/search"
-_ADK_SYNTHESIS_URL = "https://gemini.google.com/"
+ADK_SYNTHESIS_URL = "https://gemini.google.com/"
 _PER_HIT_CONTENT_CHARS = 8_000
 _ADK_APP_NAME = "venturescope_planner"
 _ADK_USER_ID = "venturescope"
@@ -456,13 +456,14 @@ class GoogleAdkSearch:
             hits = [
                 SearchHit(
                     title="ADK synthesis",
-                    url=_ADK_SYNTHESIS_URL,
+                    url=ADK_SYNTHESIS_URL,
                     content=_compose_content(
                         snippet=grounded.text,
                         page_markdown="",
                     )[:_PER_HIT_CONTENT_CHARS],
                 )
             ]
+            grounding_urls = [u.url for u in _dedupe_grounding_urls(grounded.urls) if u.url]
             if self._crawl:
                 for grounded_url in _dedupe_grounding_urls(grounded.urls)[: self._top_k]:
                     content = _run_adk_async(self._extract_url(query, grounded_url.url))
@@ -484,7 +485,7 @@ class GoogleAdkSearch:
             return SearchResult(query=query, hits=[])
 
         _log_hits(query, hits)
-        return SearchResult(query=query, hits=hits)
+        return SearchResult(query=query, hits=hits, grounding_urls=grounding_urls)
 
     async def _grounded_search(self, query: str, *, location: str | None) -> _GroundedSearch:
         prompt = _adk_search_prompt(query, location=location)
@@ -598,13 +599,14 @@ class GoogleGenaiSearch:
             hits = [
                 SearchHit(
                     title="ADK synthesis",
-                    url=_ADK_SYNTHESIS_URL,
+                    url=ADK_SYNTHESIS_URL,
                     content=_compose_content(
                         snippet=grounded.text,
                         page_markdown="",
                     )[:_PER_HIT_CONTENT_CHARS],
                 )
             ]
+            grounding_urls = [u.url for u in _dedupe_grounding_urls(grounded.urls) if u.url]
             if self._crawl:
                 for grounded_url in _dedupe_grounding_urls(grounded.urls)[: self._top_k]:
                     content = self._extract_url(query, grounded_url.url)
@@ -626,7 +628,7 @@ class GoogleGenaiSearch:
             return SearchResult(query=query, hits=[])
 
         _log_hits(query, hits)
-        return SearchResult(query=query, hits=hits)
+        return SearchResult(query=query, hits=hits, grounding_urls=grounding_urls)
 
     def _grounded_search(self, query: str, *, location: str | None) -> _GroundedSearch:
         response = self._client.models.generate_content(

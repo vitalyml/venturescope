@@ -47,6 +47,10 @@ class PlannerStepResult:
     soft_extraction_retry: bool = False
     dynamic_decompositions: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     recent_search_findings: list[SearchFinding] = field(default_factory=list)
+    # All search attempts produced during THIS outer-turn planner invocation
+    # (not filtered to the asked field). Used by the UI to surface what the
+    # agent actually did during the step.
+    turn_searches: list[SearchFinding] = field(default_factory=list)
 
 
 def _extract_interrupt_payload(result: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -108,6 +112,15 @@ def run_planner_step(
     so the user's component-level progress is not erased.
     """
     config: dict[str, Any] = {"configurable": {"thread_id": planner_thread_id(conversation_id)}}
+
+    # Capture the planner's iteration counter before invoking so we can later
+    # identify which search attempts belong to THIS outer-turn step.
+    pre_snapshot = graph.get_state(config)
+    pre_iteration = (
+        int(pre_snapshot.values.get("iterations", 0))
+        if pre_snapshot is not None and pre_snapshot.values
+        else 0
+    )
 
     if idea is not None:
         bootstrap_state = initial_state(
@@ -181,6 +194,7 @@ def run_planner_step(
         if target_field is not None
         else []
     )
+    turn_searches = _turn_searches(attempts, iteration_floor=pre_iteration)
 
     return PlannerStepResult(
         new_schema=new_schema,
@@ -192,7 +206,75 @@ def run_planner_step(
         soft_extraction_retry=soft_extraction_retry,
         dynamic_decompositions=dynamic_decompositions,
         recent_search_findings=recent_search_findings,
+        turn_searches=turn_searches,
     )
+
+
+def _turn_searches(
+    attempts: Mapping[str, Any] | None,
+    *,
+    iteration_floor: int,
+) -> list[SearchFinding]:
+    """All search attempts produced in the current outer-turn planner step.
+
+    Walks every bucket in ``attempts``, filters to action="search" with
+    ``iteration > iteration_floor`` (i.e. recorded during this invocation),
+    and returns them ordered chronologically.
+    """
+    if not attempts:
+        return []
+    items: list[tuple[int, SearchFinding]] = []
+    for bucket in attempts.values():
+        if not bucket:
+            continue
+        for raw in bucket:
+            action = (
+                getattr(raw, "action", None) if not isinstance(raw, Mapping) else raw.get("action")
+            )
+            if action != "search":
+                continue
+            iteration = (
+                getattr(raw, "iteration", 0)
+                if not isinstance(raw, Mapping)
+                else raw.get("iteration", 0)
+            )
+            try:
+                iter_int = int(iteration or 0)
+            except (TypeError, ValueError):
+                iter_int = 0
+            if iter_int <= iteration_floor:
+                continue
+            query = (
+                getattr(raw, "query_or_question", None)
+                if not isinstance(raw, Mapping)
+                else raw.get("query_or_question")
+            )
+            if not query:
+                continue
+            outcome = (
+                getattr(raw, "outcome", None)
+                if not isinstance(raw, Mapping)
+                else raw.get("outcome")
+            )
+            urls_raw = (
+                getattr(raw, "source_urls", None)
+                if not isinstance(raw, Mapping)
+                else raw.get("source_urls")
+            )
+            note = getattr(raw, "note", None) if not isinstance(raw, Mapping) else raw.get("note")
+            items.append(
+                (
+                    iter_int,
+                    SearchFinding(
+                        query=str(query),
+                        outcome=str(outcome) if outcome else "unknown",
+                        source_urls=[str(u) for u in (urls_raw or []) if u],
+                        note=str(note) if note else None,
+                    ),
+                )
+            )
+    items.sort(key=lambda kv: kv[0])
+    return [finding for _, finding in items]
 
 
 def _recent_search_findings(

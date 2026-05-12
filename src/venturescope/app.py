@@ -47,6 +47,22 @@ def _format_progress_log(node_name: str, updates: dict[str, Any]) -> list[str]:
         elif updates.get("assistant_reply") and updates.get("router_session"):
             lines.append("router needs more info to pick a profile")
     elif node_name == "planner_step":
+        searches = updates.get("planner_turn_searches") or []
+        for s in searches:
+            if not isinstance(s, dict):
+                continue
+            query = str(s.get("query") or "").strip()
+            if not query:
+                continue
+            outcome = str(s.get("outcome") or "").strip()
+            outcome_label = _SEARCH_OUTCOME_LABELS.get(outcome, outcome) if outcome else ""
+            urls = s.get("source_urls") or []
+            tail = ""
+            if outcome_label:
+                tail += f" → {outcome_label}"
+            if isinstance(urls, list) and urls:
+                tail += f" ({len(urls)} source{'s' if len(urls) > 1 else ''})"
+            lines.append(f"🔍 web search: «{query}»{tail}")
         target = updates.get("planner_target_field")
         if target:
             short = str(target).rsplit(".", 1)[-1]
@@ -59,6 +75,15 @@ def _format_progress_log(node_name: str, updates: dict[str, Any]) -> list[str]:
         elif updates.get("status") == "failed":
             lines.append("planner aborted")
     return lines
+
+
+_SEARCH_OUTCOME_LABELS: dict[str, str] = {
+    "filled": "filled",
+    "low_confidence": "low confidence",
+    "no_data": "no usable data",
+    "user_pending": "asked you",
+    "noted": "noted",
+}
 
 
 def _inject_styles() -> None:
@@ -403,6 +428,124 @@ def _inject_styles() -> None:
             opacity: 0.55;
             margin: 0.1rem 0 0.45rem 1.85rem;
         }
+
+        /* ---------- question plan side panel ----------
+           Compact side variant rendered in the right column next to the chat,
+           mirroring the router-leaning panel layout. Always shows the full
+           list; answered items stay visible with a green check. The current
+           question is expanded inline with its sub-components. */
+        .vs-qp-side {
+            font-size: 0.92em;
+            position: sticky;
+            bottom: 1rem;
+            max-height: calc(100vh - 8rem);
+            overflow-y: auto;
+            padding: 0.6rem 0.7rem;
+            border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+            border-radius: 0.55rem;
+            background: color-mix(in srgb, currentColor 3%, transparent);
+            backdrop-filter: blur(6px);
+        }
+        .vs-qp-side-title {
+            font-size: 0.95em;
+            font-weight: 600;
+            color: #4b5563;
+            margin-bottom: 0.3em;
+        }
+        .vs-qp-side-counter {
+            font-size: 0.86em;
+            color: #6b7280;
+            margin-bottom: 0.4em;
+        }
+        .vs-qp-side-bar {
+            background: #e5e7eb;
+            border-radius: 3px;
+            height: 6px;
+            overflow: hidden;
+            margin-bottom: 0.6em;
+        }
+        .vs-qp-side-bar > div {
+            background: #16a34a;
+            height: 100%;
+            transition: width 0.25s ease;
+        }
+        .vs-qp-side-list {
+            display: flex;
+            flex-direction: column;
+            gap: 0.25em;
+        }
+        .vs-qp-side-item {
+            display: flex;
+            gap: 0.5em;
+            align-items: baseline;
+            font-size: 0.92em;
+            line-height: 1.35;
+            color: #374151;
+        }
+        .vs-qp-side-item.is-done {
+            color: #9ca3af;
+            text-decoration: line-through;
+        }
+        .vs-qp-side-item.is-current {
+            color: #1f2937;
+            font-weight: 600;
+            font-size: 0.98em;
+        }
+        .vs-qp-side-marker {
+            width: 0.95em;
+            flex: 0 0 auto;
+            text-align: center;
+        }
+        .vs-qp-side-mark-done { color: #16a34a; }
+        .vs-qp-side-mark-current { color: #2563eb; }
+        .vs-qp-side-mark-pending { color: #9ca3af; }
+        .vs-qp-side-label {
+            flex: 1 1 auto;
+            min-width: 0;
+            overflow-wrap: anywhere;
+        }
+        .vs-qp-side-pref {
+            flex: 0 0 auto;
+            margin-left: 0.4em;
+            font-size: 0.72em;
+            font-style: italic;
+            color: #6b7280;
+            white-space: nowrap;
+            text-transform: lowercase;
+            letter-spacing: 0.02em;
+        }
+        .vs-qp-side-item.is-done .vs-qp-side-pref { color: #b5b9c0; }
+        .vs-qp-side-item.is-current .vs-qp-side-pref { color: #4b5563; }
+        .vs-qp-side-subs {
+            margin: 0.15em 0 0.35em 1.6em;
+            padding-left: 0.4em;
+            border-left: 2px solid color-mix(in srgb, #2563eb 35%, transparent);
+            display: flex;
+            flex-direction: column;
+            gap: 0.18em;
+        }
+        .vs-qp-side-sub {
+            display: flex;
+            gap: 0.45em;
+            align-items: baseline;
+            font-size: 0.86em;
+            line-height: 1.3;
+            color: #4b5563;
+            font-weight: 400;
+        }
+        .vs-qp-side-sub.is-done {
+            color: #9ca3af;
+            text-decoration: line-through;
+        }
+        .vs-qp-side-sub.is-current {
+            color: #1f2937;
+            font-weight: 600;
+        }
+        .vs-qp-side-val {
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            margin-left: 0.3em;
+            color: #6b7280;
+        }
         </style>
         """,
         unsafe_allow_html=True,
@@ -569,6 +712,90 @@ def _render_suggested_answers(conversation_id: UUID, options: list[str]) -> None
                 ):
                     _queue_prompt(option)
                     st.rerun()
+
+
+def _render_question_plan_side_panel(entries: list[Any]) -> None:
+    """Right-side compact view of the planner's question plan.
+
+    Mirrors the router-leaning panel layout: title, progress, then a flat list
+    of every question. Answered items remain visible with a green checkmark —
+    nothing is pruned as the planner progresses.
+    """
+    if not entries:
+        return
+
+    total = len(entries)
+    answered = sum(1 for entry in entries if entry.answered)
+    pct = (answered / total * 100.0) if total else 0.0
+
+    parts: list[str] = [
+        '<div class="vs-qp-side">',
+        '<div class="vs-qp-side-title">Question plan</div>',
+        f'<div class="vs-qp-side-counter">{answered} of {total} answered</div>',
+        f'<div class="vs-qp-side-bar"><div style="width:{pct:.1f}%"></div></div>',
+        '<div class="vs-qp-side-list">',
+    ]
+
+    for entry in entries:
+        if entry.answered:
+            marker = "✓"
+            marker_cls = "vs-qp-side-mark-done"
+            item_cls = "vs-qp-side-item is-done"
+        elif entry.is_current:
+            marker = "●"
+            marker_cls = "vs-qp-side-mark-current"
+            item_cls = "vs-qp-side-item is-current"
+        else:
+            marker = "○"
+            marker_cls = "vs-qp-side-mark-pending"
+            item_cls = "vs-qp-side-item"
+
+        label = html.escape(str(entry.title))
+        path_attr = html.escape(str(entry.path))
+        pref = " → ".join(entry.source_preference) if entry.source_preference else "USER"
+        pref_html = f'<span class="vs-qp-side-pref">{html.escape(pref.lower())}</span>'
+        parts.append(
+            f'<div class="{item_cls}" title="{path_attr}">'
+            f'<span class="vs-qp-side-marker {marker_cls}">{marker}</span>'
+            f'<span class="vs-qp-side-label">{label}</span>'
+            f"{pref_html}"
+            "</div>"
+        )
+
+        # Expand sub-components only for the current question so the user sees
+        # exactly which piece is being asked right now.
+        if entry.is_current and entry.components:
+            parts.append('<div class="vs-qp-side-subs">')
+            for component in entry.components:
+                if component.answered:
+                    sub_marker = "✓"
+                    sub_marker_cls = "vs-qp-side-mark-done"
+                    sub_item_cls = "vs-qp-side-sub is-done"
+                elif entry.current_component_key == component.key:
+                    sub_marker = "●"
+                    sub_marker_cls = "vs-qp-side-mark-current"
+                    sub_item_cls = "vs-qp-side-sub is-current"
+                else:
+                    sub_marker = "○"
+                    sub_marker_cls = "vs-qp-side-mark-pending"
+                    sub_item_cls = "vs-qp-side-sub"
+                sub_label = html.escape(str(component.label))
+                value_part = ""
+                if component.answered and component.value is not None:
+                    value_part = (
+                        f' <span class="vs-qp-side-val">'
+                        f"{html.escape(format(component.value, 'g'))}</span>"
+                    )
+                parts.append(
+                    f'<div class="{sub_item_cls}">'
+                    f'<span class="vs-qp-side-marker {sub_marker_cls}">{sub_marker}</span>'
+                    f'<span class="vs-qp-side-label">{sub_label}{value_part}</span>'
+                    "</div>"
+                )
+            parts.append("</div>")
+
+    parts.append("</div></div>")
+    st.markdown("".join(parts), unsafe_allow_html=True)
 
 
 def _render_router_leaning_panel(distribution: dict[str, int]) -> None:
@@ -927,10 +1154,16 @@ def main() -> None:
 
     with chat_tab:
         router_distribution = manager.active_router_distribution(conv_id)
-        if router_distribution is not None:
-            chat_col, leaning_col = st.columns([3, 1], gap="medium")
-            with leaning_col:
-                _render_router_leaning_panel(router_distribution)
+        decomposition_entries = manager.active_decomposition_plan(conv_id)
+
+        has_side_panel = router_distribution is not None or bool(decomposition_entries)
+        if has_side_panel:
+            chat_col, side_col = st.columns([3, 1], gap="medium")
+            with side_col:
+                if router_distribution is not None:
+                    _render_router_leaning_panel(router_distribution)
+                else:
+                    _render_question_plan_side_panel(decomposition_entries)
         else:
             chat_col = st.container()
 
@@ -947,8 +1180,6 @@ def main() -> None:
                 f'<div data-testid="history-loaded" data-conversation-id="{conv_id}"></div>',
                 unsafe_allow_html=True,
             )
-
-            decomposition_entries = manager.active_decomposition_plan(conv_id)
 
             turn_in_flight = st.session_state.get("turn_in_flight", False)
             pending_prompt = st.session_state.get("pending_prompt")
@@ -989,9 +1220,8 @@ def main() -> None:
 
                 # Render the disabled input AFTER the status block so the page
                 # shows messages → status → input top-to-bottom while the long-
-                # running call below is in flight; the question plan goes last.
+                # running call below is in flight.
                 st.chat_input("Your message", disabled=True, key="chat_input")
-                _render_decomposition_panel(decomposition_entries)
 
                 try:
                     manager.handle_user_message(
@@ -1017,7 +1247,6 @@ def main() -> None:
                 _render_suggested_answers(conv_id, suggested_answers)
                 prompt = st.chat_input("Your message", disabled=False, key="chat_input")
                 _maybe_restore_chat_input_focus()
-                _render_decomposition_panel(decomposition_entries)
                 if prompt:
                     _queue_prompt(prompt)
                     st.rerun()

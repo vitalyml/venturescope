@@ -74,9 +74,25 @@ def _empty_state(idea: BusinessIdea | None = None) -> State:
         path: [{"key": "main", "label": path.split(".")[-1], "web_query": None}]
         for path in profile_spec.field_acquisition
     }
+    effective_idea = idea or _idea()
+    schema = empty_schema_for_profile({"name": "subscription_recurring"})
+    # Skip plan_node's initial region + currency confirmation gates for the bulk
+    # of tests that aren't about those two confirmations.
+    schema.setdefault("core", {})["currency"] = {
+        "value": effective_idea.currency,
+        "status": "FOUND",
+        "source": "USER",
+        "confidence": 1.0,
+    }
+    schema["core"]["region"] = {
+        "value": effective_idea.location,
+        "status": "FOUND",
+        "source": "USER",
+        "confidence": 1.0,
+    }
     return State(
-        idea=idea or _idea(),
-        schema=empty_schema_for_profile({"name": "subscription_recurring"}),
+        idea=effective_idea,
+        schema=schema,
         profile_name="subscription_recurring",
         terminology={},
         critical_parameters=[],
@@ -98,7 +114,20 @@ def _empty_state(idea: BusinessIdea | None = None) -> State:
 def _state_with_profile(name: str = "subscription_recurring") -> State:
     profile = load_profile(name)
     state = _empty_state()
-    state["schema"] = empty_schema_for_profile(profile)
+    schema = empty_schema_for_profile(profile)
+    schema.setdefault("core", {})["currency"] = {
+        "value": state["idea"].currency,
+        "status": "FOUND",
+        "source": "USER",
+        "confidence": 1.0,
+    }
+    schema["core"]["region"] = {
+        "value": state["idea"].location,
+        "status": "FOUND",
+        "source": "USER",
+        "confidence": 1.0,
+    }
+    state["schema"] = schema
     state["profile_name"] = name
     state["terminology"] = dict(profile.get("terminology", {}))
     state["critical_parameters"] = list(profile.get("critical_parameters", []))

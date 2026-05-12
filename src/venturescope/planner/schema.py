@@ -60,6 +60,10 @@ class SearchResult(BaseModel):
     query: str
     time_range: str | None = None
     hits: list[SearchHit] = Field(default_factory=list)
+    # Source URLs surfaced by the backend (e.g. ADK grounding URLs) that are
+    # safe to show the user even when content was not crawled. Used purely for
+    # attribution; observer prompts still read content from ``hits``.
+    grounding_urls: list[str] = Field(default_factory=list)
 
     def render(self) -> str:
         if not self.hits:
