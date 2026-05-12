@@ -1212,9 +1212,7 @@ def main() -> None:
                 client_msg_id = st.session_state[id_key]
 
                 with st.chat_message("assistant"):
-                    progress_status = st.status(
-                        "Working on your request…", expanded=True, state="running"
-                    )
+                    progress_status = st.status("Routing…", expanded=True, state="running")
                     with progress_status:
                         progress_bar = st.progress(0.0)
                         log_placeholder = st.empty()
@@ -1224,11 +1222,23 @@ def main() -> None:
                     completed_steps = 0
 
                     def _on_progress(node_name: str, updates: dict[str, Any]) -> None:
+                        # ``on_progress`` fires AFTER each outer node completes,
+                        # so by the time we see ``route_if_needed`` it's already
+                        # done. Transition the label forward (to "Planning…" or
+                        # "Saving") instead of leaving stale text on screen
+                        # while the next node grinds for 10–30 s.
                         nonlocal completed_steps
-                        label = _TURN_NODE_LABELS.get(node_name, node_name)
-                        progress_status.update(label=label, state="running")
                         completed_steps += 1
                         progress_bar.progress(min(completed_steps / total_steps, 1.0))
+                        if node_name == "route_if_needed":
+                            if updates.get("detected_profile"):
+                                progress_status.update(
+                                    label="Planning next question…", state="running"
+                                )
+                            else:
+                                progress_status.update(label="Routing…", state="running")
+                        elif node_name == "planner_step":
+                            progress_status.update(label="Saving…", state="running")
                         new_lines = _format_progress_log(node_name, updates)
                         if new_lines:
                             log_lines.extend(new_lines)
@@ -1242,6 +1252,10 @@ def main() -> None:
                             return
                         log_lines.append(message)
                         log_placeholder.markdown("\n".join(f"- {line}" for line in log_lines))
+                        # Mirror the latest event into the status label so the
+                        # box says what the agent is doing this very second,
+                        # not the node it last finished.
+                        progress_status.update(label=message, state="running")
 
                 # Render the disabled input AFTER the status block so the page
                 # shows messages → status → input top-to-bottom while the long-

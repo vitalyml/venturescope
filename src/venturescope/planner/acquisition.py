@@ -161,6 +161,7 @@ def merge_component_evidence(
     evidence: FieldEvidence,
     *,
     expected_currency: str | None,
+    source_urls: list[str] | None = None,
 ) -> dict[str, Any]:
     component = _component_by_key(recipe, target_component)
     if component is None:
@@ -181,6 +182,7 @@ def merge_component_evidence(
         evidence,
         expected_currency=expected_currency,
         monetary_target=_is_monetary_target(target_field, recipe),
+        source_urls=source_urls,
     )
     components = [
         existing for existing in existing_components if existing.get("key") != target_component
@@ -322,14 +324,34 @@ def _component_payload(
     *,
     expected_currency: str | None,
     monetary_target: bool,
+    source_urls: list[str] | None = None,
 ) -> dict[str, Any]:
     source = evidence.source
     confidence = confidence_to_float(evidence.confidence)
+    # ADR-0005 §A: prefer caller-provided cleaned URL list over evidence.source_url
+    # (which may still echo the synthesis placeholder the observer copied).
+    # An explicitly-supplied empty list signals "no real grounding URL available";
+    # do NOT fall back to evidence.source_url in that case.
+    refs: list[str] = []
+    caller_supplied_urls = source_urls is not None
+    if source != SourceType.USER:
+        for url in source_urls or ():
+            if url and url not in refs:
+                refs.append(url)
+        if not refs and not caller_supplied_urls and evidence.source_url:
+            refs.append(evidence.source_url)
+    if source == SourceType.USER:
+        primary_ref: str | None = "planner:user_answer"
+    elif refs:
+        primary_ref = refs[0]
+    else:
+        primary_ref = None
     value_payload: dict[str, Any] = {
         "value": evidence.value,
         "unit": evidence.unit or component.unit,
         "source": source.value if isinstance(source, SourceType) else str(source),
-        "source_ref": ("planner:user_answer" if source == SourceType.USER else evidence.source_url),
+        "source_ref": primary_ref,
+        "source_refs": refs,
         "confidence": confidence,
         "status": _status_for(confidence),
         "notes": evidence.note,

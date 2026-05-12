@@ -69,6 +69,8 @@ deploy:
         FIRECRAWL_API_KEY="$FIRECRAWL_API_KEY" \
         GOOGLE_API_KEY="$GOOGLE_API_KEY" \
         GOOGLE_API_KEY_FALLBACK="$GOOGLE_API_KEY_FALLBACK" \
+        GOOGLE_API_KEY_FALLBACK_2="$GOOGLE_API_KEY_FALLBACK_2" \
+        GOOGLE_API_KEY_FALLBACK_3="$GOOGLE_API_KEY_FALLBACK_3" \
         bash /home/deploy/deploy.sh
   environment:
     name: production
