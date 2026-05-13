@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextvars
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -125,8 +126,13 @@ def run_planner_step(
 
     # Bind the live-progress emitter for the duration of this invocation so
     # nested planner nodes (search/observe/plan/calculate) can push messages
-    # back to the surrounding UI.
-    token = planner_event_emitter.set(on_event)
+    # back to the surrounding UI. When ``on_event`` is None the caller may
+    # have already installed an emitter higher up the stack (e.g. the outer
+    # ``run_turn`` does this for the whole conversation turn) — do NOT reset
+    # the context var in that case or we silently swallow every planner event.
+    token: contextvars.Token[Callable[[str], None] | None] | None = (
+        planner_event_emitter.set(on_event) if on_event is not None else None
+    )
     try:
         if idea is not None:
             bootstrap_state = initial_state(
@@ -142,7 +148,8 @@ def run_planner_step(
             snapshot = graph.get_state(config)
             result = dict(snapshot.values) if snapshot is not None else {}
     finally:
-        planner_event_emitter.reset(token)
+        if token is not None:
+            planner_event_emitter.reset(token)
 
     if not isinstance(result, dict):
         result = dict(result)

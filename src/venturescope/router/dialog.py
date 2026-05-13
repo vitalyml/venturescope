@@ -13,6 +13,7 @@ from venturescope.llm.client import LLMClient
 from venturescope.llm.factory import build_llm
 from venturescope.llm.tools import ToolCall
 from venturescope.observability.logging import get_logger
+from venturescope.planner.agent import planner_event_emitter
 from venturescope.router.agent import run_agent_turn
 from venturescope.router.classifier import (
     probs_to_percent_distribution,
@@ -220,6 +221,7 @@ def continue_router_dialog(
     while session.iteration_count < session.max_iterations:
         session.iteration_count += 1
         logger.info("router agent call started; iteration={}", session.iteration_count)
+        _emit_status(f"🧭 router thinking (step {session.iteration_count})")
         try:
             agent_turn = run_agent_turn(session, llm_client)
         except Exception as exc:  # pragma: no cover - depends on OpenAI runtime.
@@ -318,6 +320,21 @@ def _mutable_session_copy(session: RouterSession) -> RouterSession:
     )
 
 
+def _emit_status(message: str) -> None:
+    """Push a router-stage status message to the live UI status line.
+
+    Uses the same context-var channel as the planner so the user sees one
+    continuous stream of agent activity across routing → planning.
+    """
+    emitter = planner_event_emitter.get()
+    if emitter is None:
+        return
+    try:
+        emitter(message)
+    except Exception:
+        pass
+
+
 def _handle_tool_call(
     session: RouterSession,
     client: LLMClient,
@@ -336,16 +353,28 @@ def _handle_tool_call(
             "router classify: scores={}",
             args.get("profile_scores"),
         )
+        top = (
+            max(session.last_distribution.items(), key=lambda kv: kv[1])
+            if session.last_distribution
+            else None
+        )
+        if top is not None:
+            _emit_status(f"📊 router scoring → {top[0]} {top[1]}%")
+        else:
+            _emit_status("📊 router scoring profiles")
         _append_tool_result(session, tool_call.id, json.dumps(result, ensure_ascii=False))
         return None
 
     if name == "ask_user":
+        _emit_status("❓ router preparing a clarifying question")
         return _handle_ask_user(session, client, tool_call.id, args)
 
     if name == "ask_open":
+        _emit_status("❓ router preparing a clarifying question")
         return _handle_ask_open(session, client, tool_call.id, args)
 
     if name == "submit_unresolved_answer":
+        _emit_status("⚠ router unable to resolve — submitting")
         return _handle_submit_unresolved(session, args)
 
     if name == "submit_final_answer":
@@ -390,6 +419,7 @@ def _handle_tool_call(
                 }
             )
             return None
+        _emit_status("✅ router resolved profile")
         return _handle_submit_final(session, client, args)
 
     logger.error("router unknown tool: {}", name)

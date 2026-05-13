@@ -43,7 +43,6 @@ _MONETARY_LEAF_TOKENS: tuple[str, ...] = (
     "capex_initial",
     "opex_salaries_monthly",
     "opex_rent_utilities_monthly",
-    "opex_software_tools_monthly",
     "opex_marketing_monthly",
     "opex_other_monthly",
     "price_per_unit",

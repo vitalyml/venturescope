@@ -1212,7 +1212,7 @@ def main() -> None:
                 client_msg_id = st.session_state[id_key]
 
                 with st.chat_message("assistant"):
-                    progress_status = st.status("Routing…", expanded=True, state="running")
+                    progress_status = st.status("Starting…", expanded=True, state="running")
                     with progress_status:
                         progress_bar = st.progress(0.0)
                         log_placeholder = st.empty()
@@ -1220,36 +1220,43 @@ def main() -> None:
                     log_lines: list[str] = []
                     total_steps = max(len(GRAPH_NODE_NAMES), 1)
                     completed_steps = 0
+                    # Track whether the live planner/router emitter has spoken
+                    # yet so the coarser node-completion callbacks don't clobber
+                    # a fresh, informative status label with a generic one.
+                    live_event_seen = False
 
                     def _on_progress(node_name: str, updates: dict[str, Any]) -> None:
                         # ``on_progress`` fires AFTER each outer node completes,
-                        # so by the time we see ``route_if_needed`` it's already
-                        # done. Transition the label forward (to "Planning…" or
-                        # "Saving") instead of leaving stale text on screen
-                        # while the next node grinds for 10–30 s.
+                        # so by the time we see it the next node has already
+                        # started grinding. Only nudge the label when we don't
+                        # already have a more specific live message on screen.
                         nonlocal completed_steps
                         completed_steps += 1
                         progress_bar.progress(min(completed_steps / total_steps, 1.0))
-                        if node_name == "route_if_needed":
-                            if updates.get("detected_profile"):
-                                progress_status.update(
-                                    label="Planning next question…", state="running"
-                                )
-                            else:
-                                progress_status.update(label="Routing…", state="running")
-                        elif node_name == "planner_step":
-                            progress_status.update(label="Saving…", state="running")
+                        if not live_event_seen:
+                            if node_name == "route_if_needed":
+                                if updates.get("detected_profile"):
+                                    progress_status.update(
+                                        label="Planning next question…", state="running"
+                                    )
+                                else:
+                                    progress_status.update(label="Routing…", state="running")
+                            elif node_name == "planner_step":
+                                progress_status.update(label="Saving…", state="running")
                         new_lines = _format_progress_log(node_name, updates)
                         if new_lines:
                             log_lines.extend(new_lines)
                             log_placeholder.markdown("\n".join(f"- {line}" for line in log_lines))
 
                     def _on_planner_event(message: str) -> None:
-                        # Fired by planner subgraph nodes (search/observe/plan/calc)
-                        # while planner_step is still running — gives the user
-                        # live visibility into what the agent is doing right now.
+                        # Fired by router and planner subgraph nodes
+                        # (search/observe/plan/calc) while the outer turn is
+                        # still running — gives the user live visibility into
+                        # what the agent is doing right now.
+                        nonlocal live_event_seen
                         if not message:
                             return
+                        live_event_seen = True
                         log_lines.append(message)
                         log_placeholder.markdown("\n".join(f"- {line}" for line in log_lines))
                         # Mirror the latest event into the status label so the
