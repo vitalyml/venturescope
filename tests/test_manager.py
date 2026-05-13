@@ -40,6 +40,7 @@ from venturescope.conversation.router_adapter import (
 from venturescope.db.engine import SessionLocal, get_engine
 from venturescope.db.models import Base, Conversation, Message, SchemaSnapshot
 from venturescope.db.repositories import MessageRepo
+from venturescope.llm.context import current_conversation_id
 from venturescope.llm.errors import LLMError
 from venturescope.llm.fake_client import FakeLLMClient
 from venturescope.planner import agent as planner_agent
@@ -398,6 +399,73 @@ def test_unexpected_exception_marks_failed(
         assert _snapshot_count(conversation_id) == 0
     finally:
         pool.close()  # type: ignore[attr-defined]
+
+
+def test_handle_user_message_binds_conversation_scope(
+    install_fake_llm: Any, scrubber: list[uuid.UUID], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_fake_llm(FakeLLMClient())
+    manager, pool = _build_manager()
+    try:
+        conversation_id = manager.start_conversation()
+        scrubber.append(conversation_id)
+
+        seen: list[str] = []
+
+        def _load_messages_payload(_: uuid.UUID) -> list[dict[str, Any]]:
+            seen.append(current_conversation_id())
+            return []
+
+        monkeypatch.setattr(manager, "_load_messages_payload", _load_messages_payload)
+        monkeypatch.setattr(
+            manager,
+            "_invoke_graph",
+            lambda conversation_id, state_in, **_: {
+                "assistant_reply": "ok",
+                "status": "complete",
+                "detected_profile": None,
+            },
+        )
+
+        manager.handle_user_message(conversation_id, "hello", "scope-0")
+
+        assert seen == [str(conversation_id)]
+        assert current_conversation_id() == "unknown"
+    finally:
+        pool.close()
+
+
+def test_handle_user_message_scope_resets_after_failure(
+    scrubber: list[uuid.UUID], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = get_settings()
+    pool = build_checkpointer_pool(settings)
+    try:
+        checkpointer = build_checkpointer(pool)
+        router = _BoomRouter()
+        graph = build_graph(router, checkpointer)
+        manager = ConversationManager(SessionLocal, graph, pool, router)
+
+        conversation_id = manager.start_conversation()
+        scrubber.append(conversation_id)
+
+        assert current_conversation_id() == "unknown"
+
+        observed: list[str] = []
+
+        def _load_messages_payload(_: uuid.UUID) -> list[dict[str, Any]]:
+            observed.append(current_conversation_id())
+            return []
+
+        monkeypatch.setattr(manager, "_load_messages_payload", _load_messages_payload)
+
+        with pytest.raises(ManagerError, match="boom"):
+            manager.handle_user_message(conversation_id, "A subscription SaaS", "boom-1")
+
+        assert observed == [str(conversation_id)]
+        assert current_conversation_id() == "unknown"
+    finally:
+        pool.close()
 
 
 def test_no_raw_content_in_logs(

@@ -62,7 +62,7 @@ def test_configure_logging_adds_json_file_sink_with_operational_options(
     assert any(call.kwargs.get("retention") == "14 days" for call in file_sink_calls)
     assert any(call.kwargs.get("enqueue") is True for call in file_sink_calls)
     assert any(
-        call.kwargs.get("serialize") is not True and callable(call.kwargs.get("format"))
+        call.kwargs.get("format") == observability_logging._format_callable
         for call in file_sink_calls
     )
     assert any(

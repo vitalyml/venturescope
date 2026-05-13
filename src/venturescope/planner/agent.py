@@ -18,8 +18,7 @@ from venturescope.contracts import BusinessDocument, CalculatorRunStatus, Source
 from venturescope.contracts.profiles import FieldAcquisition
 from venturescope.llm.client import LLMClient
 from venturescope.llm.errors import LLMError, LLMInvalidOutputError, LLMTimeoutError
-from venturescope.llm.fake_client import FakeLLMClient
-from venturescope.llm.openai_client import OpenAIClient
+from venturescope.llm.factory import LLMOverrides, build_llm
 from venturescope.observability.logging import get_logger
 
 from .acquisition import (
@@ -102,13 +101,13 @@ _MONETARY_LEAF_PATHS: frozenset[str] = frozenset(
 @lru_cache(maxsize=1)
 def _llm() -> LLMClient:
     app_settings = get_app_settings()
-    if app_settings.fake_llm:
-        return FakeLLMClient.from_env()
     planner_settings = get_planner_settings()
-    return OpenAIClient(
-        model=planner_settings.llm_model,
-        api_key=app_settings.require_openai_api_key(),
-        timeout=planner_settings.llm_timeout_s,
+    return build_llm(
+        app_settings,
+        overrides=LLMOverrides(
+            model=planner_settings.llm_model,
+            timeout_s=planner_settings.llm_timeout_s,
+        ),
     )
 
 

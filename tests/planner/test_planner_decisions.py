@@ -8,6 +8,8 @@ from typing import Any
 import pytest
 
 from venturescope.llm.fake_client import FakeLLMClient
+from venturescope.llm.logging_decorator import LoggingLLMClient
+from venturescope.llm.openai_client import OpenAIClient
 from venturescope.planner import agent as planner_agent
 from venturescope.planner.agent import (
     _capex_sanity,
@@ -501,6 +503,29 @@ def test_planner_settings_isolated_from_app_openai_model(
     assert isinstance(settings, PlannerSettings)
     assert settings.llm_model == "gpt-5.4"
     assert os.environ["VENTURESCOPE_OPENAI_MODEL"] == "gpt-totally-different"
+
+
+def test_planner_llm_uses_planner_model_and_timeout_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from venturescope import config as app_config
+
+    monkeypatch.delenv("VENTURESCOPE_FAKE_LLM", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "planner-test-key")
+    monkeypatch.setenv("VENTURESCOPE_OPENAI_MODEL", "gpt-totally-different")
+    monkeypatch.setenv("VENTURESCOPE_OPENAI_TIMEOUT_S", "5.0")
+    app_config.get_settings.cache_clear()
+    planner_agent._llm.cache_clear()
+
+    client = planner_agent._llm()
+
+    assert isinstance(client, LoggingLLMClient)
+    inner = client._inner
+    assert isinstance(inner, OpenAIClient)
+    assert inner._model == "gpt-5.4"
+    assert inner._timeout == 30.0
+
+    app_config.get_settings.cache_clear()
 
 
 def test_merge_evidence_is_idempotent_on_repeat() -> None:

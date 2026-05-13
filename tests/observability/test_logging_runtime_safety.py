@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -12,12 +13,14 @@ from venturescope.observability.logging import (
     _state,
     configure_logging,
     get_logger,
-    serialize_loguru_record,
 )
 
 
 @pytest.fixture(autouse=True)
-def _reset_logging_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def _reset_logging_state(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> Iterator[None]:
     monkeypatch.chdir(tmp_path)
     _state["configured"] = False
     yield
@@ -67,7 +70,7 @@ def test_format_callable_does_not_raise_on_angle_bracket_record_fields() -> None
     assert decoded["record"]["extra"]["both"] == "<x>"
 
 
-def test_runtime_emit_with_angle_brackets_produces_parseable_json(
+def test_runtime_emit_with_angle_brackets_produces_pretty_text_without_tag_errors(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -87,10 +90,10 @@ def test_runtime_emit_with_angle_brackets_produces_parseable_json(
 
     stderr_lines = [line for line in captured.err.splitlines() if line.strip()]
     assert stderr_lines, "expected at least one stderr line"
-    last = json.loads(stderr_lines[-1])
-    assert last["record"]["message"] == "smoke <module> message"
-    assert last["record"]["extra"]["function_hint"] == "<module>"
-    assert last["record"]["extra"]["compare"] == "a < b > c"
+    rendered = "\n".join(stderr_lines)
+    assert r"smoke \u003cmodule\u003e message" in rendered
+    assert r'"function_hint": "\u003cmodule\u003e"' in rendered
+    assert r'"compare": "a \u003c b \u003e c"' in rendered
 
     file_path = tmp_path / "logs" / "venturescope.jsonl"
     assert file_path.exists()
@@ -101,7 +104,7 @@ def test_runtime_emit_with_angle_brackets_produces_parseable_json(
     assert file_last["record"]["extra"]["compare"] == "a < b > c"
 
 
-def test_serializer_envelope_remains_byte_equivalent_after_loguru_round_trip(
+def test_runtime_emit_includes_pretty_multiline_extra_block(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -112,10 +115,44 @@ def test_serializer_envelope_remains_byte_equivalent_after_loguru_round_trip(
     _loguru_logger.complete()
 
     err_lines = [line for line in capsys.readouterr().err.splitlines() if line.strip()]
-    parsed = json.loads(err_lines[-1])
-    assert set(parsed.keys()) == {"text", "record"}
+    rendered = "\n".join(err_lines)
+    assert "plain message" in rendered
+    assert '"k": "v"' in rendered
+    assert "\n  {" in rendered
+
+
+def test_runtime_file_sink_remains_parseable_json(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    configure_logging(_settings(tmp_path), force=True)
+    log = get_logger("venturescope.smoke")
+
+    log.info("json file probe", k="v")
+    _loguru_logger.complete()
+    _ = capsys.readouterr()
+
+    file_path = tmp_path / "logs" / "venturescope.jsonl"
+    file_lines = [line for line in file_path.read_text().splitlines() if line.strip()]
+    parsed = json.loads(file_lines[-1])
+    assert parsed["record"]["message"] == "json file probe"
     assert parsed["record"]["extra"]["k"] == "v"
-    assert parsed["record"]["message"] == "plain message"
+
+
+def test_runtime_emit_preserves_exception_free_pretty_message_shape(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    configure_logging(_settings(tmp_path), force=True)
+    log = get_logger("venturescope.x")
+
+    log.info("ok", k="v")
+    _loguru_logger.complete()
+
+    rendered = capsys.readouterr().err
+    assert "venturescope.x" in rendered
+    assert " - ok" in rendered
+    assert '"k": "v"' in rendered
 
 
 def test_serialize_loguru_record_unchanged_for_safe_inputs() -> None:
@@ -134,6 +171,8 @@ def test_serialize_loguru_record_unchanged_for_safe_inputs() -> None:
         "thread": {"name": "MainThread", "id": 1},
         "time": {"repr": "2026-05-06T20:00:00+00:00", "timestamp": 0.0},
     }
+    from venturescope.observability.logging import serialize_loguru_record
+
     serialized = serialize_loguru_record(record_dict)
     assert json.loads(serialized)["record"]["message"] == "ok"
     assert "<" not in serialized

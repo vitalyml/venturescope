@@ -11,7 +11,7 @@ from venturescope.llm.errors import (
     LLMInvalidOutputError,
     LLMTimeoutError,
 )
-from venturescope.llm.factory import build_llm
+from venturescope.llm.factory import LLMOverrides, build_llm
 from venturescope.llm.fake_client import FakeLLMClient
 from venturescope.llm.langchain_adapter import LLMClientChatModel
 from venturescope.llm.openai_client import OpenAIClient
@@ -23,6 +23,7 @@ __all__ = [
     "LLMClientChatModel",
     "LLMError",
     "LLMInvalidOutputError",
+    "LLMOverrides",
     "LLMTimeoutError",
     "OpenAIClient",
     "ToolCall",

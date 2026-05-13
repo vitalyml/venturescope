@@ -77,7 +77,7 @@ def test_forbidden_logging_env_toggles_are_not_documented_or_parsed() -> None:
         assert name not in combined
 
 
-def test_configure_logging_uses_settings_log_level_and_required_json_sink(
+def test_configure_logging_uses_settings_log_level_and_required_pretty_sink(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     observability_logging = _observability_logging()
@@ -101,12 +101,15 @@ def test_configure_logging_uses_settings_log_level_and_required_json_sink(
     assert add_calls, "configure_logging should add at least one Loguru sink"
     assert any(call.kwargs.get("level") == "WARNING" for call in add_calls)
     assert any(
-        call.kwargs.get("serialize") is not True and callable(call.kwargs.get("format"))
+        call.kwargs.get("format") == observability_logging._pretty_format_callable
         for call in add_calls
+    )
+    assert any(
+        call.kwargs.get("format") == observability_logging._format_callable for call in add_calls
     )
 
 
-def test_configured_console_and_file_sinks_emit_parseable_json_lines(
+def test_configured_console_and_file_sinks_emit_pretty_lines(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -118,24 +121,23 @@ def test_configured_console_and_file_sinks_emit_parseable_json_lines(
         Settings(database_url="sqlite:///:memory:", app_log_level="INFO"),
         force=True,
     )
-    app_logger = observability_logging.get_logger("venturescope.observability.json_output")
-    app_logger.bind(conversation_id="conv-json", sink_probe="console-file").info("json sink probe")
+    app_logger = observability_logging.get_logger("venturescope.observability.pretty_output")
+    app_logger.bind(conversation_id="conv-pretty", sink_probe="console-file").info(
+        "pretty sink probe"
+    )
 
     from loguru import logger as loguru_logger
 
     _ = loguru_logger.complete()
     captured = capsys.readouterr()
-    console_lines = [line for line in f"{captured.err}\n{captured.out}".splitlines() if line]
-    assert console_lines, "configure_logging should emit JSON records to a console sink"
-
-    console_payload = json.loads(console_lines[-1])
-    assert set(console_payload) == {"text", "record"}
-    assert console_payload["record"]["message"] == "json sink probe"
-    assert console_payload["record"]["extra"]["conversation_id"] == "conv-json"
+    console_output = f"{captured.err}\n{captured.out}"
+    assert "pretty sink probe" in console_output
+    assert "venturescope.observability.pretty_output" in console_output
+    assert '"conversation_id": "conv-pretty"' in console_output
 
     log_path = tmp_path / "logs/venturescope.jsonl"
     assert log_path.exists()
-    file_payload = json.loads(log_path.read_text(encoding="utf-8").strip().splitlines()[-1])
-    assert set(file_payload) == {"text", "record"}
-    assert file_payload["record"]["message"] == "json sink probe"
+    file_output = log_path.read_text(encoding="utf-8")
+    file_payload = json.loads(file_output.strip().splitlines()[-1])
+    assert file_payload["record"]["message"] == "pretty sink probe"
     assert file_payload["record"]["extra"]["sink_probe"] == "console-file"

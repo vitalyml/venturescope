@@ -84,7 +84,7 @@ VentureScope is a Poetry-managed Python 3.12 Streamlit app for explainable start
 - Do not reconstruct LangGraph runtime state from SQL rows on submit.
 - Do not persist graph-owned runtime fields in `public.conversations` or repository models.
 - Do not let Alembic manage or autogenerate `langgraph.*` objects.
-- Do not log raw user content, prompts, or checkpoint payloads; log IDs/status/error classes only.
+- Do not emit full prompts, responses, or checkpoint payloads in subsystems; only the authorized LoggingLLMClient layer may record detailed invocation data (including user messages). All other code logs IDs/status/error classes only.
 - Do not bypass `client_message_id` idempotency or turn-in-progress checks.
 - Do not add Russian/Cyrillic text to UI, prompts, assistant replies, or agent docs; tests enforce English-only output.
 - Do not infer a revenue profile from product category alone; explicit monetization evidence is required.

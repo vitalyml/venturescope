@@ -8,6 +8,7 @@ from typing import Any, TypeVar, cast
 from pydantic import BaseModel, ValidationError
 
 from venturescope.llm.errors import LLMInvalidOutputError
+from venturescope.llm.logging_decorator import TokenUsage, _last_usage_var
 from venturescope.llm.tools import ToolParam, ToolTurnResult
 
 T = TypeVar("T", bound=BaseModel)
@@ -37,6 +38,7 @@ class FakeLLMClient:
         structured_responses: (
             Iterable[StructuredValue] | dict[StructuredKey, StructuredValue] | None
         ) = None,
+        chat_responses: Iterable[object] | None = None,
         tool_turn_responses: Iterable[ToolTurnResult] | None = None,
     ) -> None:
         self._text_queue: list[str]
@@ -58,6 +60,7 @@ class FakeLLMClient:
         else:
             self._structured_queue = list(structured_responses or [])
             self._structured_map = {}
+        self._chat_queue: list[object] = list(chat_responses or [])
         self._tool_turn_queue: list[ToolTurnResult] = list(tool_turn_responses or [])
 
     @classmethod
@@ -78,12 +81,22 @@ class FakeLLMClient:
         key = _normalize_pair(system, user)
         matched = _match_key(key, self._text_map)
         if matched is not None:
+            _last_usage_var.set(TokenUsage())
             return self._text_map[matched]
         if self._text_queue:
+            _last_usage_var.set(TokenUsage())
             return self._text_queue.pop(0)
         raise LLMInvalidOutputError(
             "FakeLLMClient has no scripted text response for the given prompt."
         )
+
+    def chat_completion(self, **kwargs: object) -> object:
+        _ = kwargs
+        if self._chat_queue:
+            response = self._chat_queue.pop(0)
+            _last_usage_var.set(TokenUsage())
+            return response
+        raise LLMInvalidOutputError("FakeLLMClient has no scripted chat completion response.")
 
     def complete_with_tools(
         self,
@@ -95,7 +108,9 @@ class FakeLLMClient:
     ) -> ToolTurnResult:
         _ = messages, tools, temperature, max_tokens
         if self._tool_turn_queue:
-            return self._tool_turn_queue.pop(0)
+            result = self._tool_turn_queue.pop(0)
+            _last_usage_var.set(TokenUsage())
+            return result
         raise LLMInvalidOutputError("FakeLLMClient has no scripted tool turn response.")
 
     def structured(
@@ -119,6 +134,7 @@ class FakeLLMClient:
             )
 
         if isinstance(payload, schema):
+            _last_usage_var.set(TokenUsage())
             return payload
 
         if isinstance(payload, BaseModel):
@@ -127,11 +143,13 @@ class FakeLLMClient:
             data = payload
 
         try:
-            return schema.model_validate(data)
+            validated = schema.model_validate(data)
         except ValidationError as exc:
             raise LLMInvalidOutputError(
                 f"Fake structured response failed validation for {schema.__name__}: {exc}"
             ) from exc
+        _last_usage_var.set(TokenUsage())
+        return validated
 
     def _pop_matching_or_first(self, schema: type[BaseModel]) -> StructuredValue:
         """Pop the first queue item whose runtime type matches ``schema``.
@@ -216,6 +234,7 @@ class _RuntimeFakeLLMClient(FakeLLMClient):
                     suggested_answers=["10", "25", "50"],
                     reasoning="fake runtime: ask user for price per unit.",
                 )
+            _last_usage_var.set(TokenUsage())
             return cast(T, payload)
         if schema is FieldEvidence:
             evidence = FieldEvidence(
@@ -224,6 +243,7 @@ class _RuntimeFakeLLMClient(FakeLLMClient):
                 confidence="high",
                 note="fake e2e answer",
             )
+            _last_usage_var.set(TokenUsage())
             return cast(T, evidence)
         return super().structured(system, user, schema, temperature=temperature)
 

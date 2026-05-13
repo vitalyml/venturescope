@@ -53,6 +53,8 @@ class Settings(BaseModel):
     log_file_path: str = "logs/venturescope.jsonl"
     log_file_retention: str = "14 days"
     log_file_enabled: bool = True
+    # 0 means unlimited; positive values cap logged payload size.
+    llm_log_max_payload_chars: int = 50_000
     langgraph_schema: str = "langgraph"
     openai_api_key: str | None = None
     router_spec: str = "agentic"
@@ -97,6 +99,8 @@ def get_settings() -> Settings:
         log_file_path=os.getenv("VENTURESCOPE_LOG_FILE_PATH", "logs/venturescope.jsonl"),
         log_file_retention=os.getenv("VENTURESCOPE_LOG_FILE_RETENTION", "14 days"),
         log_file_enabled=_as_bool(os.getenv("VENTURESCOPE_LOG_FILE_ENABLED"), default=True),
+        # 0 means unlimited; positive values cap logged payload size.
+        llm_log_max_payload_chars=int(os.getenv("VENTURESCOPE_LLM_LOG_MAX_PAYLOAD_CHARS", "50000")),
         langgraph_schema=os.getenv("VENTURESCOPE_LANGGRAPH_SCHEMA", "langgraph"),
         openai_api_key=os.getenv("OPENAI_API_KEY"),
         router_spec=router_spec,
