@@ -590,6 +590,27 @@ _profile_path = _save_section(
 print(f"saved → {_profile_path.name}")
 
 # %% [markdown]
+# ### Диагностика: число шагов и agent_self_score
+#
+# Сколько уточняющих вопросов router задаёт перед резолвом (`ask_count`)
+# и как распределена словесная самооценка (`agent_self_score`). Это
+# диагностические числа, не главные метрики секции — нужны, чтобы оценить
+# "глубину диалога" и грубое расслоение уверенности агента.
+
+# %%
+ask_count_dist = profile_df["ask_count"].value_counts().sort_index()
+print("Распределение ask_count (вопросов на кейс):")
+for k, v in ask_count_dist.items():
+    print(f"  {int(k)} вопрос(ов): {int(v)} кейс(ов)")
+print(f"  mean = {profile_df['ask_count'].mean():.2f}, max = {int(profile_df['ask_count'].max())}")
+print()
+score_series = profile_df["agent_self_score"].dropna()
+print("Распределение agent_self_score (top-1 score, 0–100):")
+print(f"  min={int(score_series.min())}  max={int(score_series.max())}")
+print(f"  mean={score_series.mean():.1f}  median={score_series.median():.1f}")
+print(f"  25%={score_series.quantile(0.25):.0f}  75%={score_series.quantile(0.75):.0f}")
+
+# %% [markdown]
 # ## Раздел 3. Question quality
 #
 # Если идея неоднозначная — какие-то поля неизвестны (продукт / клиент /
