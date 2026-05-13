@@ -218,6 +218,23 @@ class ConversationManager:
             return []
 
         entries: list[DecompositionEntry] = []
+        # Gating questions the planner always asks (region, currency) live outside
+        # ``field_acquisition``. Surface them in the same side-panel list so the
+        # user sees the full set of questions, not just the field-acquisition ones.
+        for gating_path in _GATING_QUESTION_PATHS:
+            answered = _string_param_filled(schema_dict, gating_path)
+            entries.append(
+                DecompositionEntry(
+                    path=gating_path,
+                    title=_path_title(gating_path),
+                    source_preference=["USER"],
+                    components=[],
+                    answered=answered,
+                    is_current=current_path == gating_path,
+                    current_component_key=None,
+                    aggregate_value=None,
+                )
+            )
         for path, parent_raw in static_fa.items():
             specs = dynamic.get(path) or []
             parent = parent_raw if isinstance(parent_raw, dict) else {}
@@ -658,11 +675,40 @@ def _coerce_int_distribution(value: Any) -> dict[str, int] | None:
     return coerced
 
 
+_GATING_QUESTION_PATHS: tuple[str, ...] = ("core.region", "core.currency")
+
+
 def _path_title(path: str) -> str:
     """Render a dotted schema path as a short human-readable title."""
     leaf = path.rsplit(".", 1)[-1]
     leaf = leaf.split("[")[0]
     return leaf.replace("_", " ").strip().capitalize() or path
+
+
+def _string_param_filled(schema_dict: dict[str, Any], path: str) -> bool:
+    """True when the Parameter at ``path`` carries a non-empty string ``value``.
+
+    Used for gating fields like ``core.region`` / ``core.currency`` whose values
+    are strings, so the numeric ``_aggregate_numeric_value`` helper does not apply.
+    """
+    import re
+
+    segment_re = re.compile(r"^(?P<name>[a-zA-Z_]\w*)(?:\[(?P<index>\d+)\])?$")
+    cursor: Any = schema_dict
+    for segment in path.split("."):
+        match = segment_re.match(segment)
+        if match is None or not isinstance(cursor, dict):
+            return False
+        cursor = cursor.get(match.group("name"))
+        index = match.group("index")
+        if index is not None:
+            if not isinstance(cursor, list) or int(index) >= len(cursor):
+                return False
+            cursor = cursor[int(index)]
+    if not isinstance(cursor, dict):
+        return False
+    raw = cursor.get("value")
+    return isinstance(raw, str) and bool(raw.strip())
 
 
 def _leaf_component_map(schema_dict: dict[str, Any], path: str) -> dict[str, dict[str, Any]]:

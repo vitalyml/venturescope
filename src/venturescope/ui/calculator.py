@@ -142,16 +142,6 @@ INPUT_SPECS: list[InputSpec] = [
         description="Workspace, internet, mobile.",
     ),
     InputSpec(
-        key="opex_software_tools_monthly",
-        group="Monthly OPEX",
-        label="Software and tools",
-        unit="USD / month",
-        confidence=0.82,
-        valid_range=(700.0, 1_400.0),
-        currency=CURRENCY_DEFAULT,
-        description="Cloud, video CDN, analytics, dev tools.",
-    ),
-    InputSpec(
         key="opex_marketing_monthly",
         group="Monthly OPEX",
         label="Marketing",
@@ -253,7 +243,6 @@ def params_from_document(doc: BusinessDocument | None) -> dict[str, float | None
     out["capex_initial"] = _param_value_or_none(core.capex_initial)
     out["opex_salaries_monthly"] = _param_value_or_none(core.opex_salaries_monthly)
     out["opex_rent_utilities_monthly"] = _param_value_or_none(core.opex_rent_utilities_monthly)
-    out["opex_software_tools_monthly"] = _param_value_or_none(core.opex_software_tools_monthly)
     out["opex_marketing_monthly"] = _param_value_or_none(core.opex_marketing_monthly)
     out["opex_other_monthly"] = _param_value_or_none(core.opex_other_monthly)
     out["effective_tax_rate"] = _param_value_or_none(core.effective_tax_rate)
@@ -319,7 +308,6 @@ _UNIT_BY_KEY: dict[str, str] = {
     "founding_capital": "money",
     "opex_salaries_monthly": "money/month",
     "opex_rent_utilities_monthly": "money/month",
-    "opex_software_tools_monthly": "money/month",
     "opex_marketing_monthly": "money/month",
     "opex_other_monthly": "money/month",
     "price_per_unit": "money/month",
@@ -427,9 +415,6 @@ def build_document(params: dict[str, float]) -> BusinessDocument:
             ),
             opex_rent_utilities_monthly=_param_from_spec(
                 _spec_by_key("opex_rent_utilities_monthly"), p["opex_rent_utilities_monthly"]
-            ),
-            opex_software_tools_monthly=_param_from_spec(
-                _spec_by_key("opex_software_tools_monthly"), p["opex_software_tools_monthly"]
             ),
             opex_marketing_monthly=_param_from_spec(
                 _spec_by_key("opex_marketing_monthly"), p["opex_marketing_monthly"]
