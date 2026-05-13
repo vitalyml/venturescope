@@ -42,6 +42,7 @@ from .prompts import (
     planner_prompt,
     reflector_prompt,
 )
+from .query_builder import refine_search_query
 from .schema import (
     Attempt,
     BusinessIdea,
@@ -171,8 +172,20 @@ def _field_sources(
     """Map each leaf path to its prompt-visible source label.
 
     The profile's ``source_preference`` is the source of truth — when a recipe
-    is available, derive ``web/either/user`` from it directly so the planner LLM
-    cannot misclassify a field as user-only when the profile says to search.
+    is available, derive a directional label from it so the planner LLM
+    sees not just "which sources are allowed" but **which one is preferred**.
+
+    Labels:
+
+    * ``"web"`` — WEB-only field, planner MUST search.
+    * ``"user"`` — USER-only field, planner MUST ask the user.
+    * ``"web→user"`` — WEB preferred (search first; fall back to ask on failure).
+    * ``"user→web"`` — USER preferred (ask first; search only on user uncertainty).
+
+    Past behaviour collapsed both ordered cases to ``"either"``, which the
+    planner LLM frequently misread as "ask the user is fine" — even for fields
+    the profile explicitly wanted searched first. Preserving order fixes that.
+
     Falls back to the path-based heuristic in :func:`field_source` for leaves
     without a recipe (e.g. ad-hoc fields).
     """
@@ -184,7 +197,9 @@ def _field_sources(
             has_web = SourceType.WEB in pref
             has_user = SourceType.USER in pref
             if has_web and has_user:
-                sources[path] = "either"
+                # Preserve order: first entry wins as the preferred source.
+                first = pref[0]
+                sources[path] = "web→user" if first == SourceType.WEB else "user→web"
             elif has_web:
                 sources[path] = "web"
             else:
@@ -195,6 +210,227 @@ def _field_sources(
 
 
 _BLOCKED_PATH_RE = re.compile(r"(?P<path>[a-zA-Z_]\w*(?:\[\d+\])?(?:\.[a-zA-Z_]\w*(?:\[\d+\])?)+)")
+
+
+# ADR-0005 §C: U+ref fields are user-decided but a market benchmark is shown
+# alongside the question. Subscription-profile-specific for now; can be moved
+# to profile JSON if/when other profiles need the same behaviour.
+_U_PLUS_REF_FIELDS: frozenset[str] = frozenset(
+    {
+        "revenue_streams[0].price_per_unit",
+        "revenue_streams[0].organic_new_subscribers_per_month",
+        "core.avg_salary_monthly",
+    }
+)
+
+
+def _u_plus_ref_benchmark_query(target: str, idea: BusinessIdea) -> str:
+    """Compose a one-shot benchmark-search query for a U+ref field."""
+    business = idea.description.strip() or "this business"
+    loc = idea.location
+    curr = idea.currency
+    if "price_per_unit" in target:
+        return f"typical subscription price for {business} in {loc} priced in {curr}"
+    if "organic_new_subscribers_per_month" in target:
+        return f"typical monthly organic new-subscriber growth rate for {business} in {loc}"
+    if "avg_salary_monthly" in target:
+        return f"average monthly salary for {business} team in {loc} priced in {curr}"
+    return f"market benchmark for {target} in {loc} priced in {curr}"
+
+
+# Phrases that signal a hit's content is anti-info rather than a real
+# market reference. When the first hit begins with one of these the
+# benchmark text is useless and worse than no benchmark at all — the user
+# sees "Market reference: specific data is not available..." which is
+# anti-trust UX. We skip such hits and try the next one.
+_ANTI_INFO_PREFIXES: tuple[str, ...] = (
+    "i am unable",
+    "i cannot",
+    "i could not",
+    "i was unable",
+    "the provided url",
+    "specific data",
+    "while specific data",
+    "no specific data",
+    "no data was found",
+    "data is not available",
+    "information is not available",
+    "the page is behind a paywall",
+    "skip to main content",
+    "skip to content",
+)
+
+
+# Navigation/chrome phrases stripped from the START of hit content before
+# anti-info classification. Firecrawl tends to emit these at the very top.
+_NAV_CHROME_PHRASES: tuple[str, ...] = (
+    "skip to main content",
+    "skip to content",
+    "skip navigation",
+    "menu",
+)
+
+# HTML tags (Firecrawl sometimes leaves ``<img class=...>`` inside link anchors).
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+# Markdown link/image syntax cleaners.
+# Image links ``![alt](url)`` — drop entirely.
+_MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]+\)")
+# Markdown links whose visible text is a known nav chrome phrase — drop the
+# whole link, not just the URL part, so we don't leave a dangling "Skip to
+# content" mid-sentence after URL stripping.
+_MD_NAV_LINK_RE = re.compile(
+    r"\[\s*(?:skip\s+to[\w \-]*|menu|home)\s*\]\([^)]+\)",
+    flags=re.IGNORECASE,
+)
+# Markdown links whose visible text is empty / whitespace-only — drop them
+# entirely, otherwise Streamlit renders them as bare URL anchors with no
+# clickable label, which looks broken to the user.
+_MD_EMPTY_LINK_RE = re.compile(r"\[\s*\]\([^)]+\)")
+# Remaining markdown links ``[text](url)`` → keep ``text``.
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+# Firecrawl section separator.
+_MD_SEPARATOR_RE = re.compile(r"\s---\s")
+# Markdown headings (``# ``, ``## `` etc) and stray leading bullets (``- ``).
+_MD_HEADING_RE = re.compile(r"(?:^|\s)#{1,6}\s+", flags=re.MULTILINE)
+_MD_BULLET_RE = re.compile(r"(?:^|\n)\s*[-*]\s+", flags=re.MULTILINE)
+# Masked numbers / paywalled data placeholders. Statista and similar gate
+# their figures with sequences of ``*`` — content like "revenue of US$******m"
+# or "grow annually by ****% (CAGR *********)" is anti-info even though it
+# doesn't match any canonical "specific data is not available" prefix.
+# Runs of length ≥4 are required to avoid false-positive on markdown emphasis
+# like ``***word***`` (3-char runs).
+_MASK_RUN_RE = re.compile(r"\*{4,}")
+
+
+def _clean_hint_markup(content: str) -> str:
+    """Strip nav chrome, markdown links/images, HTML tags, headings/bullets,
+    and collapse whitespace."""
+    text = _MD_IMAGE_RE.sub("", content)
+    # Drop nav-chrome ("Skip to ...") and empty-anchor markdown links wholesale.
+    text = _MD_NAV_LINK_RE.sub("", text)
+    text = _MD_EMPTY_LINK_RE.sub("", text)
+    # Strip raw HTML tags from inside markdown link anchors first, so links
+    # like ``[<img class=foo>](https://...)`` collapse to ``[](https://...)``
+    # which the empty-link sweep below then drops.
+    text = _HTML_TAG_RE.sub("", text)
+    text = _MD_EMPTY_LINK_RE.sub("", text)
+    # Keep visible text from remaining markdown links.
+    text = _MD_LINK_RE.sub(r"\1", text)
+    text = _MD_SEPARATOR_RE.sub(" ", text)
+    # Drop markdown heading markers and stray bullets.
+    text = _MD_HEADING_RE.sub(" ", text)
+    text = _MD_BULLET_RE.sub(" ", text)
+    text = text.strip()
+    # Drop leading and trailing nav chrome phrases (case-insensitive); repeat
+    # for stacked "Skip to main content Menu" preambles.
+    for _ in range(3):
+        lower = text.lower()
+        matched = False
+        for phrase in _NAV_CHROME_PHRASES:
+            if lower.startswith(phrase):
+                text = text[len(phrase) :].lstrip(" .,:;-—–\n\t").strip()
+                matched = True
+                break
+            if lower.endswith(phrase):
+                text = text[: len(text) - len(phrase)].rstrip(" .,:;-—–\n\t").strip()
+                matched = True
+                break
+        if not matched:
+            break
+    # Collapse all whitespace (newlines, tabs, multi-space) to single spaces.
+    text = " ".join(text.split())
+    return text
+
+
+def _has_masked_payload(content: str) -> bool:
+    """True when the content contains multiple long ``*`` mask runs (Statista-
+    style paywall obfuscation). Real Statista hits look like ``$******m``,
+    ``****%``, ``CAGR *********`` — runs of length ≥4. A single run can be
+    legitimate emphasis; ≥2 strongly signals the page hid all the numbers
+    behind a paywall."""
+    return len(_MASK_RUN_RE.findall(content)) >= 2
+
+
+def _is_anti_info(content: str) -> bool:
+    head = content.strip().lower()[:80]
+    if any(head.startswith(prefix) for prefix in _ANTI_INFO_PREFIXES):
+        return True
+    return _has_masked_payload(content)
+
+
+# Opaque Gemini grounding redirect URLs — useless to show the user since
+# they expose only a short-lived token, not the underlying source.
+_OPAQUE_URL_HOSTS: tuple[str, ...] = ("vertexaisearch.cloud.google.com",)
+
+
+def _is_user_friendly_url(url: str) -> bool:
+    if not url:
+        return False
+    return not any(host in url for host in _OPAQUE_URL_HOSTS)
+
+
+def _fetch_u_plus_ref_benchmark(target: str, idea: BusinessIdea) -> tuple[str, list[str]] | None:
+    """Run a one-shot benchmark search; return (hint_text, real_urls) or None.
+
+    Returns None on any failure or when no usable benchmark content is found —
+    the U+ref ask_user then falls back to a plain question without market
+    reference. Logs a warning so the operator can see why a benchmark didn't
+    appear.
+
+    Filters two classes of noise:
+
+    * anti-info hit content (``"specific data is not available..."``,
+      ``"I am unable to extract..."`` — see ``_ANTI_INFO_PREFIXES``);
+    * opaque Gemini grounding redirect URLs (``vertexaisearch.cloud.google.com``)
+      which expose only a short-lived token rather than the underlying source.
+
+    Disabled in fake-LLM mode: tests should not hit a real search backend.
+    """
+    if get_app_settings().fake_llm:
+        return None
+    query = _u_plus_ref_benchmark_query(target, idea)
+    try:
+        result = _search().search(query, location=idea.location)
+    except Exception as exc:  # noqa: BLE001
+        log.warning(f"U+ref benchmark search failed for {target!r}: {type(exc).__name__}: {exc}")
+        return None
+    if not result.hits:
+        return None
+
+    hint = ""
+    for h in result.hits:
+        raw = (h.content or "").strip()
+        if not raw:
+            continue
+        cleaned = _clean_hint_markup(raw)
+        if not cleaned or _is_anti_info(cleaned):
+            continue
+        hint = cleaned
+        break
+    if hint and len(hint) > 280:
+        # Truncate on a word boundary so the visible hint doesn't end
+        # mid-token like "[Market Insight..." (Firecrawl markdown blob).
+        clipped = hint[:280].rsplit(" ", 1)[0]
+        hint = (clipped or hint[:277]).rstrip(",.;-—–") + "..."
+
+    synthesis_root = ADK_SYNTHESIS_URL.rstrip("/")
+    urls: list[str] = []
+    for url in result.grounding_urls or []:
+        if not url or url.rstrip("/") == synthesis_root:
+            continue
+        if not _is_user_friendly_url(url):
+            continue
+        if url not in urls:
+            urls.append(url)
+        if len(urls) >= 3:
+            break
+
+    if not hint and not urls:
+        log.bind(target_field=target).info(
+            "U+ref benchmark dropped: no usable hint and no user-friendly URLs"
+        )
+        return None
+    return hint, urls
 
 
 def _first_blocked_field_without_recipe(
@@ -210,6 +446,23 @@ def _first_blocked_field_without_recipe(
             if path not in recipes:
                 return path
     return None
+
+
+_PATH_LAST_SEGMENT_RE = re.compile(r"(?P<name>[a-zA-Z_][a-zA-Z0-9_]*)(\[\d+\])?$")
+
+
+def _short_field_name(target_field: str | None) -> str:
+    """Return the last dotted segment of ``target_field`` with array indices stripped.
+
+    ``"revenue_streams[0].price_per_unit"`` → ``"price_per_unit"``.
+    """
+    if not target_field:
+        return ""
+    last = target_field.split(".")[-1]
+    match = _PATH_LAST_SEGMENT_RE.match(last)
+    if match is None:
+        return last
+    return match.group("name")
 
 
 def _attempts_for(
@@ -313,9 +566,26 @@ def _profile_has_calculator(profile_name: str | None) -> bool:
 def _requires_components_paths(
     static_field_acquisition: Mapping[str, Any] | None,
 ) -> tuple[str, ...]:
+    """Profile paths that the planner should proactively decompose.
+
+    Per ADR-0005, ``field_acquisition`` entries with ``mode=="direct"`` are
+    aggregate-equivalent leaves (no component sum/weighted-average): they
+    declare source_preference for the planner but do not need decomposition.
+    Only entries with a composite ``mode`` are returned.
+    """
     if not static_field_acquisition:
         return ()
-    return tuple(static_field_acquisition.keys())
+    out: list[str] = []
+    for path, recipe in static_field_acquisition.items():
+        if isinstance(recipe, FieldAcquisition):
+            mode = recipe.mode
+        elif isinstance(recipe, Mapping):
+            mode = recipe.get("mode", "component_sum")
+        else:
+            mode = "component_sum"
+        if mode != "direct":
+            out.append(path)
+    return tuple(out)
 
 
 def _proactive_decompositions(
@@ -698,6 +968,9 @@ def plan_node(state: State) -> dict[str, Any]:
         critical_parameters=state.get("critical_parameters", []),
         last_calculation_status=state.get("last_calculation_status"),
         last_calculation_errors=state.get("last_calculation_errors", []),
+        composite_fields=list(
+            _requires_components_paths(state.get("static_field_acquisition") or {})
+        ),
     )
 
     llm_failed = False
@@ -1082,10 +1355,38 @@ def search_node(state: State) -> dict[str, Any]:
     target = decision.target_field
     location = state["idea"].location
 
-    _emit_event(f"🔍 web search: «{decision.search_query}»")
+    prior_queries = {
+        a.query_or_question
+        for a in _attempts_for(state, decision.target_field, decision.target_component)
+        if a.action == "search" and a.query_or_question
+    }
+    original_query = decision.search_query
+    refined_query = refine_search_query(
+        llm=_llm(),
+        idea=state["idea"],
+        target_field=decision.target_field,
+        target_field_short=_short_field_name(decision.target_field),
+        target_component=decision.target_component,
+        proposed_query=original_query,
+        prior_queries=prior_queries,
+    )
+    query: str = refined_query or original_query
+    if refined_query and refined_query != original_query:
+        log.bind(
+            target_field=decision.target_field,
+            target_component=decision.target_component,
+            original_query=original_query,
+            refined_query=refined_query,
+        ).info(
+            "query.refine %r → %r" % (original_query, refined_query)  # noqa: UP031
+        )
+        decision = decision.model_copy(update={"search_query": query})
+        state = cast(State, {**state, "decision": decision})
+
+    _emit_event(f"🔍 web search: «{query}»")
 
     try:
-        result = _search().search(decision.search_query, location=location)
+        result = _search().search(query, location=location)
     except (LightpandaError, NotImplementedError) as exc:
         log.warning("search backend failure for %s: %s" % (target, exc))  # noqa: UP031
         attempts = dict(state["attempts"])
@@ -1431,7 +1732,16 @@ def _merge_evidence_into_state(
         rejected_reason = "opex_rent_utilities_monthly implausibly large vs capex_initial"
 
     if rejected_reason:
-        value_str = f"{evidence.value} {evidence.unit or ''}".strip()
+        # Only include the observer's value in the note when it's actually
+        # meaningful. Observer emits ``0`` as the "no data" sentinel, so
+        # surfacing it as ``observed value=0 EUR`` is misleading.
+        value_str = ""
+        try:
+            numeric = float(evidence.value) if evidence.value is not None else 0.0
+        except (TypeError, ValueError):
+            numeric = 0.0
+        if numeric != 0.0:
+            value_str = f"{evidence.value} {evidence.unit or ''}".strip()
         rejected_note = (
             f"{rejected_reason}; observed value={value_str}" if value_str else rejected_reason
         )
@@ -1472,6 +1782,7 @@ def _merge_evidence_into_state(
                 recipe,
                 evidence,
                 expected_currency=idea.currency,
+                source_urls=urls,
             )
         else:
             new_schema = merge_evidence(
@@ -1479,6 +1790,7 @@ def _merge_evidence_into_state(
                 target,
                 evidence,
                 expected_currency=idea.currency,
+                source_urls=urls,
             )
     except (KeyError, ValidationError, ValueError) as e:
         log.bind(**{"target_field": target, "error_class": type(e).__name__}).warning(
@@ -1579,10 +1891,30 @@ def reflect_node(state: State) -> dict[str, Any]:
 def ask_user_node(state: State) -> dict[str, Any]:
     decision = state["decision"]
     assert decision and decision.user_question and decision.target_field
+
+    question = decision.user_question
+    # ADR-0005 §C: U+ref fields fetch a market-benchmark synthesis on the way
+    # to ask_user and inline it into the question text. URLs are surfaced in
+    # the chat history; preserving them on Parameter.source_refs is a follow-up.
+    if decision.target_field in _U_PLUS_REF_FIELDS:
+        benchmark = _fetch_u_plus_ref_benchmark(decision.target_field, state["idea"])
+        if benchmark is not None:
+            hint, urls = benchmark
+            if hint:
+                question = f"{question}\n\nMarket reference: {hint}"
+            if urls:
+                question = f"{question}\n\nSources: {', '.join(urls)}"
+            log.bind(
+                **{
+                    "target_field": decision.target_field,
+                    "benchmark_urls": len(urls),
+                }
+            ).info("U+ref benchmark attached for %s" % decision.target_field)  # noqa: UP031
+
     payload = {
         "field": decision.target_field,
         "component": decision.target_component,
-        "question": decision.user_question,
+        "question": question,
         "reasoning": decision.reasoning,
         "suggested_answers": list(decision.suggested_answers),
     }

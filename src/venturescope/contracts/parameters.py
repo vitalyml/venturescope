@@ -78,6 +78,11 @@ class AtomicParameter(BaseModel, Generic[T]):
     valid_range: tuple[float, float] | None = None
     source: SourceType | None = None
     source_ref: str | None = None
+    # ADR-0005 §A: full list of supporting URLs for this value (e.g. all
+    # grounding URLs from a web search). ``source_ref`` (singular) is kept
+    # as the primary/canonical URL — typically ``source_refs[0]`` — for
+    # back-compat with existing snapshots and UI.
+    source_refs: list[str] = Field(default_factory=list)
     confidence: float | None = None
     status: ParameterStatus = ParameterStatus.MISSING
     collected_at_iteration: int | None = None

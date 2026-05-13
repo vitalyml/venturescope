@@ -697,12 +697,26 @@ def _leaf_component_map(schema_dict: dict[str, Any], path: str) -> dict[str, dic
 
 
 def _component_numeric_value(payload: dict[str, Any] | None) -> float | None:
+    """Extract the scalar numeric ``value`` out of a Parameter-shaped dict.
+
+    Supports two on-the-wire formats (the contract evolved):
+
+    * **flat** (current): ``{"value": 8.0, "status": "FOUND", ...}`` — Parameter
+      stores the number directly under ``value``.
+    * **nested** (legacy / pre-flatten): ``{"value": {"value": 8.0, ...}, ...}``
+      — Parameter wraps a NumericFieldValue under ``value``.
+
+    Anything without a numeric value (``status="MISSING"`` / ``value=None``)
+    returns ``None`` so the question-plan UI marks the entry as unanswered.
+    """
     if not isinstance(payload, dict):
         return None
-    value_payload = payload.get("value")
-    if not isinstance(value_payload, dict):
+    if payload.get("status") == "MISSING":
         return None
-    raw = value_payload.get("value")
+    raw = payload.get("value")
+    # Nested-Parameter legacy shape: ``{"value": {"value": <num>, ...}}``.
+    if isinstance(raw, dict):
+        raw = raw.get("value")
     if raw is None:
         return None
     try:

@@ -42,19 +42,26 @@ class _FakeInMemoryRunner:
         # Each call to run_async pops one batch from this queue.
         self.event_batches: list[list[Any]] = []
         # Optional exception to raise on next run_async call.
-        self.raise_exc: BaseException | None = None
+        # If set to a list, each call pops the next element (None = no raise).
+        self.raise_exc: BaseException | list[BaseException | None] | None = None
         _FakeInMemoryRunner.instances.append(self)
 
     def queue(self, events: list[Any]) -> None:
         self.event_batches.append(events)
+
+    def _next_exc(self) -> BaseException | None:
+        if isinstance(self.raise_exc, list):
+            return self.raise_exc.pop(0) if self.raise_exc else None
+        return self.raise_exc
 
     async def run_async(
         self, *, user_id: str, session_id: str, new_message: Any
     ) -> AsyncIterator[Any]:
         prompt = new_message.parts[0].text
         self.prompts.append(prompt)
-        if self.raise_exc is not None:
-            raise self.raise_exc
+        exc = self._next_exc()
+        if exc is not None:
+            raise exc
         batch = self.event_batches.pop(0) if self.event_batches else []
         for event in batch:
             yield event
@@ -196,12 +203,19 @@ def _install_fake_modules(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         def __init__(self) -> None:
             self.calls: list[dict[str, Any]] = []
             self.responses: list[Any] = []
-            self.raise_exc: BaseException | None = None
+            # If a list, each call pops the next element (None = no raise).
+            self.raise_exc: BaseException | list[BaseException | None] | None = None
+
+        def _next_exc(self) -> BaseException | None:
+            if isinstance(self.raise_exc, list):
+                return self.raise_exc.pop(0) if self.raise_exc else None
+            return self.raise_exc
 
         def generate_content(self, *, model: str, contents: str, config: Any) -> Any:
             self.calls.append({"model": model, "contents": contents, "config": config})
-            if self.raise_exc is not None:
-                raise self.raise_exc
+            exc = self._next_exc()
+            if exc is not None:
+                raise exc
             if not self.responses:
                 return types.SimpleNamespace(text="", candidates=[])
             return self.responses.pop(0)
@@ -303,7 +317,10 @@ def test_search_crawl_false_returns_single_synthetic_hit(
     result = backend.search("what is X?")
     assert len(result.hits) == 1
     hit = result.hits[0]
-    assert hit.url == _ADK_SYNTHESIS_URL
+    # Synthesis hit URL is promoted from the gemini.google.com placeholder
+    # to the first real grounding URL (so downstream observers attribute
+    # extracted facts to a real domain, not the synthesis placeholder).
+    assert hit.url == "https://example.com/a"
     assert hit.title == "ADK synthesis"
     assert "Grounded synthesis answer." in hit.content
 
@@ -332,7 +349,8 @@ def test_search_crawl_true_returns_synthetic_first_plus_per_url_hits(
     url_runner.queue([_make_text_event("Content B")])
 
     result = backend.search("q")
-    assert result.hits[0].url == _ADK_SYNTHESIS_URL
+    # Synthesis hit URL is promoted to the first real grounding URL.
+    assert result.hits[0].url == "https://example.com/a"
     assert result.hits[0].title == "ADK synthesis"
     assert [h.url for h in result.hits[1:]] == [
         "https://example.com/a",
@@ -367,7 +385,9 @@ def test_search_crawl_true_skips_empty_url_context_results(
     url_runner.queue([_make_text_event("Content B")])
 
     result = backend.search("q")
-    assert [h.url for h in result.hits] == [_ADK_SYNTHESIS_URL, "https://example.com/b"]
+    # Synthesis URL is promoted to the first real grounding URL (https://example.com/a)
+    # even though that URL itself was skipped as an empty url_context result.
+    assert [h.url for h in result.hits] == ["https://example.com/a", "https://example.com/b"]
 
 
 def test_content_truncated_to_per_hit_chars(fake_google: dict[str, Any]) -> None:
@@ -446,6 +466,8 @@ def test_empty_grounding_chunks_crawl_true(fake_google: dict[str, Any]) -> None:
     search_runner.queue([_make_grounding_event("answer", [])])
     result = backend.search("q")
     assert len(result.hits) == 1
+    # No grounding URLs → synthesis hit URL stays at the gemini.google.com
+    # placeholder (nothing real to promote it to).
     assert result.hits[0].url == _ADK_SYNTHESIS_URL
     # url_context runner must not be invoked when there are no URLs.
     assert url_runner.prompts == []
@@ -482,7 +504,8 @@ def test_genai_search_mirrors_adk_contract(fake_google: dict[str, Any]) -> None:
     client.models.responses = [grounded_response, url_response_a, url_response_b]
 
     result = backend.search("q")
-    assert result.hits[0].url == _ADK_SYNTHESIS_URL
+    # Synthesis URL is promoted to the first real grounding URL.
+    assert result.hits[0].url == "https://example.com/a"
     assert result.hits[0].title == "ADK synthesis"
     assert [h.url for h in result.hits[1:]] == [
         "https://example.com/a",
@@ -497,7 +520,7 @@ def test_genai_search_mirrors_adk_contract(fake_google: dict[str, Any]) -> None:
     client_false.models.responses = [grounded_response]
     result_false = backend_false.search("q2")
     assert len(result_false.hits) == 1
-    assert result_false.hits[0].url == _ADK_SYNTHESIS_URL
+    assert result_false.hits[0].url == "https://example.com/a"
 
 
 def test_genai_missing_api_key_raises_auth_error(
@@ -636,3 +659,446 @@ def test_model_passed_through_to_agent(fake_google: dict[str, Any]) -> None:
     genai_backend.search("q")
     assert client.models.calls, "generate_content should have been invoked"
     assert client.models.calls[0]["model"] == "gemini-2.5-pro"
+
+
+# ---------------------------------------------------------------------------
+# ADR-0005: transient 5xx (503/UNAVAILABLE) retry + key rotation
+# ---------------------------------------------------------------------------
+
+
+def test_adk_per_url_extract_failure_keeps_synthesis_and_other_hits(
+    fake_google: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    """Per-URL ``url_context`` failures (e.g. 429 quota mid-loop) MUST NOT
+    abort the whole search. The synthesis hit and any successfully-extracted
+    URL hits must still be returned.
+
+    Production bug observed locally: U+ref benchmark for ``avg_salary_monthly``
+    hit a per-URL 429 after the grounded search synthesis succeeded → outer
+    ``try`` caught the exception → SearchResult dropped to 0 hits.
+    """
+    search = _import_search()
+    backend = search.GoogleAdkSearch(model="gemini-2.5-flash", crawl=True)
+    search_runner = fake_google["Runner"].instances[0]
+    url_runner = fake_google["Runner"].instances[1]
+
+    search_runner.queue(
+        [
+            _make_grounding_event(
+                "Synthesis text.",
+                [
+                    (
+                        "https://vertexaisearch.cloud.google.com/grounding-api-redirect/A",
+                        "alpha.com",
+                    ),
+                    (
+                        "https://vertexaisearch.cloud.google.com/grounding-api-redirect/B",
+                        "beta.com",
+                    ),
+                    (
+                        "https://vertexaisearch.cloud.google.com/grounding-api-redirect/C",
+                        "gamma.com",
+                    ),
+                ],
+            )
+        ]
+    )
+    # url_runner is invoked 3 times. Make the middle call raise; outer ones
+    # return real text. The fake runner does NOT pop a batch when raise_exc
+    # fires, so we only queue 2 batches (alpha, gamma).
+    url_runner.queue([_make_text_event("content for alpha")])
+    url_runner.queue([_make_text_event("content for gamma")])
+    url_runner.raise_exc = [
+        None,
+        RuntimeError("429 RESOURCE_EXHAUSTED quota exceeded"),
+        None,
+    ]
+
+    with caplog.at_level("WARNING", logger="venturescope.planner.search"):
+        result = backend.search("q")
+
+    # Synthesis (URL promoted to alpha.com) + 2 successful URL hits = 3 total
+    # (alpha + gamma, NOT beta).
+    urls = [h.url for h in result.hits]
+    # Synthesis URL is promoted to the first real grounding URL (alpha.com).
+    # The gemini.google.com placeholder must NOT appear.
+    assert "https://gemini.google.com/" not in urls
+    assert urls.count("https://alpha.com/") == 2  # synthesis (promoted) + per-source
+    assert "https://gamma.com/" in urls
+    assert "beta.com" not in " ".join(urls)
+    # No vertexaisearch redirect leaks through after the URL-resolver fix.
+    assert all("vertexaisearch" not in u for u in urls)
+    # The per-URL failure was logged but did not abort the search.
+    assert any("url_context failed" in r.message for r in caplog.records)
+
+
+def test_filter_anti_info_hits_drops_apology_content_keeps_synthesis() -> None:
+    """Anti-info hits ('I apologize...', 'I am unable...', 'The provided URL
+    does not seem to contain...') must be dropped from search results.
+
+    The synthesis hit (url=ADK_SYNTHESIS_URL) is preserved unconditionally
+    even if its own content is apologetic — synthesis may still summarize
+    useful detail later in the blob.
+    """
+    search = _import_search()
+
+    synthesis = search.SearchHit(
+        title="ADK synthesis",
+        url=search.ADK_SYNTHESIS_URL,
+        content="I apologize, but the data is limited. However...",
+    )
+    apology = search.SearchHit(
+        title="bad.com",
+        url="https://bad.com/",
+        content="I apologize, but the URL provided does not seem to contain...",
+    )
+    real = search.SearchHit(
+        title="real.com",
+        url="https://real.com/",
+        content="Office coffee subscription costs €25 per seat per month in Belgrade.",
+    )
+    unable = search.SearchHit(
+        title="unable.com",
+        url="https://unable.com/",
+        content="I am unable to extract the requested information from the provided URL.",
+    )
+
+    out = search._filter_anti_info_hits([synthesis, apology, real, unable])
+    urls = [h.url for h in out]
+    assert search.ADK_SYNTHESIS_URL in urls
+    assert "https://real.com/" in urls
+    assert "https://bad.com/" not in urls
+    assert "https://unable.com/" not in urls
+
+
+def test_promote_synthesis_url_swaps_in_first_real_grounding_url() -> None:
+    """The synthesis hit's URL is replaced with the first real grounding
+    URL so downstream observers attribute extracted facts to a real domain
+    instead of ``https://gemini.google.com/``."""
+    search = _import_search()
+
+    synthesis = search.SearchHit(
+        title="ADK synthesis",
+        url=search.ADK_SYNTHESIS_URL,
+        content="In Belgrade, prices range €25-€100 per office.",
+    )
+    real = search.SearchHit(
+        title="caffico.rs",
+        url="https://caffico.rs/",
+        content="Plans starting at €30 per office.",
+    )
+
+    out = search._promote_synthesis_url(
+        [synthesis, real],
+        grounding_urls=["https://caffico.rs/", "https://otherdomain.rs/"],
+    )
+
+    # Synthesis-positioned hit now carries the real URL; per-source hit kept.
+    assert out[0].url == "https://caffico.rs/"
+    assert out[0].content == synthesis.content
+    assert out[0].title == "ADK synthesis"
+    assert out[1].url == "https://caffico.rs/"  # the original real hit
+
+
+def test_promote_synthesis_url_noop_when_no_grounding_urls() -> None:
+    search = _import_search()
+    synthesis = search.SearchHit(title="ADK synthesis", url=search.ADK_SYNTHESIS_URL, content="...")
+    out = search._promote_synthesis_url([synthesis], grounding_urls=[])
+    assert out[0].url == search.ADK_SYNTHESIS_URL
+
+
+def test_promote_synthesis_url_skips_synthesis_url_in_grounding_list() -> None:
+    """If the grounding-URL list itself contains the synthesis placeholder,
+    skip it — don't replace synthesis with synthesis."""
+    search = _import_search()
+    synthesis = search.SearchHit(title="ADK synthesis", url=search.ADK_SYNTHESIS_URL, content="...")
+    out = search._promote_synthesis_url(
+        [synthesis],
+        grounding_urls=[search.ADK_SYNTHESIS_URL, "https://real.com/"],
+    )
+    assert out[0].url == "https://real.com/"
+
+
+def test_is_hit_anti_info_classifies_common_prefixes() -> None:
+    search = _import_search()
+    assert search._is_hit_anti_info("I apologize, but the URL does not contain...")
+    assert search._is_hit_anti_info("I am unable to extract the requested data")
+    assert search._is_hit_anti_info("Sorry, the provided link did not yield content")
+    assert search._is_hit_anti_info("The provided URL is generic e-commerce content")
+    # Real content with numbers must NOT match.
+    assert not search._is_hit_anti_info(
+        "Office coffee plans typically cost €25 per seat per month."
+    )
+    assert not search._is_hit_anti_info("Belgrade offices charge between €250 and €500.")
+
+
+def test_resolve_grounding_hit_url_prefers_title_domain() -> None:
+    """When the URL is an opaque ``vertexaisearch.cloud.google.com`` redirect
+    and ``title`` is a bare hostname (Gemini's grounding convention), surface
+    ``https://<title>/`` as the hit URL so observers attribute evidence to
+    the real domain rather than to the redirect token."""
+    search = _import_search()
+    resolve = search._resolve_grounding_hit_url
+
+    redirect = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQ..."
+    assert resolve(redirect, "caffico.rs") == "https://caffico.rs/"
+    assert resolve(redirect, "Caffico.RS") == "https://caffico.rs/"
+    assert resolve(redirect, "shop.caffico.rs") == "https://shop.caffico.rs/"
+
+    # Non-hostname titles → leave redirect alone (caller can still skip it).
+    assert resolve(redirect, "Coffee Subscription Plans") == redirect
+    assert resolve(redirect, "") == redirect
+    # Real (non-redirect) URLs are passed through verbatim regardless of title.
+    real = "https://example.com/article"
+    assert resolve(real, "example.com") == real
+
+
+def test_is_google_auth_or_quota_error_detects_class_name_only_signal() -> None:
+    """Some ADK exceptions (observed in production: ``_ResourceExhaustedError``)
+    carry the quota signal in the class name, not the message body. The
+    detector must catch them — otherwise the backend skips the fallback-key
+    rotation and the user sees ``0 hits`` on a quota-exhausted day.
+    """
+    search = _import_search()
+
+    class _ResourceExhaustedError(RuntimeError):
+        """Mirrors the google.adk private exception class observed in prod."""
+
+    # Body has no canonical token — just the mitigation docs URL fragment.
+    exc = _ResourceExhaustedError(
+        "\nOn how to mitigate this issue, please refer to:\n"
+        "https://google.github.io/adk-docs/agents/models/google-gemini/#error-code-429"
+    )
+    assert search._is_google_auth_or_quota_error(exc)
+
+    # Sanity: still catches the canonical body-only forms.
+    assert search._is_google_auth_or_quota_error(RuntimeError("429 RESOURCE_EXHAUSTED"))
+    assert search._is_google_auth_or_quota_error(RuntimeError("401 UNAUTHENTICATED"))
+    assert search._is_google_auth_or_quota_error(RuntimeError("PERMISSION_DENIED quota"))
+    # And does not false-positive on benign errors.
+    assert not search._is_google_auth_or_quota_error(RuntimeError("network unreachable"))
+
+
+def test_is_transient_unavailable_matches_5xx_and_unavailable() -> None:
+    search = _import_search()
+
+    class _ErrWithCode(RuntimeError):
+        def __init__(self, msg: str, code: int) -> None:
+            super().__init__(msg)
+            self.code = code
+
+    assert search._is_transient_unavailable(_ErrWithCode("boom", 503))
+    assert search._is_transient_unavailable(_ErrWithCode("boom", 500))
+    assert search._is_transient_unavailable(_ErrWithCode("boom", 504))
+    assert search._is_transient_unavailable(RuntimeError("503 UNAVAILABLE high demand"))
+    assert search._is_transient_unavailable(RuntimeError("Service Unavailable"))
+    # Auth/quota and generic errors are NOT transient-unavailable.
+    assert not search._is_transient_unavailable(RuntimeError("429 RESOURCE_EXHAUSTED"))
+    assert not search._is_transient_unavailable(RuntimeError("401 UNAUTHENTICATED"))
+    assert not search._is_transient_unavailable(RuntimeError("network unreachable"))
+
+
+def test_adk_retries_once_on_same_key_after_503(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """First 503 triggers one retry on the same key; second call succeeds → no rotation."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "primary-key")
+    monkeypatch.setenv("GOOGLE_API_KEY_FALLBACK", "fallback-key")
+    fake = _install_fake_modules(monkeypatch)
+    search = _import_search()
+    # Skip the 2s sleep — we don't want real wall-clock delay in tests.
+    monkeypatch.setattr(search.time, "sleep", lambda *_a, **_kw: None)
+
+    backend = search.GoogleAdkSearch(model="gemini-2.5-flash", crawl=False)
+    runner = fake["Runner"].instances[0]
+    # First call raises 503, second call succeeds (empty events).
+    runner.raise_exc = [RuntimeError("503 UNAVAILABLE high demand"), None]
+
+    with caplog.at_level("WARNING", logger="venturescope.planner.search"):
+        result = backend.search("q")
+
+    # Same runner invoked twice — exactly one retry happened.
+    assert len(runner.prompts) == 2
+    # No rotation: only the initial pair of runners.
+    assert len(fake["Runner"].instances) == 2
+    assert not any("rotating" in rec.message for rec in caplog.records)
+    assert any("transient" in rec.message.lower() for rec in caplog.records)
+    assert result.query == "q"
+
+
+def test_adk_rotates_after_persistent_503(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Persistent 503 on primary → after one retry, rotate to fallback and retry once."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "primary-key")
+    monkeypatch.setenv("GOOGLE_API_KEY_FALLBACK", "fallback-key")
+    fake = _install_fake_modules(monkeypatch)
+    search = _import_search()
+    monkeypatch.setattr(search.time, "sleep", lambda *_a, **_kw: None)
+
+    backend = search.GoogleAdkSearch(model="gemini-2.5-flash", crawl=False)
+    primary_runner = fake["Runner"].instances[0]
+    # Both calls on primary raise 503 (initial + retry).
+    primary_runner.raise_exc = [
+        RuntimeError("503 UNAVAILABLE"),
+        RuntimeError("503 UNAVAILABLE"),
+    ]
+
+    with caplog.at_level("WARNING", logger="venturescope.planner.search"):
+        result = backend.search("q")
+
+    # Rotation happened (2 more runners built on fallback key).
+    assert len(fake["Runner"].instances) == 4
+    import os as _os
+
+    assert _os.environ["GOOGLE_API_KEY"] == "fallback-key"
+    assert any("rotated" in rec.message.lower() for rec in caplog.records)
+    # The fallback runner was invoked exactly once — no retry post-rotation.
+    fallback_runner = fake["Runner"].instances[2]
+    assert len(fallback_runner.prompts) == 1
+    assert result.query == "q"
+
+
+def test_adk_returns_empty_after_503_exhausts_single_key(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """With one key only, after one retry on 503 the backend gives up."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "primary-key")
+    monkeypatch.delenv("GOOGLE_API_KEY_FALLBACK", raising=False)
+    fake = _install_fake_modules(monkeypatch)
+    search = _import_search()
+    monkeypatch.setattr(search.time, "sleep", lambda *_a, **_kw: None)
+
+    backend = search.GoogleAdkSearch(model="gemini-2.5-flash", crawl=False)
+    runner = fake["Runner"].instances[0]
+    runner.raise_exc = [
+        RuntimeError("503 UNAVAILABLE"),
+        RuntimeError("503 UNAVAILABLE"),
+    ]
+
+    with caplog.at_level("WARNING", logger="venturescope.planner.search"):
+        result = backend.search("q")
+
+    assert result.hits == []
+    assert len(runner.prompts) == 2  # initial + 1 retry, no more
+    # No rotation possible — only one key configured.
+    assert len(fake["Runner"].instances) == 2
+    assert not any("rotated" in rec.message.lower() for rec in caplog.records)
+
+
+def test_genai_retries_on_503(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """genai backend mirrors ADK retry behavior on transient errors."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "primary-key")
+    monkeypatch.delenv("GOOGLE_API_KEY_FALLBACK", raising=False)
+    fake = _install_fake_modules(monkeypatch)
+    search = _import_search()
+    monkeypatch.setattr(search.time, "sleep", lambda *_a, **_kw: None)
+
+    backend = search.GoogleGenaiSearch(model="gemini-2.5-flash", crawl=False)
+    client = fake["Client"].instances[0]
+    # First call: 503, second call: success with empty body.
+    client.models.raise_exc = [
+        RuntimeError("503 UNAVAILABLE high demand"),
+        None,
+    ]
+
+    with caplog.at_level("WARNING", logger="venturescope.planner.search"):
+        result = backend.search("q")
+
+    assert len(client.models.calls) == 2
+    assert result.query == "q"
+
+
+# ---------------------------------------------------------------------------
+# Multi-key fallback resolution (GOOGLE_API_KEY_FALLBACK / _2 / _3 / ...)
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_keys_picks_up_numbered_fallbacks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Scanning collects FALLBACK + FALLBACK_2 + FALLBACK_3 in order, deduped."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "primary")
+    monkeypatch.setenv("GOOGLE_API_KEY_FALLBACK", "fallback-1")
+    monkeypatch.setenv("GOOGLE_API_KEY_FALLBACK_2", "fallback-2")
+    monkeypatch.setenv("GOOGLE_API_KEY_FALLBACK_3", "fallback-3")
+    search = _import_search()
+    keys = search._resolve_google_api_keys(
+        None,
+        error_cls=search.GoogleAdkAuthError,
+        backend_name="Google ADK",
+    )
+    assert keys == ["primary", "fallback-1", "fallback-2", "fallback-3"]
+
+
+def test_resolve_keys_stops_at_first_missing_numbered_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Scanning halts at the first missing FALLBACK_N (gaps not allowed)."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "primary")
+    monkeypatch.setenv("GOOGLE_API_KEY_FALLBACK", "fallback-1")
+    # _2 is missing; _3 must NOT be picked up.
+    monkeypatch.delenv("GOOGLE_API_KEY_FALLBACK_2", raising=False)
+    monkeypatch.setenv("GOOGLE_API_KEY_FALLBACK_3", "fallback-3-orphan")
+    search = _import_search()
+    keys = search._resolve_google_api_keys(
+        None,
+        error_cls=search.GoogleAdkAuthError,
+        backend_name="Google ADK",
+    )
+    assert keys == ["primary", "fallback-1"]
+
+
+def test_resolve_keys_dedupes_across_fallbacks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """If the same key is repeated across env vars, it appears only once."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "shared-key")
+    monkeypatch.setenv("GOOGLE_API_KEY_FALLBACK", "shared-key")
+    monkeypatch.setenv("GOOGLE_API_KEY_FALLBACK_2", "unique-2")
+    search = _import_search()
+    keys = search._resolve_google_api_keys(
+        None,
+        error_cls=search.GoogleAdkAuthError,
+        backend_name="Google ADK",
+    )
+    assert keys == ["shared-key", "unique-2"]
+
+
+def test_adk_rotates_through_three_keys_on_quota_exhaustion(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Persistent quota errors rotate primary → FALLBACK → FALLBACK_2 in order."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "key-primary")
+    monkeypatch.setenv("GOOGLE_API_KEY_FALLBACK", "key-fallback-1")
+    monkeypatch.setenv("GOOGLE_API_KEY_FALLBACK_2", "key-fallback-2")
+    fake = _install_fake_modules(monkeypatch)
+    search = _import_search()
+    monkeypatch.setattr(search.time, "sleep", lambda *_a, **_kw: None)
+
+    backend = search.GoogleAdkSearch(model="gemini-2.5-flash", crawl=False)
+    # Each successive runner pair raises quota → rotate; the third pair succeeds.
+    fake["Runner"].instances[0].raise_exc = RuntimeError("429 RESOURCE_EXHAUSTED")
+    # After first rotation, runners 2 & 3 are built; trigger another quota on them.
+    # We attach the next exception lazily by patching _rotate_key to seed runners.
+    original_rotate = backend._rotate_key
+
+    def _rotate_then_seed() -> bool:
+        rotated = original_rotate()
+        if rotated and len(fake["Runner"].instances) >= 4:
+            # Only the FIRST fallback (key-fallback-1) raises again; the
+            # second fallback (key-fallback-2) succeeds.
+            if backend._active_idx == 1:
+                fake["Runner"].instances[-2].raise_exc = RuntimeError("429 RESOURCE_EXHAUSTED")
+        return rotated
+
+    backend._rotate_key = _rotate_then_seed  # type: ignore[method-assign]
+
+    with caplog.at_level("WARNING", logger="venturescope.planner.search"):
+        result = backend.search("q")
+
+    import os as _os
+
+    assert _os.environ["GOOGLE_API_KEY"] == "key-fallback-2"
+    # Two rotations took place — at least two warning messages mention it.
+    rotation_logs = [r for r in caplog.records if "rotating to fallback" in r.message]
+    assert len(rotation_logs) == 2
+    assert result.query == "q"

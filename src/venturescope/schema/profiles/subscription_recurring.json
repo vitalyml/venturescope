@@ -48,7 +48,7 @@
     "core.opex_marketing_monthly": {
       "mode": "component_sum",
       "output_unit": "money/month",
-      "source_preference": ["USER"]
+      "source_preference": ["WEB", "USER"]
     },
     "core.opex_other_monthly": {
       "mode": "component_sum",
@@ -61,14 +61,24 @@
       "source_preference": ["WEB", "USER"]
     },
     "customer_dynamics.acquisition_cost_per_customer": {
-      "mode": "weighted_average",
+      "mode": "direct",
       "output_unit": "money/customer",
       "source_preference": ["WEB", "USER"]
     },
     "revenue_streams[0].units_per_month_initial": {
-      "mode": "component_sum",
+      "mode": "direct",
       "output_unit": "subscribers",
       "source_preference": ["USER"]
+    },
+    "customer_dynamics.monthly_churn_rate": {
+      "mode": "direct",
+      "output_unit": "fraction",
+      "source_preference": ["WEB", "USER"]
+    },
+    "core.effective_tax_rate": {
+      "mode": "direct",
+      "output_unit": "fraction",
+      "source_preference": ["WEB", "USER"]
     }
   },
   "routing": {

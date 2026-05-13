@@ -5,6 +5,9 @@ field_source heuristic:
 - paths containing price_per_unit, variable_cost_per_unit,
   units_per_month_initial, acquisition_cost_per_customer -> "web"
 - everything else -> "user"
+
+Profiles override this via ``field_acquisition[path].source_preference``;
+the heuristic only fires for paths without an explicit entry.
 """
 
 from __future__ import annotations
@@ -163,6 +166,7 @@ def merge_evidence(
     evidence: FieldEvidence,
     *,
     expected_currency: str | None = None,
+    source_urls: list[str] | None = None,
 ) -> dict[str, Any]:
     document = BusinessDocument.model_validate(schema_dict)
     new_schema = document.model_dump(mode="json")
@@ -174,11 +178,27 @@ def merge_evidence(
     confidence_value = confidence_to_float(evidence.confidence)
     status = _status_for(evidence.confidence)
 
+    # ADR-0005 §A: ``source_urls`` (when supplied) is the authoritative
+    # cleaned list. The caller (``_collect_source_urls``) has already filtered
+    # out the synthesis placeholder. We do NOT fall back to ``evidence.source_url``
+    # when the caller supplied an explicit (possibly empty) list — the empty
+    # list means "no real grounding URL available", and falling back to the
+    # observer's raw value could re-introduce the synthesis URL.
+    refs: list[str] = []
+    caller_supplied_urls = source_urls is not None
+    if source != SourceType.USER:
+        for url in source_urls or ():
+            if url and url not in refs:
+                refs.append(url)
+        # Back-compat: only fall back when caller didn't pass the list at all.
+        if not refs and not caller_supplied_urls and evidence.source_url:
+            refs.append(evidence.source_url)
+
     source_ref: str | None
     if source == SourceType.USER:
         source_ref = "planner:user_answer"
-    elif evidence.source_url:
-        source_ref = evidence.source_url
+    elif refs:
+        source_ref = refs[0]
     else:
         source_ref = leaf.get("source_ref")
 
@@ -190,6 +210,7 @@ def merge_evidence(
         payload["currency"] = expected_currency
     payload["source"] = source.value if isinstance(source, SourceType) else str(source)
     payload["source_ref"] = source_ref
+    payload["source_refs"] = refs
     payload["confidence"] = confidence_value
     payload["status"] = status.value
     payload["notes"] = evidence.note

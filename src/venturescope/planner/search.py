@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -110,6 +111,126 @@ class SearchProtocol(Protocol):
 class _GroundingUrl:
     url: str
     title: str
+
+
+# Gemini grounding redirect URLs are opaque token strings (host
+# ``vertexaisearch.cloud.google.com``). The actual destination domain is
+# carried in the ``title`` field as a bare hostname like ``caffico.rs``.
+# Storing the redirect as the hit ``url`` makes downstream observers see
+# every ADK source as the same domain (low confidence). Prefer the title
+# as a synthetic ``https://<domain>/`` URL when it looks like a hostname.
+_OPAQUE_REDIRECT_HOST = "vertexaisearch.cloud.google.com"
+_HOSTNAME_LIKE_RE = re.compile(
+    r"^[a-z0-9]([a-z0-9\-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9\-]*[a-z0-9])?)+$"
+)
+
+
+def _resolve_grounding_hit_url(url: str, title: str) -> str:
+    """Return a user-friendly URL for a grounding hit.
+
+    If ``url`` is a Vertex grounding-redirect token but ``title`` is a bare
+    hostname (Gemini's convention for grounding sources), return
+    ``https://<title>/`` so observers attribute the evidence to the real
+    domain. Otherwise return ``url`` unchanged.
+    """
+    if not url or _OPAQUE_REDIRECT_HOST not in url:
+        return url
+    candidate = (title or "").strip().lower()
+    if candidate and _HOSTNAME_LIKE_RE.match(candidate):
+        return f"https://{candidate}/"
+    return url
+
+
+# Prefixes that signal a hit's extracted content is anti-info — the URL
+# context tool politely apologising rather than returning real data. Without
+# filtering, these hits travel into the observer LLM as "evidence" and waste
+# context (and occasionally confuse the model). The same set is used by
+# ``planner.agent._fetch_u_plus_ref_benchmark``; keeping a local copy here
+# avoids the circular import.
+_HIT_ANTI_INFO_PREFIXES: tuple[str, ...] = (
+    "i am unable",
+    "i cannot",
+    "i could not",
+    "i was unable",
+    "i apologize",
+    "i'm sorry",
+    "sorry, ",
+    "the provided url",
+    "the url provided",
+    "the provided article",
+    "the article provided",
+    "the provided link",
+    "specific data",
+    "while specific data",
+    "no specific data",
+    "no data was found",
+    "data is not available",
+    "information is not available",
+    "the page is behind a paywall",
+)
+
+
+def _is_hit_anti_info(content: str) -> bool:
+    """True when the hit content starts with an apology / not-available marker."""
+    head = (content or "").strip().lower()[:120]
+    return any(head.startswith(prefix) for prefix in _HIT_ANTI_INFO_PREFIXES)
+
+
+def _filter_anti_info_hits(hits: list[SearchHit]) -> list[SearchHit]:
+    """Drop hits whose content is anti-info / apology rather than real data.
+
+    The synthesis hit (url=ADK_SYNTHESIS_URL) is preserved even if its content
+    starts with an apology — the synthesis blob may still summarize useful
+    detail further down. Only per-source hits are aggressively filtered.
+    """
+    out: list[SearchHit] = []
+    for hit in hits:
+        if hit.url == ADK_SYNTHESIS_URL:
+            out.append(hit)
+            continue
+        if _is_hit_anti_info(hit.content):
+            log.info(
+                "search anti-info hit dropped: %s (%s...)"  # noqa: UP031
+                % (hit.url, hit.content[:60])
+            )
+            continue
+        out.append(hit)
+    return out
+
+
+def _promote_synthesis_url(hits: list[SearchHit], grounding_urls: list[str]) -> list[SearchHit]:
+    """Replace the synthesis hit's placeholder URL with a real grounding URL.
+
+    By default Gemini grounded search returns a synthesis blob attributed to
+    ``https://gemini.google.com/``. Downstream observers atribut evidence to
+    that placeholder, so all extracted facts end up with the same generic
+    "source". When a real grounding URL is available (after the
+    ``_resolve_grounding_hit_url`` pass), swap it in so confidence/auditing
+    sees a real domain. The synthesis content is preserved unchanged.
+    """
+    if not hits or not grounding_urls:
+        return hits
+    first_real = next(
+        (url for url in grounding_urls if url and ADK_SYNTHESIS_URL not in url),
+        None,
+    )
+    if not first_real:
+        return hits
+    updated: list[SearchHit] = []
+    for hit in hits:
+        if hit.url == ADK_SYNTHESIS_URL:
+            updated.append(
+                SearchHit(
+                    title=hit.title,
+                    url=first_real,
+                    content=hit.content,
+                    published_date=hit.published_date,
+                    score=hit.score,
+                )
+            )
+        else:
+            updated.append(hit)
+    return updated
 
 
 @dataclass(frozen=True, slots=True)
@@ -357,10 +478,12 @@ class FirecrawlSearch:
 class GoogleAdkSearch:
     """Google ADK grounded search with optional per-URL URL-context extraction.
 
-    Supports an optional fallback API key via ``GOOGLE_API_KEY_FALLBACK``: on
-    HTTP 401/403/429 (auth/quota) from the initial grounded-search call the
-    backend rotates to the next key, rebuilds the ADK runners, and retries.
-    Rotation is sticky for the rest of the process lifetime.
+    Supports an ordered list of fallback API keys:
+    ``GOOGLE_API_KEY_FALLBACK``, ``GOOGLE_API_KEY_FALLBACK_2``, … On HTTP
+    401/403/429 (auth/quota) or after the §B bounded-retry budget on
+    503/UNAVAILABLE is exhausted, the backend rotates to the next key,
+    rebuilds the ADK runners, and retries. Rotation is sticky for the rest
+    of the process lifetime.
     """
 
     def __init__(
@@ -442,12 +565,38 @@ class GoogleAdkSearch:
         return True
 
     def search(self, query: str, *, location: str | None = None) -> SearchResult:
+        same_key_transient_retries = 0
         while True:
             try:
                 grounded = _run_adk_async(self._grounded_search(query, location=location))
             except Exception as exc:
-                if _is_google_auth_or_quota_error(exc) and self._rotate_key():
-                    continue
+                if _is_google_auth_or_quota_error(exc):
+                    if self._rotate_key():
+                        same_key_transient_retries = 0
+                        continue
+                    log.warning(
+                        f"Google ADK auth/quota error, no fallback key for {query!r}: "
+                        f"{type(exc).__name__}: {exc}"
+                    )
+                    return SearchResult(query=query, hits=[])
+                if _is_transient_unavailable(exc):
+                    if same_key_transient_retries < _TRANSIENT_RETRIES_PER_KEY:
+                        same_key_transient_retries += 1
+                        log.warning(
+                            f"Google ADK transient ({type(exc).__name__}) for {query!r}; "
+                            f"retry {same_key_transient_retries}/{_TRANSIENT_RETRIES_PER_KEY} "
+                            f"after {_TRANSIENT_BACKOFF_S}s backoff"
+                        )
+                        time.sleep(_TRANSIENT_BACKOFF_S)
+                        continue
+                    if self._rotate_key():
+                        # No further retries on the new key — one attempt only.
+                        same_key_transient_retries = _TRANSIENT_RETRIES_PER_KEY
+                        log.warning(
+                            "Google ADK persistent transient errors; rotated key and "
+                            f"retrying once for {query!r}"
+                        )
+                        continue
                 log.warning(f"Google ADK search failed for {query!r}: {type(exc).__name__}: {exc}")
                 return SearchResult(query=query, hits=[])
             break
@@ -463,10 +612,26 @@ class GoogleAdkSearch:
                     )[:_PER_HIT_CONTENT_CHARS],
                 )
             ]
-            grounding_urls = [u.url for u in _dedupe_grounding_urls(grounded.urls) if u.url]
+            grounding_urls = [
+                _resolve_grounding_hit_url(u.url, u.title)
+                for u in _dedupe_grounding_urls(grounded.urls)
+                if u.url
+            ]
             if self._crawl:
                 for grounded_url in _dedupe_grounding_urls(grounded.urls)[: self._top_k]:
-                    content = _run_adk_async(self._extract_url(query, grounded_url.url))
+                    # Per-URL extraction failures (most commonly 429 quota on
+                    # url_context after grounded_search succeeded) MUST NOT
+                    # abort the whole search — the synthesis hit + any
+                    # already-extracted URL hits are still valuable to the
+                    # observer. Catch and skip individually.
+                    try:
+                        content = _run_adk_async(self._extract_url(query, grounded_url.url))
+                    except Exception as exc:  # noqa: BLE001
+                        log.warning(
+                            f"ADK url_context failed for {grounded_url.url}: "
+                            f"{type(exc).__name__}: {exc} — keeping synthesis + other hits"
+                        )
+                        continue
                     if not content:
                         log.warning(
                             f"ADK url_context returned empty content for {grounded_url.url} "
@@ -476,7 +641,7 @@ class GoogleAdkSearch:
                     hits.append(
                         SearchHit(
                             title=grounded_url.title or grounded_url.url,
-                            url=grounded_url.url,
+                            url=_resolve_grounding_hit_url(grounded_url.url, grounded_url.title),
                             content=content[:_PER_HIT_CONTENT_CHARS],
                         )
                     )
@@ -484,6 +649,8 @@ class GoogleAdkSearch:
             log.warning(f"Google ADK search failed for {query!r}: {type(exc).__name__}: {exc}")
             return SearchResult(query=query, hits=[])
 
+        hits = _filter_anti_info_hits(hits)
+        hits = _promote_synthesis_url(hits, grounding_urls)
         _log_hits(query, hits)
         return SearchResult(query=query, hits=hits, grounding_urls=grounding_urls)
 
@@ -523,10 +690,9 @@ class GoogleAdkSearch:
 class GoogleGenaiSearch:
     """Direct ``google.genai`` fallback mirroring the Google ADK search contract.
 
-    Same fallback-key behaviour as :class:`GoogleAdkSearch`: on auth/quota
-    errors from the initial grounded-search call the backend rotates to the
-    next ``GOOGLE_API_KEY_FALLBACK`` (if set), rebuilds its genai client, and
-    retries once. Rotation is sticky.
+    Same multi-key rotation behaviour as :class:`GoogleAdkSearch`: scans
+    ``GOOGLE_API_KEY_FALLBACK``, ``GOOGLE_API_KEY_FALLBACK_2``, … and rotates
+    on auth/quota or persistent 5xx errors. Rotation is sticky.
     """
 
     def __init__(
@@ -583,12 +749,37 @@ class GoogleGenaiSearch:
         return True
 
     def search(self, query: str, *, location: str | None = None) -> SearchResult:
+        same_key_transient_retries = 0
         while True:
             try:
                 grounded = self._grounded_search(query, location=location)
             except Exception as exc:
-                if _is_google_auth_or_quota_error(exc) and self._rotate_key():
-                    continue
+                if _is_google_auth_or_quota_error(exc):
+                    if self._rotate_key():
+                        same_key_transient_retries = 0
+                        continue
+                    log.warning(
+                        f"Google genai auth/quota error, no fallback key for {query!r}: "
+                        f"{type(exc).__name__}: {exc}"
+                    )
+                    return SearchResult(query=query, hits=[])
+                if _is_transient_unavailable(exc):
+                    if same_key_transient_retries < _TRANSIENT_RETRIES_PER_KEY:
+                        same_key_transient_retries += 1
+                        log.warning(
+                            f"Google genai transient ({type(exc).__name__}) for {query!r}; "
+                            f"retry {same_key_transient_retries}/{_TRANSIENT_RETRIES_PER_KEY} "
+                            f"after {_TRANSIENT_BACKOFF_S}s backoff"
+                        )
+                        time.sleep(_TRANSIENT_BACKOFF_S)
+                        continue
+                    if self._rotate_key():
+                        same_key_transient_retries = _TRANSIENT_RETRIES_PER_KEY
+                        log.warning(
+                            "Google genai persistent transient errors; rotated key and "
+                            f"retrying once for {query!r}"
+                        )
+                        continue
                 log.warning(
                     f"Google genai search failed for {query!r}: {type(exc).__name__}: {exc}"
                 )
@@ -606,10 +797,21 @@ class GoogleGenaiSearch:
                     )[:_PER_HIT_CONTENT_CHARS],
                 )
             ]
-            grounding_urls = [u.url for u in _dedupe_grounding_urls(grounded.urls) if u.url]
+            grounding_urls = [
+                _resolve_grounding_hit_url(u.url, u.title)
+                for u in _dedupe_grounding_urls(grounded.urls)
+                if u.url
+            ]
             if self._crawl:
                 for grounded_url in _dedupe_grounding_urls(grounded.urls)[: self._top_k]:
-                    content = self._extract_url(query, grounded_url.url)
+                    try:
+                        content = self._extract_url(query, grounded_url.url)
+                    except Exception as exc:  # noqa: BLE001
+                        log.warning(
+                            f"genai url_context failed for {grounded_url.url}: "
+                            f"{type(exc).__name__}: {exc} — keeping synthesis + other hits"
+                        )
+                        continue
                     if not content:
                         log.warning(
                             f"genai url_context returned empty content for {grounded_url.url} "
@@ -619,7 +821,7 @@ class GoogleGenaiSearch:
                     hits.append(
                         SearchHit(
                             title=grounded_url.title or grounded_url.url,
-                            url=grounded_url.url,
+                            url=_resolve_grounding_hit_url(grounded_url.url, grounded_url.title),
                             content=content[:_PER_HIT_CONTENT_CHARS],
                         )
                     )
@@ -627,6 +829,8 @@ class GoogleGenaiSearch:
             log.warning(f"Google genai search failed for {query!r}: {type(exc).__name__}: {exc}")
             return SearchResult(query=query, hits=[])
 
+        hits = _filter_anti_info_hits(hits)
+        hits = _promote_synthesis_url(hits, grounding_urls)
         _log_hits(query, hits)
         return SearchResult(query=query, hits=hits, grounding_urls=grounding_urls)
 
@@ -736,17 +940,25 @@ def _resolve_google_api_key(
     return key.strip()
 
 
+_MAX_NUMBERED_FALLBACK_KEYS = 9
+
+
 def _resolve_google_api_keys(
     api_key: str | None,
     *,
     error_cls: type[SerpProviderError],
     backend_name: str,
 ) -> list[str]:
-    """Return ``[primary, ?fallback]`` API keys for Google backends.
+    """Return the ordered list of API keys for Google backends.
 
     If ``api_key`` is given explicitly, it is the only key (no env fallback).
-    Otherwise reads ``GOOGLE_API_KEY`` (primary) and optionally
-    ``GOOGLE_API_KEY_FALLBACK``. Duplicates are filtered.
+    Otherwise reads ``GOOGLE_API_KEY`` (primary) and any of these fallbacks
+    in order:
+      - ``GOOGLE_API_KEY_FALLBACK``
+      - ``GOOGLE_API_KEY_FALLBACK_2``, ``GOOGLE_API_KEY_FALLBACK_3``, …
+        up to ``_{_MAX_NUMBERED_FALLBACK_KEYS}`` (scanning stops at the
+        first missing/empty variable).
+    Duplicates are filtered while preserving order.
     """
     if api_key is not None:
         primary = api_key.strip()
@@ -755,12 +967,20 @@ def _resolve_google_api_keys(
         return [primary]
 
     keys: list[str] = []
-    primary = (os.getenv("GOOGLE_API_KEY") or "").strip()
-    if primary:
-        keys.append(primary)
-    fallback = (os.getenv("GOOGLE_API_KEY_FALLBACK") or "").strip()
-    if fallback and fallback not in keys:
-        keys.append(fallback)
+
+    def _append(value: str) -> None:
+        v = (value or "").strip()
+        if v and v not in keys:
+            keys.append(v)
+
+    _append(os.getenv("GOOGLE_API_KEY") or "")
+    _append(os.getenv("GOOGLE_API_KEY_FALLBACK") or "")
+    for index in range(2, _MAX_NUMBERED_FALLBACK_KEYS + 1):
+        value = os.getenv(f"GOOGLE_API_KEY_FALLBACK_{index}")
+        if value is None or not value.strip():
+            break
+        _append(value)
+
     if not keys:
         raise error_cls(f"GOOGLE_API_KEY is required for the {backend_name} search backend")
     return keys
@@ -768,12 +988,15 @@ def _resolve_google_api_keys(
 
 _GOOGLE_AUTH_QUOTA_TOKENS = (
     "RESOURCE_EXHAUSTED",
+    "ResourceExhausted",
     "PERMISSION_DENIED",
     "UNAUTHENTICATED",
     "API key not valid",
     "API_KEY_INVALID",
     "quota",
     "Quota",
+    # The 429 doc URL Google ADK includes in its mitigation message:
+    "error-code-429",
 )
 
 
@@ -781,18 +1004,57 @@ def _is_google_auth_or_quota_error(exc: BaseException) -> bool:
     """Detect 401/403/429-style errors from google.genai / google.adk surfaces.
 
     The genai SDK raises ``ClientError``/``APIError`` subclasses that expose
-    HTTP ``code`` or ``status_code``; ADK wraps the same. We probe both and
+    HTTP ``code`` or ``status_code``; ADK wraps the same. We probe both, the
+    full class-name chain (some ADK errors like ``_ResourceExhaustedError``
+    carry the signal only in the exception type, not the message body), and
     fall back to scanning the message for the canonical Google error tokens.
     """
     for attr in ("code", "status_code", "http_status"):
         value = getattr(exc, attr, None)
         if isinstance(value, int) and value in (401, 403, 429):
             return True
-    text = str(exc)
+    # Class name often carries the signal even when the message body does not
+    # (observed in production: ``_ResourceExhaustedError`` whose ``str(exc)``
+    # only contained the docs URL, no canonical token).
+    class_names = " ".join(t.__name__ for t in type(exc).__mro__)
+    text = f"{class_names}\n{exc!s}"
     if any(token in text for token in _GOOGLE_AUTH_QUOTA_TOKENS):
         return True
     # HTTP code may appear as a bare token in the message body.
     return any(f" {code}" in text or text.startswith(str(code)) for code in (401, 403, 429))
+
+
+_GOOGLE_TRANSIENT_TOKENS = (
+    "UNAVAILABLE",
+    "INTERNAL",
+    "DEADLINE_EXCEEDED",
+    "high demand",
+    "Service Unavailable",
+    "currently experiencing",
+)
+
+
+def _is_transient_unavailable(exc: BaseException) -> bool:
+    """Detect 5xx / UNAVAILABLE-style transient errors from Google APIs.
+
+    These are short-lived server-side throttles or capacity spikes (most
+    commonly ``503 UNAVAILABLE`` from ``gemini-2.5-flash`` during peak load).
+    Per ADR-0005 they should trigger a bounded same-key retry, then a key
+    rotation, rather than collapsing immediately to ``0 hits``.
+    """
+    for attr in ("code", "status_code", "http_status"):
+        value = getattr(exc, attr, None)
+        if isinstance(value, int) and 500 <= value < 600:
+            return True
+    text = str(exc)
+    if any(token in text for token in _GOOGLE_TRANSIENT_TOKENS):
+        return True
+    return any(f" {code}" in text or text.startswith(str(code)) for code in (500, 502, 503, 504))
+
+
+# ADR-0005 §B: bounded retry policy for transient 5xx errors.
+_TRANSIENT_RETRIES_PER_KEY = 1
+_TRANSIENT_BACKOFF_S = 2.0
 
 
 def _run_adk_async(coro: Coroutine[Any, Any, _T]) -> _T:

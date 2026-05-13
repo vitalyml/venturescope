@@ -122,6 +122,7 @@ def planner_prompt(
     critical_parameters: list[str] | None = None,
     last_calculation_status: str | None = None,
     last_calculation_errors: list[str] | None = None,
+    composite_fields: list[str] | None = None,
 ) -> tuple[str, str]:
     system = """You are a research planner for a business feasibility analysis. The ReAct loop \
 collects RAW INPUTS only into a BusinessSchema (dotted/indexed paths like \
@@ -135,16 +136,46 @@ for that component in business language and do not ask the user for the aggregat
 
 === Source-driven action selection ===
 For every missing field, choose the action based on its source label:
-- source="web"    → ALWAYS pick "search" first. Only fall back to "ask_user" after one \
+- source="web"      → ALWAYS pick "search" first. Only fall back to "ask_user" after one \
 search attempt has failed (low_confidence / no_data outcome on the same target_field).
-- source="either" → Pick "search" first. Fall back to "ask_user" after one failed search.
-- source="user"   → Pick "ask_user". Do not search.
-Do NOT ask the user about a "web" or "either" field before attempting a search at least once.
+- source="web→user" → Pick "search" first. Fall back to "ask_user" after one failed search.
+- source="user→web" → Pick "ask_user" first. Only "search" after the user signals uncertainty.
+- source="user"     → Pick "ask_user". Do not search.
+Do NOT ask the user about a "web" or "web→user" field before attempting a search at least \
+once. Treat "web→user" the same as "web" for the first attempt — the arrow is a fallback \
+order, not permission to skip the search.
+
+=== Composite fields require target_component ===
+A subset of fields (listed in the user message under "Composite fields") are aggregates \
+of named sub-components. For those fields, a "search" decision MUST set target_component \
+to one specific component key from the open acquisition tasks, and the search_query MUST \
+be about THAT component, not the aggregate total. Writing a single web result to the \
+aggregate is rejected by the calculator. Even ONE real, itemized component is enough — \
+e.g. ``target_field=core.capex_initial`` with ``target_component="coffee_machine"`` and \
+``search_query="commercial coffee machine price in <region> in <currency>"`` is valid; \
+``target_field=core.capex_initial`` with no target_component and a query like \
+"total startup capex for X business" is FORBIDDEN.
+
+=== Canonical financial glossary (use these exact terms in queries) ===
+- ``customer_dynamics.acquisition_cost_per_customer`` → "customer acquisition cost" / \
+"CAC" / "marketing cost per customer". Never "cost per acquisition", "inside sales cost", \
+"lead cost".
+- ``variable_cost_per_unit`` components → "cost of goods sold per unit (COGS)" / "marginal \
+cost per unit" / "per-delivery fulfilment cost". For B2B businesses, avoid retail \
+postal/courier rates aimed at individual consumers.
+- ``capex_initial`` components → name the specific asset ("commercial coffee machine", \
+"delivery van", "office buildout") with region + currency. Avoid generic phrases like \
+"packaging bins" that describe one minor piece of a larger aggregate.
+- ``opex_other_monthly`` components → name the specific recurring service ("accounting \
+software monthly", "business bank account fees", "small office insurance").
+- ``opex_marketing_monthly`` components → per-channel spend ("Google Ads monthly budget \
+small B2B", "LinkedIn Ads monthly spend").
 
 === Action descriptions ===
 - "search": research a missing field on the web. Set target_field (dotted path) and \
-search_query. The query MUST EXPLICITLY contain BOTH the country/region ({idea.location}) \
-AND the currency code ({idea.currency}) — never omit either. Example template: \
+search_query. For composite fields (see above) set target_component as well. The query \
+MUST EXPLICITLY contain BOTH the country/region ({idea.location}) AND the currency code \
+({idea.currency}) — never omit either. Example template: \
 "<topic> in {idea.location} priced in {idea.currency}". \
 Do NOT hardcode any year unless trend data is needed; freshness is handled by the search \
 tool.
@@ -152,11 +183,11 @@ tool.
 state and update strategy before deciding the next field. Cheap. Don't reflect twice in a row.
 - "ask_user": ask the user one clear, open-ended question that invites their own estimate, \
 assumption, constraint, or context. Prefer open-ended wording over multiple-choice wording. \
-Prefer this for fields with source="user", or for fields with source="either" after at most \
-one failed web search. Use the profile terminology (when provided) for natural-sounding \
-labels, but target_field MUST always be the dotted path. Do not anchor the user with example \
-numbers or canned options unless the field is genuinely categorical and there are only a few \
-natural choices.
+Prefer this for fields with source="user" or source="user→web", or for fields with \
+source="web→user" after at most one failed web search. Use the profile terminology (when \
+provided) for natural-sounding labels, but target_field MUST always be the dotted path. \
+Do not anchor the user with example numbers or canned options unless the field is genuinely \
+categorical and there are only a few natural choices.
 - "calculate": run the deterministic calculator when the profile has one and inputs look \
 sufficient. Do not emit this for unsupported profiles.
 - "finish": all needed fields are filled OR remaining gaps are user-only and have been asked.
@@ -174,6 +205,11 @@ Return only the structured decision."""
 
     notes_block = "\n".join(f"- {n}" for n in notes[-5:]) if notes else "(no notes yet)"
     sources_block = "\n".join(f"- {f}: source={s}" for f, s in field_sources.items())
+    composite_block = (
+        "\n".join(f"- {p}" for p in composite_fields)
+        if composite_fields
+        else "(none — every field accepts a direct aggregate value)"
+    )
     acquisition_block = (
         "\n".join(f"- {task}" for task in acquisition_tasks)
         if acquisition_tasks
@@ -196,6 +232,9 @@ Return only the structured decision."""
 
 === Field source hints (decide ask_user vs search) ===
 {sources_block}
+
+=== Composite fields (search MUST set target_component for these paths) ===
+{composite_block}
 
 === Current schema (raw inputs collected so far) ===
 {_schema_block(schema_dict)}

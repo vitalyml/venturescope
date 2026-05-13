@@ -567,25 +567,17 @@ def _validate_parameter_quality(
         errors.append(f"{path} is missing currency.")
 
     numeric_value = _safe_float(parameter.value)
+    # ADR-0005 §E: requires-components paths must carry ≥1 component regardless
+    # of source. Previously WEB/DOCUMENT bypassed this check with only a
+    # warning; that allowed sub-component web results to masquerade as
+    # aggregate totals (e.g. one equipment price filling the whole capex_initial).
     if (
         requires_components
         and numeric_value is not None
         and numeric_value > 0
         and not parameter.components
-        and parameter.source in {SourceType.USER, SourceType.DEFAULT}
     ):
         errors.append(f"{path} is an unexplained aggregate and requires components.")
-
-    if (
-        requires_components
-        and warnings is not None
-        and numeric_value is not None
-        and numeric_value > 0
-        and not parameter.components
-        and parameter.source in {SourceType.DOCUMENT, SourceType.WEB}
-        and not parameter.source_ref
-    ):
-        warnings.append(f"{path} has no component breakdown and no source_ref.")
 
 
 def _safe_float(value: Any) -> float | None:
