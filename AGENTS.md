@@ -38,14 +38,14 @@ VentureScope is a Poetry-managed Python 3.12 Streamlit app for explainable start
 | Change chat flow | `src/venturescope/conversation/graph.py` | Outer graph is intentionally linear: route -> planner -> persist. |
 | Change turn persistence | `src/venturescope/conversation/manager.py`, `src/venturescope/db/repositories.py` | Manager choreographs sessions, idempotency, graph call, reply/snapshot persistence. |
 | Change planner behavior | `src/venturescope/planner/agent.py`, `src/venturescope/planner/__init__.py` | Nested graph owns acquisition, calculator action loop, and user-question interrupts. |
-| Add planner search | `src/venturescope/planner/search.py` | `NoopSearch` currently raises; implement `SearchProtocol` before enabling search actions. |
+| Add planner search | `src/venturescope/planner/search.py` | `GeminiBackedSearch` uses `LLMClient` grounding; `NoopSearch` fallback. |
 | Change business document contract | `src/venturescope/contracts/IMPLEMENTATION.md`, `docs/adr/adr-0002-business-document-contracts.md` | Read these before changing `BusinessDocument`, `Parameter`, computed metrics, profile policy, or patching. |
 | Change calculators | `src/venturescope/calculators/` | Deterministic calculators write `computed.*` through `SchemaActor.CALCULATOR`. |
 | Change routing | `src/venturescope/router/dialog.py`, `classifier.py`, `tools.py` | Agent controls tool flow; classifier owns profile probabilities. |
 | Run router calibration | `src/venturescope/router/evaluator.py`, `notebooks/router/` | `poetry run venturescope-router-eval` writes reproducible JSON summaries. |
 | Change schema fields | `src/venturescope/contracts/`, `src/venturescope/schema/`, `schema/profiles/*.json` | Contracts are canonical; `schema/` keeps compatibility exports and profile JSON. |
 | Change DB schema | `src/venturescope/db/models.py`, `alembic/` | Alembic manages `public` only; checkpointer setup is separate. |
-| LLM behavior | `src/venturescope/llm/` | `FakeLLMClient` enables deterministic tests and local fake mode. |
+| LLM behavior | `src/venturescope/llm/` | `GeminiClient` implements grounding; `FakeLLMClient` for tests; `LoggingLLMClient` for payloads. |
 | Browser smoke tests | `tests/e2e/` | Fixtures reset DB and run Streamlit on port `8799`; Chromium installed via `make browsers`. |
 
 ## CODE MAP
@@ -62,6 +62,7 @@ VentureScope is a Poetry-managed Python 3.12 Streamlit app for explainable start
 | `run_planner_step` | function | `planner/runner.py` | Outer-graph helper for planner interrupt/resume. |
 | `start_router_dialog` / `continue_router_dialog` | functions | `router/dialog.py` | Agentic router lifecycle over `RouterSession`. |
 | `run_and_save_evaluation` | function | `router/evaluator.py` | Scripted router calibration and metric report. |
+| `GeminiClient` | class | `llm/gemini_client.py` | Concrete grounded LLM implementation with key rotation and lazy imports. |
 | `Conversation`, `Message`, `SchemaSnapshot` | ORM classes | `db/models.py` | Product-facing `public` persistence. |
 | `MessageRepo.next_seq` | method | `db/repositories.py` | Locks parent conversation row before sequence allocation. |
 | `BusinessSchema` | alias | `schema/business.py` | Compatibility export for the canonical business document. |
@@ -86,6 +87,7 @@ VentureScope is a Poetry-managed Python 3.12 Streamlit app for explainable start
 - Do not let Alembic manage or autogenerate `langgraph.*` objects.
 - Do not emit full prompts, responses, or checkpoint payloads in subsystems; only the authorized LoggingLLMClient layer may record detailed invocation data (including user messages). All other code logs IDs/status/error classes only.
 - Do not bypass `client_message_id` idempotency or turn-in-progress checks.
+- Do not call `google.genai` outside `src/venturescope/llm/gemini_client.py`.
 - Do not add Russian/Cyrillic text to UI, prompts, assistant replies, or agent docs; tests enforce English-only output.
 - Do not infer a revenue profile from product category alone; explicit monetization evidence is required.
 - Do not manually edit `poetry.lock`; regenerate with `make lock`.
