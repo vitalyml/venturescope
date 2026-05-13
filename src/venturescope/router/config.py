@@ -9,8 +9,7 @@ DEFAULT_MAX_ITERATIONS = 15  # Hard stop for internal agent/tool turns.
 DEFAULT_MAX_QUESTIONS = 5  # Maximum number of questions shown to the user.
 
 # Profile and probability conventions.
-GENERIC_PROFILE_NAME = "generic"  # Fallback schema excluded from concrete routing.
-UNCLEAR_LABEL_NAME = "unclear"  # Classifier label for "not enough monetization info".
+GENERIC_PROFILE_NAME = "generic"  # Schema fallback profile; excluded from router candidates.
 HIGH_CONFIDENCE_THRESHOLD_PCT = 80  # Min top-profile percent to treat distribution as confident.
 PERCENT_MIN = 0  # Lower bound for percent-like fields.
 PERCENT_TOTAL = 100  # Total probability mass after percent normalization.
