@@ -16,7 +16,6 @@ Offline-оценка `router/` на golden-сьюте. Single-pass: один п�
 | **R4** | ECE (M=5 бинов) | conf = `p_max` из agent-normalized distribution | ≤ 0.10 |
 | **R5** | Refusal Recall + Reason Precision | negative set, `expected ∈ {BROAD_CLARIFY, GENERIC}` | R ≥ 0.95, P ≥ 0.8 |
 | **R6** | Paraphrase consistency + floor | paraphrase + identical-input groups | R6 ≥ 0.9 при floor ≥ 0.95 |
-| — | Label leakage rate (side) | agent classify-tool вызов | < 0.05 |
 
 ---
 
@@ -115,13 +114,6 @@ R6      = mean(cons(S) for S ∈ paraphrase_set)
 ```
 
 Если `floor < 0.95` — цель R6 опускается до `floor − 0.05`.
-
-### Label leakage (side)
-
-```text
-leakage(i)   = 1 − Σ_p exp(logprob_p[i])   # до Laplace, до нормализации
-mean_leakage = mean(leakage(i))
-```
 
 ---
 
