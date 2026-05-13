@@ -6,7 +6,7 @@ import json
 from collections.abc import Callable
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from venturescope.config import get_settings
 from venturescope.llm.client import LLMClient
@@ -47,6 +47,13 @@ from venturescope.router.profiles import (
     load_router_profiles,
 )
 from venturescope.router.prompts import build_system_prompt
+from venturescope.router.tool_args import (
+    AskOpenArgs,
+    AskUserArgs,
+    ClassifyArgs,
+    SubmitFinalAnswerArgs,
+    SubmitUnresolvedArgs,
+)
 from venturescope.router.tools import build_tools
 
 OPENAI_API_KEY_ERROR = (
@@ -340,12 +347,19 @@ def _handle_tool_call(
     client: LLMClient,
     tool_call: ToolCall,
 ) -> RouterStep | None:
-    args = tool_call.parsed_arguments()
+    raw_args = tool_call.parsed_arguments()
     name = tool_call.name
 
     if name == "classify":
+        # Gate first: classify is blocked if monetization evidence is missing,
+        # regardless of args quality. This preserves the pre-Pydantic invariant
+        # and matches existing test contracts.
         if _block_classify_without_revenue_evidence(session, client, tool_call.id):
             return None
+        validated = _validate_tool_args(session, tool_call.id, name, raw_args, ClassifyArgs)
+        if validated is None:
+            return None
+        args = validated.model_dump()
         result = _classification_result_from_agent_args(session, args)
         session.last_distribution = result["distribution"]
         session.needs_classification = False
@@ -366,16 +380,25 @@ def _handle_tool_call(
         return None
 
     if name == "ask_user":
+        validated = _validate_tool_args(session, tool_call.id, name, raw_args, AskUserArgs)
+        if validated is None:
+            return None
         _emit_status("❓ router preparing a clarifying question")
-        return _handle_ask_user(session, client, tool_call.id, args)
+        return _handle_ask_user(session, client, tool_call.id, validated.model_dump())
 
     if name == "ask_open":
+        validated = _validate_tool_args(session, tool_call.id, name, raw_args, AskOpenArgs)
+        if validated is None:
+            return None
         _emit_status("❓ router preparing a clarifying question")
-        return _handle_ask_open(session, client, tool_call.id, args)
+        return _handle_ask_open(session, client, tool_call.id, validated.model_dump())
 
     if name == "submit_unresolved_answer":
+        validated = _validate_tool_args(session, tool_call.id, name, raw_args, SubmitUnresolvedArgs)
+        if validated is None:
+            return None
         _emit_status("⚠ router unable to resolve — submitting")
-        return _handle_submit_unresolved(session, args)
+        return _handle_submit_unresolved(session, validated.model_dump())
 
     if name == "submit_final_answer":
         if _block_submit_final_without_revenue_evidence(session, client, tool_call.id):
@@ -419,12 +442,51 @@ def _handle_tool_call(
                 }
             )
             return None
+        validated = _validate_tool_args(
+            session, tool_call.id, name, raw_args, SubmitFinalAnswerArgs
+        )
+        if validated is None:
+            return None
         _emit_status("✅ router resolved profile")
-        return _handle_submit_final(session, client, args)
+        return _handle_submit_final(session, client, validated.model_dump())
 
     logger.error("router unknown tool: {}", name)
     _append_tool_result(session, tool_call.id, f"Error: unknown tool '{name}'")
     return None
+
+
+def _validate_tool_args(
+    session: RouterSession,
+    tool_call_id: str,
+    tool_name: str,
+    raw_args: dict[str, Any],
+    schema: type[BaseModel],
+) -> BaseModel | None:
+    """Validate raw tool args against a Pydantic schema.
+
+    On failure, append a tool error message so the agent can retry with
+    corrected args, and return ``None``. On success, return the validated
+    Pydantic instance.
+    """
+    try:
+        return schema.model_validate(raw_args)
+    except ValidationError as exc:
+        logger.warning("router invalid {} args: {}", tool_name, exc.error_count())
+        _append_tool_result(
+            session,
+            tool_call_id,
+            f"Invalid {tool_name} arguments: {exc}",
+        )
+        session.messages.append(
+            {
+                "role": "system",
+                "content": (
+                    f"The previous {tool_name} call failed validation. "
+                    f"Re-issue {tool_name} with corrected arguments."
+                ),
+            }
+        )
+        return None
 
 
 def _handle_ask_user(
