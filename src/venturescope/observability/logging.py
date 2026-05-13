@@ -2,15 +2,14 @@
 
 This module is the single configuration owner for first-party logging. It exposes:
 
-* ``configure_logging`` - idempotent, explicit setup that wires a JSON console sink,
-  an optional daily-rotated JSON file sink, and a stdlib intercept handler.
+* ``configure_logging`` - idempotent, explicit setup that wires a pretty-text
+  console sink, an optional daily-rotated pretty-text file sink, and a stdlib
+  intercept handler.
 * ``get_logger`` - returns a Loguru logger whose records carry the given module name.
-* ``serialize_loguru_record`` - custom serializer that is schema-equivalent to
-  Loguru's ``serialize=True`` envelope and is used by both the console and file sinks.
+* ``serialize_loguru_record`` - custom serializer that remains schema-equivalent
+  to Loguru's ``serialize=True`` envelope for compatibility and tests.
 * ``InterceptHandler`` - stdlib ``logging.Handler`` that routes stdlib records into
   Loguru using the official Loguru migration pattern.
-
-No privacy, safety, or plain-text formatting toggles live here by design.
 """
 
 from __future__ import annotations
@@ -256,6 +255,27 @@ def _format_text(record_dict: dict[str, Any]) -> str:
     )
 
 
+def _pretty_extra_dict(record: Any) -> dict[str, Any]:
+    extra = record.get("extra", {}) if hasattr(record, "get") else record["extra"]
+    return {k: v for k, v in dict(extra).items() if k not in {"serialized", "pretty_extra"}}
+
+
+def _format_pretty_extra(record: Any) -> str:
+    extra = _pretty_extra_dict(record)
+    if not extra:
+        return ""
+    payload = json.dumps(extra, default=str, ensure_ascii=False, indent=2)
+    indented = "\n".join(f"  {line}" for line in payload.splitlines())
+    return f"\n{indented}"
+
+
+def _escape_loguru_format_literal(payload: str) -> str:
+    """Escape a rendered payload so Loguru treats it as literal text."""
+    payload = payload.replace("{", "{{").replace("}", "}}")
+    payload = payload.replace("<", r"\u003c").replace(">", r"\u003e")
+    return payload
+
+
 def serialize_loguru_record(record: Any) -> str:
     """Serialize a Loguru record (live or dict-shape) to a JSON envelope.
 
@@ -297,9 +317,13 @@ def _format_callable(record: Any) -> str:
     equivalent to ``serialize_loguru_record(record)``.
     """
     payload = serialize_loguru_record(record)
-    payload = payload.replace("{", "{{").replace("}", "}}")
-    payload = payload.replace("<", r"\u003c").replace(">", r"\u003e")
-    return payload + "\n"
+    return _escape_loguru_format_literal(payload) + "\n"
+
+
+def _pretty_format_callable(record: Any) -> str:
+    record_dict = _record_to_dict(record)
+    payload = _format_text(record_dict).rstrip("\n") + _format_pretty_extra(record) + "\n"
+    return _escape_loguru_format_literal(payload)
 
 
 def _stdlib_propagation_sink(message: Any) -> None:
@@ -346,11 +370,11 @@ def configure_logging(settings: Settings | None = None, *, force: bool = False) 
 
     _loguru_logger.remove()
 
-    # Console sink (JSON via custom serializer).
+    # Console sink (pretty text with structured extras on follow-up lines).
     _loguru_logger.add(
         sys.stderr,
         level=level,
-        format=_format_callable,
+        format=_pretty_format_callable,
         backtrace=False,
         diagnose=False,
         catch=True,
