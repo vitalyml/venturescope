@@ -60,9 +60,11 @@ VentureScope is a Poetry-managed Python 3.12 Streamlit app for explainable start
 | `ConversationState` | model | `conversation/state.py` | Checkpointer-owned runtime state for conversation and planner bridge fields. |
 | `build_planner_graph` / `initial_state` | functions | `planner/agent.py` | Nested planner graph and profile-backed bootstrap state. |
 | `run_planner_step` | function | `planner/runner.py` | Outer-graph helper for planner interrupt/resume. |
+| `GeminiBackedSearch` | class | `planner/search.py` | Gemini grounded search backend mediated by `LLMClient`. |
 | `start_router_dialog` / `continue_router_dialog` | functions | `router/dialog.py` | Agentic router lifecycle over `RouterSession`. |
 | `run_and_save_evaluation` | function | `router/evaluator.py` | Scripted router calibration and metric report. |
 | `GeminiClient` | class | `llm/gemini_client.py` | Concrete grounded LLM implementation with key rotation and lazy imports. |
+| `LoggingLLMClient` | class | `llm/logging_decorator.py` | Transparent decorator that logs payloads, usage, and duration for any `LLMClient`. |
 | `Conversation`, `Message`, `SchemaSnapshot` | ORM classes | `db/models.py` | Product-facing `public` persistence. |
 | `MessageRepo.next_seq` | method | `db/repositories.py` | Locks parent conversation row before sequence allocation. |
 | `BusinessSchema` | alias | `schema/business.py` | Compatibility export for the canonical business document. |

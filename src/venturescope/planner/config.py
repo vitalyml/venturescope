@@ -26,13 +26,14 @@ DEFAULT_MAX_CALCULATION_ATTEMPTS = 5
 DEFAULT_LIGHTPANDA_BIN = "lightpanda"
 DEFAULT_SEARCH_TOP_K = 5
 DEFAULT_SEARCH_FETCH_TIMEOUT_S = 20.0
-SearchBackend = Literal["lightpanda", "brave", "serper", "firecrawl", "google_adk"]
+SearchBackend = Literal["lightpanda", "brave", "serper", "firecrawl", "gemini", "google_adk"]
 DEFAULT_SEARCH_BACKEND: SearchBackend = "lightpanda"
 _VALID_SEARCH_BACKENDS: tuple[SearchBackend, ...] = (
     "lightpanda",
     "brave",
     "serper",
     "firecrawl",
+    "gemini",
     "google_adk",
 )
 

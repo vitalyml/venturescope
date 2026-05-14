@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextvars
 import re
+import warnings
 from collections.abc import Callable, Iterable, Mapping
 from functools import lru_cache
 from typing import Any, Literal, cast
@@ -19,6 +20,7 @@ from venturescope.contracts.profiles import FieldAcquisition
 from venturescope.llm.client import LLMClient
 from venturescope.llm.errors import LLMError, LLMInvalidOutputError, LLMTimeoutError
 from venturescope.llm.factory import LLMOverrides, build_llm
+from venturescope.llm.gemini_client import GeminiUnavailableError
 from venturescope.observability.logging import get_logger
 
 from .acquisition import (
@@ -66,16 +68,14 @@ from .search import (
     BraveSerp,
     FirecrawlAuthError,
     FirecrawlSearch,
-    GoogleAdkAuthError,
-    GoogleAdkSearch,
-    GoogleGenaiSearch,
+    GeminiBackedSearch,
     LightpandaSearch,
     NoopSearch,
     SearchProtocol,
     SerperAuthError,
     SerperSerp,
     SerpProvider,
-    SerpProviderError,
+    _build_gemini_search_llm,
 )
 
 # Structured logs use ``log.bind(**fields).<level>(msg)`` (equivalent to the prior
@@ -83,6 +83,8 @@ from .search import (
 # verbatim, including ``%s``-style placeholders, and pre-formatted with ``%`` so
 # Loguru's ``str.format`` substitution does not consume them.
 log = get_logger(__name__)
+
+_search_backend_alias_warned = False
 
 
 _MONETARY_LEAF_PATHS: frozenset[str] = frozenset(
@@ -123,24 +125,26 @@ def _search() -> SearchProtocol:
         except FirecrawlAuthError as exc:
             log.warning("Firecrawl unavailable (%s) — falling back to lightpanda+Bing" % exc)  # noqa: UP031
 
+    global _search_backend_alias_warned
     if backend == "google_adk":
+        if not _search_backend_alias_warned:
+            warnings.warn(
+                "VENTURESCOPE_PLANNER_SEARCH_BACKEND=google_adk is deprecated; use gemini",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            _search_backend_alias_warned = True
+        backend = "gemini"
+
+    if backend == "gemini":
         try:
-            return GoogleAdkSearch(
-                model=settings.search_adk_model,
+            return GeminiBackedSearch(
+                llm=_build_gemini_search_llm(model=settings.search_adk_model, api_keys=None),
                 crawl=settings.search_adk_crawl,
             )
-        except GoogleAdkAuthError as exc:
-            log.warning(f"google_adk unavailable ({exc}) — falling back to google.genai grounding")
-            try:
-                return GoogleGenaiSearch(
-                    model=settings.search_adk_model,
-                    crawl=settings.search_adk_crawl,
-                )
-            except SerpProviderError as exc:
-                log.warning(
-                    f"google.genai grounding unavailable ({exc}) — falling back to NoopSearch"
-                )
-                return NoopSearch()
+        except GeminiUnavailableError as exc:
+            log.warning(f"Gemini search unavailable ({exc}) — falling back to NoopSearch")
+            return NoopSearch()
 
     serp: SerpProvider
     if backend == "brave":
@@ -833,7 +837,7 @@ def plan_node(state: State) -> dict[str, Any]:
         )
         schema_dict = state["schema"]
     schema_changed = schema_dict != state["schema"]
-    planning_state = cast(State, {**state, "schema": schema_dict})
+    planning_state = cast(State, cast(object, {**state, "schema": schema_dict}))
 
     if (
         _profile_has_calculator(state.get("profile_name"))
@@ -844,7 +848,7 @@ def plan_node(state: State) -> dict[str, Any]:
             action="finish",
             reasoning=f"Calculation cap {settings.max_calculation_attempts} reached.",
         )
-        out = {"decision": decision, "iterations": iters, "status": "aborted"}
+        out: dict[str, Any] = {"decision": decision, "iterations": iters, "status": "aborted"}
         if schema_changed:
             out["schema"] = schema_dict
         return out
@@ -1381,7 +1385,7 @@ def search_node(state: State) -> dict[str, Any]:
             "query.refine %r → %r" % (original_query, refined_query)  # noqa: UP031
         )
         decision = decision.model_copy(update={"search_query": query})
-        state = cast(State, {**state, "decision": decision})
+        state = cast(State, cast(object, {**state, "decision": decision}))
 
     _emit_event(f"🔍 web search: «{query}»")
 
@@ -1665,7 +1669,7 @@ def _maybe_apply_multi_component(
     if len(extracted) < 2:
         return None
 
-    accumulated_state = cast(State, dict(state))
+    accumulated_state = cast(State, cast(object, dict(state)))
     last_out: dict[str, Any] = {}
     for entry in extracted:
         evidence = FieldEvidence(
@@ -1715,7 +1719,7 @@ def _merge_evidence_into_state(
     idea = state["idea"]
     attempts = dict(state["attempts"])
     schema_dict = state["schema"]
-    out: dict[str, Any] = {"attempts": attempts}
+    out: dict[str, object] = {"attempts": attempts}
     urls = list(source_urls or [])
 
     if clear_user_answer:
