@@ -6,6 +6,7 @@ from typing import Any, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
+from venturescope.llm.client import GroundedResult
 from venturescope.llm.errors import (
     LLMError,
     LLMInvalidOutputError,
@@ -150,6 +151,24 @@ class OpenAIClient:
             tool_calls=tool_calls,
             assistant_message=_message_to_dict(message),
         )
+
+    def grounded_web_search(
+        self,
+        query: str,
+        *,
+        location: str | None = None,
+    ) -> GroundedResult:
+        raise NotImplementedError(
+            "OpenAIClient does not support grounded web search; use GeminiClient."
+        )
+
+    def extract_url_content(
+        self,
+        url: str,
+        *,
+        query: str | None = None,
+    ) -> GroundedResult:
+        raise NotImplementedError("OpenAIClient does not support URL extraction; use GeminiClient.")
 
 
 def _tool_param_to_openai(tool: ToolParam) -> dict[str, Any]:

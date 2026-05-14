@@ -9,13 +9,15 @@ from __future__ import annotations
 
 import re
 import time
+import uuid
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 from pydantic import BaseModel
 
+from venturescope.llm.client import GroundedResult
 from venturescope.llm.context import current_conversation_id
 from venturescope.llm.tools import ToolParam, ToolTurnResult
 from venturescope.observability.logging import get_logger
@@ -145,7 +147,7 @@ def _serialise_response(response: object) -> object:
             except Exception:
                 pass
         try:
-            return dict(response)  # type: ignore[call-overload]
+            return dict(cast(Any, response))
         except Exception:
             pass
         return str(response)
@@ -198,7 +200,7 @@ class LoggingLLMClient:
         error: BaseException | None = None
         try:
             response_text = self._inner.complete(system, user, temperature=temperature)
-            return response_text
+            return cast(str, response_text)
         except Exception as exc:
             error = exc
             raise
@@ -237,7 +239,7 @@ class LoggingLLMClient:
         error: BaseException | None = None
         try:
             parsed = self._inner.structured(system, user, schema, temperature=temperature)
-            return parsed
+            return cast(T, parsed)
         except Exception as exc:
             error = exc
             raise
@@ -290,7 +292,7 @@ class LoggingLLMClient:
                 temperature=temperature,
                 max_tokens=max_tokens,
             )
-            return result
+            return cast(ToolTurnResult, result)
         except Exception as exc:
             error = exc
             raise
@@ -319,6 +321,124 @@ class LoggingLLMClient:
                 ),
             }
             _emit(fields)
+
+    def grounded_web_search(
+        self,
+        query: str,
+        *,
+        location: str | None = None,
+    ) -> GroundedResult:
+        limit = self._max
+        invocation_id = uuid.uuid4().hex[:12]
+        conversation_id = current_conversation_id()
+        model = _resolve_model(self._inner)
+        _emit(
+            {
+                "event": "llm.invocation.start",
+                "conversation_id": conversation_id,
+                "invocation_id": invocation_id,
+                "method": "grounded_web_search",
+                "model": model,
+                "query_preview": _sanitise_payload(query, limit),
+                "location": location,
+            }
+        )
+        token = _last_usage_var.set(None)
+        started = time.perf_counter()
+        try:
+            result = self._inner.grounded_web_search(query, location=location)
+        except Exception as exc:
+            duration_ms = int((time.perf_counter() - started) * 1000)
+            _last_usage_var.reset(token)
+            _emit(
+                {
+                    "event": "llm.invocation.error",
+                    "conversation_id": conversation_id,
+                    "invocation_id": invocation_id,
+                    "method": "grounded_web_search",
+                    "model": model,
+                    "duration_ms": duration_ms,
+                    "error_class": type(exc).__name__,
+                    "error_message_preview": _sanitise_payload(str(exc), limit),
+                }
+            )
+            raise
+        duration_ms = int((time.perf_counter() - started) * 1000)
+        usage = _last_usage_var.get() or TokenUsage()
+        _last_usage_var.reset(token)
+        _emit(
+            {
+                "event": "llm.invocation.success",
+                "conversation_id": conversation_id,
+                "invocation_id": invocation_id,
+                "method": "grounded_web_search",
+                "model": model,
+                "duration_ms": duration_ms,
+                "usage": usage_to_dict(usage),
+                "result_text_preview": _sanitise_payload(result.text, limit),
+                "grounding_url_count": len(result.grounding_urls),
+            }
+        )
+        return result
+
+    def extract_url_content(
+        self,
+        url: str,
+        *,
+        query: str | None = None,
+    ) -> GroundedResult:
+        limit = self._max
+        invocation_id = uuid.uuid4().hex[:12]
+        conversation_id = current_conversation_id()
+        model = _resolve_model(self._inner)
+        _emit(
+            {
+                "event": "llm.invocation.start",
+                "conversation_id": conversation_id,
+                "invocation_id": invocation_id,
+                "method": "extract_url_content",
+                "model": model,
+                "url": _sanitise_payload(url, limit),
+                "query_preview": (_sanitise_payload(query, limit) if query is not None else None),
+            }
+        )
+        token = _last_usage_var.set(None)
+        started = time.perf_counter()
+        try:
+            result = self._inner.extract_url_content(url, query=query)
+        except Exception as exc:
+            duration_ms = int((time.perf_counter() - started) * 1000)
+            _last_usage_var.reset(token)
+            _emit(
+                {
+                    "event": "llm.invocation.error",
+                    "conversation_id": conversation_id,
+                    "invocation_id": invocation_id,
+                    "method": "extract_url_content",
+                    "model": model,
+                    "duration_ms": duration_ms,
+                    "error_class": type(exc).__name__,
+                    "error_message_preview": _sanitise_payload(str(exc), limit),
+                }
+            )
+            raise
+        duration_ms = int((time.perf_counter() - started) * 1000)
+        usage = _last_usage_var.get() or TokenUsage()
+        _last_usage_var.reset(token)
+        _emit(
+            {
+                "event": "llm.invocation.success",
+                "conversation_id": conversation_id,
+                "invocation_id": invocation_id,
+                "method": "extract_url_content",
+                "model": model,
+                "duration_ms": duration_ms,
+                "usage": usage_to_dict(usage),
+                "result_text_preview": _sanitise_payload(result.text, limit),
+                "grounding_url_count": len(result.grounding_urls),
+            }
+        )
+        return result
 
     def chat_completion(self, **kwargs: Any) -> Any:
         limit = self._max
