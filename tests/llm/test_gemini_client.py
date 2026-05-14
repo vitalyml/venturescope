@@ -14,6 +14,8 @@ from typing import Any
 
 import pytest
 
+from venturescope.llm.logging_decorator import TokenUsage, _last_usage_var
+
 
 class _FakeHttpOptions:
     def __init__(self, **kwargs: Any) -> None:
@@ -119,6 +121,30 @@ def _make_response(candidate: SimpleNamespace | None) -> SimpleNamespace:
     return SimpleNamespace(candidates=[candidate] if candidate is not None else [])
 
 
+def _with_usage(
+    response: SimpleNamespace,
+    *,
+    prompt: int,
+    output: int,
+    total: int,
+    cached_input: int | None = None,
+    reasoning: int | None = None,
+    use_response_token_count: bool = False,
+) -> SimpleNamespace:
+    usage = {
+        "prompt_token_count": prompt,
+        "total_token_count": total,
+        "cached_content_token_count": cached_input,
+        "thoughts_token_count": reasoning,
+    }
+    if use_response_token_count:
+        usage["response_token_count"] = output
+    else:
+        usage["candidates_token_count"] = output
+    response.usage_metadata = SimpleNamespace(**usage)
+    return response
+
+
 def test_module_import_does_not_load_google_genai(monkeypatch: pytest.MonkeyPatch) -> None:
     """Importing the module must not trigger the lazy ``google.genai`` import."""
     monkeypatch.delitem(sys.modules, "google", raising=False)
@@ -189,6 +215,38 @@ def test_grounded_web_search_parses_text_and_grounding_urls(
         ("https://example.com/a", "Example A"),
         ("https://example.com/b", None),
     ]
+
+
+def test_grounded_web_search_populates_token_usage(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_fake_genai(monkeypatch)
+    monkeypatch.setenv("GOOGLE_API_KEY", "key-1")
+
+    candidate = _make_candidate(text_parts=["usage test"])
+    _FakeGenaiClient._next_response = _with_usage(
+        _make_response(candidate),
+        prompt=11,
+        output=7,
+        total=18,
+        cached_input=2,
+        reasoning=3,
+    )
+
+    from venturescope.llm.gemini_client import GeminiClient
+
+    token = _last_usage_var.set(None)
+    try:
+        client = GeminiClient(model="gemini-2.0-flash")
+        result = client.grounded_web_search("usage query")
+        assert result.text == "usage test"
+        assert _last_usage_var.get() == TokenUsage(
+            input=11,
+            output=7,
+            cached_input=2,
+            reasoning=3,
+            total=18,
+        )
+    finally:
+        _last_usage_var.reset(token)
 
 
 def test_grounded_web_search_empty_response_returns_empty_result(
@@ -266,6 +324,33 @@ def test_extract_url_content_happy_path(monkeypatch: pytest.MonkeyPatch) -> None
     urls = [u.url for u in result.grounding_urls]
     # Input URL is always first; failed URL filtered out; duplicates de-duped.
     assert urls == ["https://example.com/page", "https://example.com/extra"]
+
+
+def test_extract_url_content_populates_token_usage_from_response_token_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_fake_genai(monkeypatch)
+    monkeypatch.setenv("GOOGLE_API_KEY", "key-1")
+
+    candidate = _make_candidate(text_parts=["Extracted body."])
+    _FakeGenaiClient._next_response = _with_usage(
+        _make_response(candidate),
+        prompt=13,
+        output=5,
+        total=18,
+        use_response_token_count=True,
+    )
+
+    from venturescope.llm.gemini_client import GeminiClient
+
+    token = _last_usage_var.set(None)
+    try:
+        client = GeminiClient(model="gemini-2.0-flash")
+        result = client.extract_url_content("https://example.com/page")
+        assert result.text == "Extracted body."
+        assert _last_usage_var.get() == TokenUsage(input=13, output=5, total=18)
+    finally:
+        _last_usage_var.reset(token)
 
 
 def test_extract_url_content_empty_text_returns_empty_result(

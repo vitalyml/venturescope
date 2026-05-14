@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
+from types import ModuleType
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -170,6 +172,101 @@ class _ModelStub:
         return getattr(self._inner, name)
 
 
+class _FakeHttpOptions:
+    def __init__(self, **kwargs: Any) -> None:
+        self.kwargs = kwargs
+
+
+class _FakeGenerateContentConfig:
+    def __init__(self, **kwargs: Any) -> None:
+        self.kwargs = kwargs
+
+
+class _FakeTool:
+    def __init__(self, **kwargs: Any) -> None:
+        self.kwargs = kwargs
+
+
+class _FakeGoogleSearch:
+    def __init__(self, **kwargs: Any) -> None:
+        self.kwargs = kwargs
+
+
+class _FakeUrlContext:
+    def __init__(self, **kwargs: Any) -> None:
+        self.kwargs = kwargs
+
+
+class _FakeModels:
+    def __init__(self, response: Any) -> None:
+        self._response = response
+
+    def generate_content(self, **kwargs: Any) -> Any:
+        _ = kwargs
+        return self._response
+
+
+class _FakeGenaiClient:
+    _next_response: Any = None
+
+    def __init__(self, **kwargs: Any) -> None:
+        self.kwargs = kwargs
+        self.models = _FakeModels(type(self)._next_response)
+
+
+def _install_fake_genai(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_types = ModuleType("google.genai.types")
+    vars(fake_types).update(
+        HttpOptions=_FakeHttpOptions,
+        GenerateContentConfig=_FakeGenerateContentConfig,
+        Tool=_FakeTool,
+        GoogleSearch=_FakeGoogleSearch,
+        UrlContext=_FakeUrlContext,
+    )
+
+    fake_genai = ModuleType("google.genai")
+    vars(fake_genai).update(Client=_FakeGenaiClient, types=fake_types)
+
+    fake_google = ModuleType("google")
+    vars(fake_google).update(genai=fake_genai)
+
+    monkeypatch.setitem(sys.modules, "google", fake_google)
+    monkeypatch.setitem(sys.modules, "google.genai", fake_genai)
+    monkeypatch.setitem(sys.modules, "google.genai.types", fake_types)
+
+
+def _make_candidate(*, text_parts: list[str] | None = None) -> SimpleNamespace:
+    parts = [SimpleNamespace(text=t) for t in (text_parts or [])]
+    return SimpleNamespace(
+        content=SimpleNamespace(parts=parts),
+        grounding_metadata=SimpleNamespace(grounding_chunks=[]),
+        url_context_metadata=SimpleNamespace(url_metadata=[]),
+    )
+
+
+def _make_response(candidate: SimpleNamespace | None) -> SimpleNamespace:
+    return SimpleNamespace(candidates=[candidate] if candidate is not None else [])
+
+
+def _with_usage(
+    response: SimpleNamespace,
+    *,
+    prompt: int,
+    output: int,
+    total: int,
+    cached_input: int | None = None,
+    reasoning: int | None = None,
+) -> SimpleNamespace:
+    response.usage_metadata = SimpleNamespace(
+        prompt_token_count=prompt,
+        candidates_token_count=output,
+        total_token_count=total,
+        cached_content_token_count=cached_input,
+        thoughts_token_count=reasoning,
+    )
+    return response
+
+
 def test_logging_complete_emits_record_with_conversation_id(
     caplog: pytest.LogCaptureFixture,
     loguru_caplog_bridge: Any,
@@ -327,3 +424,51 @@ def test_logging_failure_path_reraises_and_logs_error_class(
     assert _extra(rec, "method") == "complete"
     assert _extra(rec, "error_class") == type(excinfo.value).__name__
     assert _extra(rec, "response_text") is None
+
+
+def test_logging_grounded_gemini_emits_non_null_usage(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    loguru_caplog_bridge: Any,
+) -> None:
+    _install_bridge(loguru_caplog_bridge)
+    _install_fake_genai(monkeypatch)
+    monkeypatch.setenv("GOOGLE_API_KEY", "key-1")
+
+    candidate = _make_candidate(text_parts=["grounded answer"])
+    _FakeGenaiClient._next_response = _with_usage(
+        _make_response(candidate),
+        prompt=10,
+        output=6,
+        total=16,
+        cached_input=1,
+        reasoning=2,
+    )
+
+    from venturescope.llm.gemini_client import GeminiClient
+
+    inner = _ModelStub(GeminiClient(model="gemini-2.0-flash"), model="gemini-2.0-flash")
+    client = LoggingLLMClient(inner, max_payload_chars=1000)
+
+    with caplog.at_level(logging.INFO, logger=_LOGGER_NAME):
+        with conversation_id_scope("conv-gemini"):
+            result = client.grounded_web_search("q", location="United States")
+
+    assert result.text == "grounded answer"
+    success_records = [
+        r
+        for r in caplog.records
+        if getattr(r, "event", None) == "llm.invocation.success"
+        and getattr(r, "method", None) == "grounded_web_search"
+    ]
+    assert len(success_records) == 1
+    rec = success_records[0]
+    assert _extra(rec, "model") == "gemini-2.0-flash"
+    assert _extra(rec, "conversation_id") == "conv-gemini"
+    assert _extra(rec, "usage") == {
+        "input": 10,
+        "output": 6,
+        "cached_input": 1,
+        "reasoning": 2,
+        "total": 16,
+    }

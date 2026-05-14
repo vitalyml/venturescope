@@ -12,6 +12,7 @@ from typing import Any, TypeVar
 from pydantic import BaseModel
 
 from venturescope.llm.client import GroundedResult, GroundingUrl
+from venturescope.llm.logging_decorator import TokenUsage, _last_usage_var
 from venturescope.llm.tools import ToolParam, ToolTurnResult
 
 T = TypeVar("T", bound=BaseModel)
@@ -157,6 +158,7 @@ class GeminiClient:
             )
 
         response = self._with_retry(run)
+        _last_usage_var.set(_extract_usage(response))
         candidate = _first_candidate(response)
         if candidate is None:
             return GroundedResult(text="", grounding_urls=[])
@@ -184,6 +186,7 @@ class GeminiClient:
             )
 
         response = self._with_retry(run)
+        _last_usage_var.set(_extract_usage(response))
         candidate = _first_candidate(response)
         if candidate is None:
             return GroundedResult(text="", grounding_urls=[])
@@ -248,6 +251,31 @@ def _first_candidate(response: Any) -> Any | None:
     if not candidates:
         return None
     return candidates[0]
+
+
+def _extract_usage(response: object | None) -> TokenUsage:
+    try:
+        usage = getattr(response, "usage_metadata", None)
+        if usage is None:
+            return TokenUsage()
+
+        prompt_tokens = getattr(usage, "prompt_token_count", None)
+        completion_tokens = getattr(usage, "candidates_token_count", None)
+        if completion_tokens is None:
+            completion_tokens = getattr(usage, "response_token_count", None)
+        total_tokens = getattr(usage, "total_token_count", None)
+        cached_input = getattr(usage, "cached_content_token_count", None)
+        reasoning = getattr(usage, "thoughts_token_count", None)
+
+        return TokenUsage(
+            input=prompt_tokens,
+            output=completion_tokens,
+            cached_input=cached_input,
+            reasoning=reasoning,
+            total=total_tokens,
+        )
+    except Exception:
+        return TokenUsage()
 
 
 def _candidate_text(candidate: Any) -> str:
