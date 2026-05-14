@@ -5,8 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import sys
-from types import ModuleType
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import Any, cast
 
 import pytest
