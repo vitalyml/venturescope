@@ -656,14 +656,13 @@ def _document() -> BusinessDocument:
         components=True,
     )
     document.core.opex_rent_utilities_monthly = _money(500.0, unit="money/month")
-    document.core.opex_software_tools_monthly = _money(100.0, unit="money/month")
     document.core.opex_marketing_monthly = _money(
         1000.0,
         unit="money/month",
         components=True,
     )
     document.core.opex_other_monthly = _money(
-        100.0,
+        200.0,
         unit="money/month",
         components=True,
     )
