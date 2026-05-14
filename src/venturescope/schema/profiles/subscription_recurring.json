@@ -50,6 +50,11 @@
       "output_unit": "money/month",
       "source_preference": ["WEB", "USER"]
     },
+    "core.opex_rent_utilities_monthly": {
+      "mode": "direct",
+      "output_unit": "money/month",
+      "source_preference": ["WEB", "USER"]
+    },
     "core.opex_other_monthly": {
       "mode": "component_sum",
       "output_unit": "money/month",

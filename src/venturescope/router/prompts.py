@@ -74,8 +74,23 @@ Question rules:
   - Use ask_open when the user needs to describe something in their own words —
     for example, what the product does, who the target customer is, or how the
     specific pricing works. Do not invent options for open-ended descriptions.
+- Choose question_kind by which dimension is LEAST known from the user's
+  text. Do not default to "monetization" when monetization is already
+  explicit.
 - If product is known but monetization is missing, ask_user with
   question_kind="monetization".
+- If monetization is already explicit (concrete pricing, billing period,
+  commission, fee, or another concrete revenue mechanic) but the product
+  description is sparse, ask_user with question_kind="product_context".
+- If monetization and product are clear but the customer/audience is
+  vague (e.g. just "businesses", "users", "for healthcare"), ask_user
+  with question_kind="customer_context".
+- If the user describes two or more distinct revenue streams (e.g.
+  "marketplace + subscription", "per-unit hardware + monthly cloud fee",
+  "per-course + unlimited monthly access"), ask_user with
+  question_kind="mixed_model" to identify the primary stream.
+- When multiple dimensions are missing, prioritize in this order:
+  mixed_model > product_context > customer_context > monetization.
 
 Final answer rules:
 - submit_final_answer accepts only reasoning.

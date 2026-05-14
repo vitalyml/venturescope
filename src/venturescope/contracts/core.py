@@ -35,7 +35,6 @@ class CoreSchema(BaseModel):
 
     opex_salaries_monthly: Parameter[float] = _empty_param(float)
     opex_rent_utilities_monthly: Parameter[float] = _empty_param(float)
-    opex_software_tools_monthly: Parameter[float] = _empty_param(float)
     opex_marketing_monthly: Parameter[float] = _empty_param(float)
     opex_other_monthly: Parameter[float] = _empty_param(float)
 

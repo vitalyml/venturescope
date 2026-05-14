@@ -6,13 +6,14 @@ import json
 from collections.abc import Callable
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from venturescope.config import get_settings
 from venturescope.llm.client import LLMClient
 from venturescope.llm.factory import build_llm
 from venturescope.llm.tools import ToolCall
 from venturescope.observability.logging import get_logger
+from venturescope.planner.agent import planner_event_emitter
 from venturescope.router.agent import run_agent_turn
 from venturescope.router.classifier import (
     probs_to_percent_distribution,
@@ -46,6 +47,13 @@ from venturescope.router.profiles import (
     load_router_profiles,
 )
 from venturescope.router.prompts import build_system_prompt
+from venturescope.router.tool_args import (
+    AskOpenArgs,
+    AskUserArgs,
+    ClassifyArgs,
+    SubmitFinalAnswerArgs,
+    SubmitUnresolvedArgs,
+)
 from venturescope.router.tools import build_tools
 
 OPENAI_API_KEY_ERROR = (
@@ -220,6 +228,7 @@ def continue_router_dialog(
     while session.iteration_count < session.max_iterations:
         session.iteration_count += 1
         logger.info("router agent call started; iteration={}", session.iteration_count)
+        _emit_status(f"🧭 router thinking (step {session.iteration_count})")
         try:
             agent_turn = run_agent_turn(session, llm_client)
         except Exception as exc:  # pragma: no cover - depends on OpenAI runtime.
@@ -318,17 +327,39 @@ def _mutable_session_copy(session: RouterSession) -> RouterSession:
     )
 
 
+def _emit_status(message: str) -> None:
+    """Push a router-stage status message to the live UI status line.
+
+    Uses the same context-var channel as the planner so the user sees one
+    continuous stream of agent activity across routing → planning.
+    """
+    emitter = planner_event_emitter.get()
+    if emitter is None:
+        return
+    try:
+        emitter(message)
+    except Exception:
+        pass
+
+
 def _handle_tool_call(
     session: RouterSession,
     client: LLMClient,
     tool_call: ToolCall,
 ) -> RouterStep | None:
-    args = tool_call.parsed_arguments()
+    raw_args = tool_call.parsed_arguments()
     name = tool_call.name
 
     if name == "classify":
+        # Gate first: classify is blocked if monetization evidence is missing,
+        # regardless of args quality. This preserves the pre-Pydantic invariant
+        # and matches existing test contracts.
         if _block_classify_without_revenue_evidence(session, client, tool_call.id):
             return None
+        validated = _validate_tool_args(session, tool_call.id, name, raw_args, ClassifyArgs)
+        if validated is None:
+            return None
+        args = validated.model_dump()
         result = _classification_result_from_agent_args(session, args)
         session.last_distribution = result["distribution"]
         session.needs_classification = False
@@ -336,17 +367,38 @@ def _handle_tool_call(
             "router classify: scores={}",
             args.get("profile_scores"),
         )
+        top = (
+            max(session.last_distribution.items(), key=lambda kv: kv[1])
+            if session.last_distribution
+            else None
+        )
+        if top is not None:
+            _emit_status(f"📊 router scoring → {top[0]} {top[1]}%")
+        else:
+            _emit_status("📊 router scoring profiles")
         _append_tool_result(session, tool_call.id, json.dumps(result, ensure_ascii=False))
         return None
 
     if name == "ask_user":
-        return _handle_ask_user(session, client, tool_call.id, args)
+        validated = _validate_tool_args(session, tool_call.id, name, raw_args, AskUserArgs)
+        if validated is None:
+            return None
+        _emit_status("❓ router preparing a clarifying question")
+        return _handle_ask_user(session, client, tool_call.id, validated.model_dump())
 
     if name == "ask_open":
-        return _handle_ask_open(session, client, tool_call.id, args)
+        validated = _validate_tool_args(session, tool_call.id, name, raw_args, AskOpenArgs)
+        if validated is None:
+            return None
+        _emit_status("❓ router preparing a clarifying question")
+        return _handle_ask_open(session, client, tool_call.id, validated.model_dump())
 
     if name == "submit_unresolved_answer":
-        return _handle_submit_unresolved(session, args)
+        validated = _validate_tool_args(session, tool_call.id, name, raw_args, SubmitUnresolvedArgs)
+        if validated is None:
+            return None
+        _emit_status("⚠ router unable to resolve — submitting")
+        return _handle_submit_unresolved(session, validated.model_dump())
 
     if name == "submit_final_answer":
         if _block_submit_final_without_revenue_evidence(session, client, tool_call.id):
@@ -390,11 +442,51 @@ def _handle_tool_call(
                 }
             )
             return None
-        return _handle_submit_final(session, client, args)
+        validated = _validate_tool_args(
+            session, tool_call.id, name, raw_args, SubmitFinalAnswerArgs
+        )
+        if validated is None:
+            return None
+        _emit_status("✅ router resolved profile")
+        return _handle_submit_final(session, client, validated.model_dump())
 
     logger.error("router unknown tool: {}", name)
     _append_tool_result(session, tool_call.id, f"Error: unknown tool '{name}'")
     return None
+
+
+def _validate_tool_args(
+    session: RouterSession,
+    tool_call_id: str,
+    tool_name: str,
+    raw_args: dict[str, Any],
+    schema: type[BaseModel],
+) -> BaseModel | None:
+    """Validate raw tool args against a Pydantic schema.
+
+    On failure, append a tool error message so the agent can retry with
+    corrected args, and return ``None``. On success, return the validated
+    Pydantic instance.
+    """
+    try:
+        return schema.model_validate(raw_args)
+    except ValidationError as exc:
+        logger.warning("router invalid {} args: {}", tool_name, exc.error_count())
+        _append_tool_result(
+            session,
+            tool_call_id,
+            f"Invalid {tool_name} arguments: {exc}",
+        )
+        session.messages.append(
+            {
+                "role": "system",
+                "content": (
+                    f"The previous {tool_name} call failed validation. "
+                    f"Re-issue {tool_name} with corrected arguments."
+                ),
+            }
+        )
+        return None
 
 
 def _handle_ask_user(

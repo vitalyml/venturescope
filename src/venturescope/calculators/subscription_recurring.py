@@ -74,7 +74,6 @@ class _Inputs:
     cac: _InputValue | None  # cac_per_paid_subscriber
     opex_salaries: _InputValue
     opex_rent_utilities: _InputValue
-    opex_software_tools: _InputValue
     opex_marketing: _InputValue  # monthly_marketing_spend
     opex_other: _InputValue
     founding_capital: _InputValue  # starting_capital
@@ -259,12 +258,6 @@ def _collect_inputs(
             is_money=True,
         ),
         _required_float(
-            "core.opex_software_tools_monthly",
-            document.core.opex_software_tools_monthly,
-            errors=errors,
-            is_money=True,
-        ),
-        _required_float(
             "core.opex_marketing_monthly",
             document.core.opex_marketing_monthly,
             errors=errors,
@@ -304,18 +297,16 @@ def _collect_inputs(
     variable_cost_per_unit = required[2]
     opex_salaries = required[3]
     opex_rent_utilities = required[4]
-    opex_software_tools = required[5]
-    opex_marketing = required[6]
-    opex_other = required[7]
-    founding_capital = required[8]
-    capex_initial = required[9]
+    opex_marketing = required[5]
+    opex_other = required[6]
+    founding_capital = required[7]
+    capex_initial = required[8]
 
     assert price_per_unit is not None
     assert subscribers_initial is not None
     assert variable_cost_per_unit is not None
     assert opex_salaries is not None
     assert opex_rent_utilities is not None
-    assert opex_software_tools is not None
     assert opex_marketing is not None
     assert opex_other is not None
     assert founding_capital is not None
@@ -326,7 +317,6 @@ def _collect_inputs(
     _validate_non_negative(variable_cost_per_unit, errors)
     _validate_non_negative(opex_salaries, errors)
     _validate_non_negative(opex_rent_utilities, errors)
-    _validate_non_negative(opex_software_tools, errors)
     _validate_non_negative(opex_marketing, errors)
     _validate_non_negative(opex_other, errors)
     _validate_non_negative(founding_capital, errors)
@@ -414,7 +404,6 @@ def _collect_inputs(
             variable_cost_per_unit,
             opex_salaries,
             opex_rent_utilities,
-            opex_software_tools,
             opex_marketing,
             opex_other,
             founding_capital,
@@ -442,7 +431,6 @@ def _collect_inputs(
         churn_rate_monthly,
         opex_salaries,
         opex_rent_utilities,
-        opex_software_tools,
         opex_marketing,
         opex_other,
         founding_capital,
@@ -467,7 +455,6 @@ def _collect_inputs(
         cac=cac,
         opex_salaries=opex_salaries,
         opex_rent_utilities=opex_rent_utilities,
-        opex_software_tools=opex_software_tools,
         opex_marketing=opex_marketing,
         opex_other=opex_other,
         founding_capital=founding_capital,
@@ -644,7 +631,6 @@ def _build_monthly_rows(
     fixed_opex = (
         inputs.opex_salaries.value
         + inputs.opex_rent_utilities.value
-        + inputs.opex_software_tools.value
         + inputs.opex_marketing.value
         + inputs.opex_other.value
     )
@@ -752,7 +738,6 @@ def _build_summary(
     fixed_opex_monthly = (
         inputs.opex_salaries.value
         + inputs.opex_rent_utilities.value
-        + inputs.opex_software_tools.value
         + inputs.opex_marketing.value
         + inputs.opex_other.value
     )
@@ -1272,7 +1257,6 @@ def _analysis_inputs(inputs: _Inputs) -> list[_InputValue]:
         inputs.churn_rate_monthly,
         inputs.opex_salaries,
         inputs.opex_rent_utilities,
-        inputs.opex_software_tools,
         inputs.opex_other,
         inputs.capex_initial,
     ]
@@ -1334,7 +1318,6 @@ def _input_field_name(path: str) -> str | None:
         "customer_dynamics.acquisition_cost_per_customer": "cac",
         "core.opex_salaries_monthly": "opex_salaries",
         "core.opex_rent_utilities_monthly": "opex_rent_utilities",
-        "core.opex_software_tools_monthly": "opex_software_tools",
         "core.opex_marketing_monthly": "opex_marketing",
         "core.opex_other_monthly": "opex_other",
         "core.founding_capital": "founding_capital",

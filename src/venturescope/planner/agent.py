@@ -732,6 +732,83 @@ def _adjust_calculation_decision(state: State, decision: PlannerDecision) -> Pla
     return decision
 
 
+def _redirect_premature_ask_for_web_field(
+    state: State,
+    recipes: Mapping[str, FieldAcquisition],
+    decision: PlannerDecision,
+) -> PlannerDecision:
+    """Force ``search`` when the LLM picks ``ask_user`` for a web-preferred field
+    that has no prior search attempt.
+
+    Small LLMs sometimes read ``source=web→user`` and reason about it as if it
+    were ``source=user``, skipping the required first search. Catch that here
+    and rewrite the decision to a templated search query built from the field's
+    terminology and the idea's location/currency.
+    """
+    if (
+        decision.action != "ask_user"
+        or not decision.target_field
+        or decision.target_field in (_REGION_FIELD, _CURRENCY_FIELD)
+    ):
+        return decision
+    # ``recipes`` only contains DYNAMIC recipes (composite fields with a
+    # decomposition). Direct fields like ``customer_dynamics.monthly_churn_rate``
+    # live only in the raw static field_acquisition map from the profile JSON.
+    # Look there for source preference.
+    static_fa = state.get("static_field_acquisition") or {}
+    raw_recipe = static_fa.get(decision.target_field) if isinstance(static_fa, Mapping) else None
+    if not isinstance(raw_recipe, Mapping):
+        return decision
+    raw_pref = raw_recipe.get("source_preference")
+    if not isinstance(raw_pref, list) or not raw_pref:
+        return decision
+    try:
+        pref = [SourceType(item) for item in raw_pref]
+    except (ValueError, TypeError):
+        return decision
+    if SourceType.WEB not in pref or pref[0] != SourceType.WEB:
+        return decision
+    prior_searches = [
+        a
+        for a in _attempts_for(state, decision.target_field, decision.target_component)
+        if a.action == "search"
+    ]
+    if prior_searches:
+        return decision
+
+    leaf = decision.target_field.rsplit(".", 1)[-1].split("[")[0]
+    terminology = state.get("terminology") or {}
+    label = terminology.get(leaf, leaf.replace("_", " "))
+    idea = state["idea"]
+    business = (idea.description or "this business").strip()
+    business_short = business if len(business) <= 100 else business[:97] + "..."
+    query = f"{label} for {business_short} in {idea.location} priced in {idea.currency}"
+    log.bind(
+        **{
+            "target_field": decision.target_field,
+            "original_action": "ask_user",
+            "forced_action": "search",
+            "reason": "web-preferred field with no prior search attempt",
+        }
+    ).info(
+        "decision.redirect ask_user→search for web-preferred field %s"  # noqa: UP031
+        % decision.target_field
+    )
+    _emit_event(
+        f"↪ {_short_field_name(decision.target_field)} is web-preferred — forcing search first"
+    )
+    return PlannerDecision(
+        action="search",
+        target_field=decision.target_field,
+        target_component=decision.target_component,
+        search_query=query,
+        reasoning=(
+            f"Field {decision.target_field} has source_preference starting with WEB and "
+            "no prior search attempt — forcing a search before ask_user."
+        ),
+    )
+
+
 def _redirect_derived_direct_decision(
     state: State,
     recipes: Mapping[str, FieldAcquisition],
@@ -1011,6 +1088,7 @@ def plan_node(state: State) -> dict[str, Any]:
             recipes = all_recipes
 
     decision = _redirect_derived_direct_decision(planning_state, recipes, decision)
+    decision = _redirect_premature_ask_for_web_field(planning_state, recipes, decision)
 
     if decision.action == "search" and decision.target_field:
         same = [
@@ -1105,12 +1183,34 @@ def plan_node(state: State) -> dict[str, Any]:
             "reasoning": decision.reasoning,
         }
     ).info("[%d] plan → %s | %s" % (iters, decision.action, decision.reasoning))  # noqa: UP031
+    _emit_decision_event(decision)
     out = {"decision": decision, "iterations": iters, "status": "running"}
     if schema_changed:
         out["schema"] = schema_dict
     if dynamic_decomps != (state.get("dynamic_decompositions") or {}):
         out["dynamic_decompositions"] = dynamic_decomps
     return out
+
+
+def _emit_decision_event(decision: PlannerDecision) -> None:
+    """Push a human-friendly summary of the planner's next action to the UI."""
+    target = _short_field_name(decision.target_field)
+    component = decision.target_component
+    target_label = f"{target}.{component}" if target and component else target
+    if decision.action == "search":
+        if decision.search_query:
+            _emit_event(f"→ search for «{_truncate(decision.search_query, 80)}»")
+        elif target_label:
+            _emit_event(f"→ search for {target_label}")
+    elif decision.action == "ask_user":
+        if target_label:
+            _emit_event(f"→ asking you about {target_label}")
+    elif decision.action == "calculate":
+        _emit_event("→ running calculator")
+    elif decision.action == "finish":
+        _emit_event("✅ finishing turn")
+    elif decision.action == "reflect":
+        _emit_event("💭 reflecting on findings")
 
 
 # Live progress emitter for the planner subgraph. Set by ``run_planner_step``
@@ -1131,6 +1231,12 @@ def _emit_event(message: str) -> None:
     except Exception:
         # Telemetry is best-effort — never let UI plumbing break the planner.
         pass
+
+
+def _truncate(text: str, limit: int) -> str:
+    if not text:
+        return ""
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 _REGION_FIELD = "core.region"
@@ -1411,6 +1517,7 @@ def search_node(state: State) -> dict[str, Any]:
 
     if not result.hits:
         log.info("search ∅ no hits for %r (target=%s)" % (decision.search_query, target))  # noqa: UP031
+        _emit_event(f"🔍 no hits for «{_truncate(query, 80)}»")
         attempts = dict(state["attempts"])
         _record(
             attempts,
@@ -1428,6 +1535,18 @@ def search_node(state: State) -> dict[str, Any]:
         return {"attempts": attempts, "last_observation": None}
 
     log.info("search → %d hits for %r" % (len(result.hits), decision.search_query))  # noqa: UP031
+    top_host = ""
+    if result.hits:
+        first_url = result.hits[0].url or ""
+        # Extract host without dependencies; URLs are typically https://host/...
+        if "//" in first_url:
+            top_host = first_url.split("//", 1)[1].split("/", 1)[0]
+    summary = (
+        f"🔍 {len(result.hits)} hits"
+        + (f" (top: {top_host})" if top_host else "")
+        + f" for «{_truncate(query, 80)}»"
+    )
+    _emit_event(summary)
     return {"last_observation": result}
 
 
@@ -1558,6 +1677,8 @@ def observe_user_node(state: State) -> dict[str, Any]:
     answer = state["last_user_answer"]
     assert decision and decision.target_field and answer is not None
     target = decision.target_field
+
+    _emit_event(f"📝 reading your answer for {_short_field_name(target) or target}")
 
     if target == _REGION_FIELD:
         return _handle_region_answer(state, answer, decision)
@@ -1768,6 +1889,7 @@ def _merge_evidence_into_state(
         log.bind(**{"target_field": target, "rejected_reason": rejected_reason}).info(
             "validate ✗ %s rejected: %s" % (target, rejected_reason)  # noqa: UP031
         )
+        _emit_event(f"✗ {_short_field_name(target)} rejected ({rejected_reason})")
         return out
 
     try:
@@ -1848,6 +1970,10 @@ def _merge_evidence_into_state(
             evidence.source_url or "user",
         )
     )
+    value_text = f"{evidence.value}".strip()
+    if evidence.unit:
+        value_text = f"{value_text} {evidence.unit}"
+    _emit_event(f"✓ {_short_field_name(target)} = {value_text} (conf={evidence.confidence})")
     out["schema"] = new_schema
     return out
 
