@@ -1,0 +1,44 @@
+@startuml
+title VentureScope - dynamic view for one chat turn
+
+actor Founder
+participant "Streamlit UI" as UI
+participant "ConversationManager" as Manager
+participant "Public repositories" as Repos
+participant "Outer graph" as Outer
+participant "Router dialog" as Router
+participant "Planner subgraph" as Planner
+participant "Checkpointer" as CP
+participant "LLM/search providers" as Model
+database "PostgreSQL" as DB
+
+Founder -> UI : Submit message or click suggested answer
+UI -> Manager : handle_user_message(conversation_id, text, client_message_id)
+Manager -> Repos : Append or dedupe user message
+Manager -> Repos : Reject overlapping in-flight turns
+Manager -> Repos : Load ordered history for prompt context
+Manager -> Outer : run_turn(thread_id = conversation_id)
+Outer -> CP : Read outer ConversationState
+
+alt profile not locked yet
+  Outer -> Router : Advance routing / confirmation
+  Router -> Model : Router agent work and evidence checks
+  Router --> Outer : Router question, unresolved reply, or resolved profile
+end
+
+alt profile resolved
+  Outer -> Planner : Bootstrap or resume planner thread
+  Planner -> Model : Planner model/search calls when needed
+  Planner -> CP : Persist planner-local state on conversation_id:planner
+  Planner --> Outer : Question, updated schema, or finalized/aborted status
+end
+
+Outer -> CP : Persist updated outer state
+Manager -> Repos : Append assistant reply
+Manager -> Repos : Create snapshot if schema changed
+Manager -> Repos : Mark user turn complete or failed
+Repos -> DB : Write public rows
+CP -> DB : Write outer and planner checkpoint rows
+Manager --> UI : Assistant reply + updated state
+UI --> Founder : Rerender history, suggestions, and next prompt
+@enduml
