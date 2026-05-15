@@ -223,6 +223,7 @@ __marimo__/
 # Presentation artifacts
 docs/*/screenshots/
 docs/*/output.pdf
+docs/c4/rendered/
 .claude/skills/revealjs/node_modules/
 
 # Jupyter local state

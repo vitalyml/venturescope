@@ -1,0 +1,31 @@
+# Korridzy Components
+
+## Conversation Manager
+
+The `ConversationManager` is the orchestration layer of the conversation flow. It connects the user-facing chat interface with the workflow engine and persistence layer so that each user message is processed as one consistent end-to-end turn. In the overall system, it sits between the Streamlit UI, the SQL database, and the LangGraph-based conversation workflow.
+
+The system handles two different categories of state. Durable product state, such as conversations, ordered messages, turn status, and schema snapshots, is stored in the relational database. Runtime workflow state, such as the detected business profile, router session, planner progress, and suggested answers, is stored in the LangGraph checkpointer. The `ConversationManager` keeps this separation clear and coordinates the flow between them.
+
+When a user submits a message, the `ConversationManager` first persists the input message in the database, ensuring idempotency and preventing concurrent overlapping turns. It then prepares the minimal state required for the workflow and invokes the outer conversation graph. That graph executes the main stages: profile routing, planner execution, and state persistence for the next turn. After the graph finishes, the `ConversationManager` writes the assistant response and any updated business-document snapshot back to the database, updates the conversation status, and returns the final reply to the UI.
+
+The `ConversationManager` receives requests from `app.py`, uses repository classes from `db/` for durable storage, calls the conversation graph in `conversation/graph.py` for workflow execution, and indirectly coordinates the `router` and `planner` subsystems through that graph. As a result, it acts as the control point for the conversational flow, ensuring that UI, workflow logic, and persistence remain loosely coupled but synchronized.
+
+## Database Layer
+
+The database layer is the persistence layer of VentureScope. Its role is to store durable application state independently of the workflow engine and UI, ensuring that conversations, messages, and structured schema snapshots remain stable across reruns, failures, and restarts. It forms the product-data storage boundary and is intentionally separated from LangGraph checkpoint storage, which holds transient workflow state.
+
+The database layer consists of three main parts: the engine and session configuration in `db/engine.py`, the ORM model definitions in `db/models.py`, and the session-scoped repositories in `db/repositories.py`. The engine module provides the SQLAlchemy connection and session factory. The model layer defines the persistent entities: `Conversation` for session-level metadata, `Message` for ordered chat history and turn status, and `SchemaSnapshot` for versioned business-document snapshots. The repository layer encapsulates the database operations used by the rest of the application, such as creating conversations, appending messages, updating statuses, and retrieving the latest schema state.
+
+The system requires durable, auditable product state that is distinct from agent runtime state. For example, the conversation flow must preserve ordered user and assistant messages, support idempotent message submission through `client_message_id`, track whether a turn is still processing or has failed, and store structured document snapshots produced during planning. These are business-level facts and therefore belong in the relational database rather than in ephemeral workflow memory.
+
+The database layer is used primarily by the `ConversationManager`, which relies on repository methods to create and load conversations, append user and assistant messages, mark turn completion or failure, and persist updated schema snapshots. The rest of the system does not usually manipulate database rows directly; instead, the conversation layer acts as the main consumer of the database API. This keeps persistence concerns isolated from UI logic and workflow logic, while still allowing the full conversational flow to operate on a durable record of user interaction and extracted business data.
+
+## LLM Client and Invocation Logging
+
+The `LLMClient` layer is the abstraction boundary between VentureScope’s application logic and the underlying language-model providers. Its role is to provide a uniform interface for all model-based operations, such as free-text completion, structured extraction, tool-calling turns, grounded web search, and URL-content extraction. Higher-level modules such as the conversation graph, router, and planner depend on one stable interface rather than being coupled to provider-specific SDKs.
+
+The `LLMClient` protocol defines the contract for model interaction, while concrete implementations such as `OpenAIClient`, `GeminiClient`, and `FakeLLMClient` provide the actual behavior. The factory component in `llm/factory.py` selects the appropriate implementation based on runtime settings and wraps it in `LoggingLLMClient`. As a result, the rest of the system interacts with a single provider-neutral client regardless of whether the application is running with a real model, a grounding-oriented Gemini backend, or a deterministic fake client for tests.
+
+A key feature of this layer is invocation logging. `LoggingLLMClient` acts as a transparent decorator around the actual model client and records one structured log entry for each invocation. These logs include the method being called, model name, conversation ID, duration, token usage, error class, and sanitized previews of prompts and responses. Sensitive data such as API keys or bearer tokens is redacted, and large payloads are truncated. This allows the system to observe model behavior, measure usage, and diagnose failures without coupling logging logic to the application modules that make LLM calls.
+
+This layer is used by components such as the conversation graph, intake filtering, router logic, and planner-related search utilities. Those modules submit prompts or tool-call requests through the `LLMClient` interface, while the logging decorator captures each invocation as an observability event. In this way, the `LLMClient` layer serves both as the model-access gateway and as the observability boundary for all LLM-driven processing in the system.
