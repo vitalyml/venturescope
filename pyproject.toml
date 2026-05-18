@@ -27,6 +27,7 @@ matplotlib = "^3.10.9"
 scipy = "^1.17.1"
 seaborn = "^0.13.2"
 google-adk = "^1.33.0"
+simpleeval = "^1.0.7"
 
 [tool.poetry.group.dev.dependencies]
 ruff = "^0.11.5"
@@ -41,6 +42,7 @@ jupytext = "^1.19.1"
 nbstripout = "^0.9.1"
 nbdime = "^4.0.4"
 jupyter-collaboration = "^4.3.0"
+paramiko = "^5.0.0"
 
 [tool.poetry.scripts]
 venturescope = "venturescope.app:main"
