@@ -237,15 +237,15 @@ poetry.toml
 data/
 logs/
 tmp/
+notebooks/metrics/planner_search/archive/
+notebooks/metrics/end_to_end/archive/
+notebooks/metrics/router_eval_archive/
 *.log
 .sisyphus/
 .opencode/
 .playwright-mcp/
 range/
 debug_last_conversation.json
-
-# Local MCP servers / vendored tools
-/mcp_excalidraw/
 
 # Local Streamlit runtime logs from debug sessions
 .runtime/

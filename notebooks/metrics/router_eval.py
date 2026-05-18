@@ -5,6 +5,11 @@
 #     text_representation:
 #       extension: .py
 #       format_name: percent
+#       format_version: '1.3'
+#       jupytext_version: 1.19.1
+#   kernelspec:
+#     display_name: ''
+#     name: ''
 # ---
 
 # %% [markdown]
@@ -24,6 +29,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -59,14 +65,24 @@ from venturescope.router.models import (
 #     реальные модели: они только переключают `is_reasoning_model()` →
 #     `temperature=None`, `max_completion_tokens=4000`.
 
+# === Replay mode ===
+# Если задан `VENTURESCOPE_ROUTER_EVAL_LOAD_RUN_TS=20260513T154118Z`, eval-циклы
+# пропускаются и dataframes восстанавливаются из `data/router_eval_<ts>_*.json`.
+# Используется чтобы перерендерить outputs без новых LLM-вызовов (токены/время).
+LOAD_RUN_TS: str | None = os.environ.get("VENTURESCOPE_ROUTER_EVAL_LOAD_RUN_TS") or None
+
 settings = get_settings()
-if not settings.openai_api_key:
+if not LOAD_RUN_TS and not settings.openai_api_key:
     raise RuntimeError("OPENAI_API_KEY не задан в окружении")
 
 # Оба LLMClient'а одинаковые (как в проде: intake и router идут на один
-# `settings.openai_model`).
-intake_llm = build_llm(settings)
-router_llm = build_llm(settings)
+# `settings.openai_model`). В replay-режиме не нужны — eval-циклы не вызываются.
+if LOAD_RUN_TS:
+    intake_llm = None
+    router_llm = None
+else:
+    intake_llm = build_llm(settings)
+    router_llm = build_llm(settings)
 
 
 def _git_commit() -> str:
@@ -80,11 +96,15 @@ def _git_commit() -> str:
 
 RUN_TS = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 GIT_COMMIT = _git_commit()
-print(f"date                  : {RUN_TS}")
-print(f"API model (real)      : {settings.openai_model}    ← settings.openai_model, реальный OpenAI вызов")
-print(f"agent_model flag      : {DEFAULT_AGENT_MODEL}    ← router/config.py, переключает is_reasoning_model")
-print(f"classifier_model flag : {DEFAULT_CLASSIFIER_MODEL}  ← декларативно, в API не уходит")
-print(f"git commit            : {GIT_COMMIT}")
+if LOAD_RUN_TS:
+    print(f"REPLAY mode           : loading run {LOAD_RUN_TS} from data/router_eval_{LOAD_RUN_TS}_*.json")
+    print("                        (no LLM calls; metrics recomputed from cached rows)")
+else:
+    print(f"date                  : {RUN_TS}")
+    print(f"API model (real)      : {settings.openai_model}    ← settings.openai_model, реальный OpenAI вызов")
+    print(f"agent_model flag      : {DEFAULT_AGENT_MODEL}    ← router/config.py, переключает is_reasoning_model")
+    print(f"classifier_model flag : {DEFAULT_CLASSIFIER_MODEL}  ← декларативно, в API не уходит")
+    print(f"git commit            : {GIT_COMMIT}")
 
 # %%
 _NB_DIR = Path(__file__).parent if "__file__" in globals() else Path.cwd()
@@ -92,16 +112,31 @@ DATA_DIR = _NB_DIR / "data"
 DATA_DIR.mkdir(exist_ok=True)
 
 # Один timestamp для всех артефактов прогона — чтобы файлы трёх секций
-# группировались по одному префиксу.
-RUN_FILE_TS = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+# группировались по одному префиксу. В replay-режиме переиспользуем ts
+# загружаемого прогона.
+RUN_FILE_TS = LOAD_RUN_TS or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
 def _save_section(section_name: str, payload: dict) -> Path:
-    """Сохраняет JSON для одной секции в `data/router_eval_<ts>_<section>.json`."""
+    """Сохраняет JSON для одной секции в `data/router_eval_<ts>_<section>.json`.
+
+    В replay-режиме (LOAD_RUN_TS) — no-op: возвращает существующий путь без
+    перезаписи, чтобы не затирать кэш исходного прогона.
+    """
     out_path = DATA_DIR / f"router_eval_{RUN_FILE_TS}_{section_name}.json"
+    if LOAD_RUN_TS:
+        return out_path
     with out_path.open("w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
     return out_path
+
+
+def _load_section(section_name: str) -> dict:
+    """Replay-режим: читает ранее сохранённый payload секции."""
+    assert LOAD_RUN_TS, "_load_section called outside replay mode"
+    path = DATA_DIR / f"router_eval_{LOAD_RUN_TS}_{section_name}.json"
+    with path.open(encoding="utf-8") as f:
+        return json.load(f)
 
 PROFILES = [
     "marketplace_platform",
@@ -312,17 +347,20 @@ EVAL_OFFTOPIC: list[dict[str, Any]] = [
 # минуты. После выполнения ячейка покажет таблицу `predicted vs golden`.
 
 # %%
-intake_rows: list[dict[str, Any]] = []
-for case in tqdm(EVAL_OFFTOPIC, desc="intake"):
-    predicted = is_off_topic_message(case["text"], intake_llm)
-    intake_rows.append(
-        {
-            "id": case["id"],
-            "golden_off_topic": case["golden_off_topic"],
-            "predicted_off_topic": predicted,
-            "correct": predicted == case["golden_off_topic"],
-        }
-    )
+if LOAD_RUN_TS:
+    intake_rows = _load_section("intake")["rows"]
+else:
+    intake_rows = []
+    for case in tqdm(EVAL_OFFTOPIC, desc="intake"):
+        predicted = is_off_topic_message(case["text"], intake_llm)
+        intake_rows.append(
+            {
+                "id": case["id"],
+                "golden_off_topic": case["golden_off_topic"],
+                "predicted_off_topic": predicted,
+                "correct": predicted == case["golden_off_topic"],
+            }
+        )
 intake_df = pd.DataFrame(intake_rows)
 intake_df
 
@@ -459,43 +497,49 @@ def run_router_once(idea: str) -> RouterResult | None:
 # Занимает 3-7 минут (зависит от модели и нагрузки API).
 
 # %%
-profile_rows: list[dict[str, Any]] = []
-for case in tqdm(EVAL_PROFILES, desc="profile"):
-    result = run_router_once(case["idea"])
-    distribution = result.all_profile_probabilities if result else {}
-    predicted = (
-        result.selected_profiles[0].profile_name
-        if (result and result.selected_profiles)
-        else None
-    )
-    # agent_self_score — это словесная самооценка агента (top-1 score из
-    # classify-tool, 0-100). Это **не** настоящая LLM-probability и не
-    # калиброванное число — просто что агент сам "сказал" про себя.
-    # Подробнее в Ограничениях и в `docs/adr/0004-drop-classifier-logprobs.md`.
-    agent_self_score = (
-        result.agent_confidence
-        if (result and result.agent_confidence is not None)
-        else (max(distribution.values()) if distribution else None)
-    )
-    dialogue = (
-        [turn.model_dump(mode="json") for turn in result.dialogue]
-        if (result and result.dialogue)
-        else []
-    )
-    profile_rows.append(
-        {
-            "id": case["id"],
-            "idea": case["idea"],
-            "golden": case["golden_profile"],
-            "predicted": predicted,
-            "correct": predicted == case["golden_profile"],
-            "agent_self_score": agent_self_score,
-            "distribution": dict(distribution),
-            "resolution": result.resolution.value if result else None,
-            "ask_count": sum(1 for t in dialogue if t.get("role") == "router" and t.get("question_kind")),
-            "dialogue": dialogue,
-        }
-    )
+LOAD_RUN_TS = "20260513T154118Z"  # None = реальный прогон; иначе ts из data/
+
+# %%
+if LOAD_RUN_TS:
+    profile_rows = _load_section("profile")["rows"]
+else:
+    profile_rows = []
+    for case in tqdm(EVAL_PROFILES, desc="profile"):
+        result = run_router_once(case["idea"])
+        distribution = result.all_profile_probabilities if result else {}
+        predicted = (
+            result.selected_profiles[0].profile_name
+            if (result and result.selected_profiles)
+            else None
+        )
+        # agent_self_score — это словесная самооценка агента (top-1 score из
+        # classify-tool, 0-100). Это **не** настоящая LLM-probability и не
+        # калиброванное число — просто что агент сам "сказал" про себя.
+        # Подробнее в Ограничениях и в `docs/adr/0004-drop-classifier-logprobs.md`.
+        agent_self_score = (
+            result.agent_confidence
+            if (result and result.agent_confidence is not None)
+            else (max(distribution.values()) if distribution else None)
+        )
+        dialogue = (
+            [turn.model_dump(mode="json") for turn in result.dialogue]
+            if (result and result.dialogue)
+            else []
+        )
+        profile_rows.append(
+            {
+                "id": case["id"],
+                "idea": case["idea"],
+                "golden": case["golden_profile"],
+                "predicted": predicted,
+                "correct": predicted == case["golden_profile"],
+                "agent_self_score": agent_self_score,
+                "distribution": dict(distribution),
+                "resolution": result.resolution.value if result else None,
+                "ask_count": sum(1 for t in dialogue if t.get("role") == "router" and t.get("question_kind")),
+                "dialogue": dialogue,
+            }
+        )
 profile_df = pd.DataFrame(profile_rows)
 profile_df[["id", "golden", "predicted", "correct", "agent_self_score"]]
 
@@ -678,23 +722,30 @@ def first_question_full(idea: str) -> tuple[QuestionKind | None, str | None, lis
     return None, None, []
 
 
-question_rows: list[dict[str, Any]] = []
-for case in tqdm(EVAL_QUESTIONS, desc="question"):
-    predicted_kind, question_text, question_options = first_question_full(case["idea"])
-    question_rows.append(
-        {
-            "id": case["id"],
-            "idea": case["idea"],
-            "golden_question_kind": case["golden_question_kind"].value,
-            "predicted_question_kind": predicted_kind.value if predicted_kind else None,
-            "asked": predicted_kind is not None,
-            "correct": (
-                predicted_kind == case["golden_question_kind"] if predicted_kind else False
-            ),
-            "first_question_text": question_text,
-            "first_question_options": question_options,
-        }
-    )
+# %%
+LOAD_RUN_TS = "20260513T154118Z"  # None = реальный прогон; иначе ts из data/
+
+# %%
+if LOAD_RUN_TS:
+    question_rows = _load_section("question")["rows"]
+else:
+    question_rows = []
+    for case in tqdm(EVAL_QUESTIONS, desc="question"):
+        predicted_kind, question_text, question_options = first_question_full(case["idea"])
+        question_rows.append(
+            {
+                "id": case["id"],
+                "idea": case["idea"],
+                "golden_question_kind": case["golden_question_kind"].value,
+                "predicted_question_kind": predicted_kind.value if predicted_kind else None,
+                "asked": predicted_kind is not None,
+                "correct": (
+                    predicted_kind == case["golden_question_kind"] if predicted_kind else False
+                ),
+                "first_question_text": question_text,
+                "first_question_options": question_options,
+            }
+        )
 question_df = pd.DataFrame(question_rows)
 question_df
 
