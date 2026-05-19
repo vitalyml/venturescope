@@ -1,0 +1,17 @@
+{
+  "events": [
+    "🧠 planning step 1",
+    "✅ finishing turn"
+  ],
+  "iterations": [
+    {
+      "decision_action": "finish",
+      "decision_target": null,
+      "iterations": 1,
+      "last_calculation_status": null,
+      "notes_count": 0,
+      "status": "done"
+    }
+  ],
+  "scenario": "llm_failure"
+}

@@ -4,6 +4,7 @@ import contextvars
 import re
 import warnings
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, Literal, cast
 
@@ -33,7 +34,7 @@ from .acquisition import (
     merge_component_evidence,
     next_acquisition_task,
 )
-from .config import get_planner_settings
+from .config import PlannerSettings, get_planner_settings
 from .decompose import build_dynamic_recipes, generate_decomposition
 from .lightpanda import LightpandaError, LightpandaNotInstalledError
 from .prompts import (
@@ -100,6 +101,13 @@ _MONETARY_LEAF_PATHS: frozenset[str] = frozenset(
 )
 
 
+class _IterationEarlyExit:
+    __slots__ = ("state",)
+
+    def __init__(self, state: dict[str, Any]) -> None:
+        self.state = state
+
+
 @lru_cache(maxsize=1)
 def _llm() -> LLMClient:
     app_settings = get_app_settings()
@@ -111,6 +119,28 @@ def _llm() -> LLMClient:
             timeout_s=planner_settings.llm_timeout_s,
         ),
     )
+
+
+def _enter_iteration(state: State) -> State | _IterationEarlyExit:
+    settings = get_planner_settings()
+    iters = state["iterations"] + 1
+    state["iterations"] = iters
+
+    _emit_event(f"🧠 planning step {iters}")
+
+    if state.get("status") == "aborted":
+        decision = PlannerDecision(action="finish", reasoning="Planner already aborted.")
+        return _IterationEarlyExit({"decision": decision, "iterations": iters, "status": "aborted"})
+
+    if iters > settings.max_iters:
+        log.info("max_iters reached → finishing")
+        decision = PlannerDecision(
+            action="finish",
+            reasoning=f"Iteration cap {settings.max_iters} reached.",
+        )
+        return _IterationEarlyExit({"decision": decision, "iterations": iters, "status": "running"})
+
+    return state
 
 
 def _search() -> SearchProtocol:
@@ -732,6 +762,12 @@ def _adjust_calculation_decision(state: State, decision: PlannerDecision) -> Pla
     return decision
 
 
+def _apply_calculator_policy(state: State, decision: PlannerDecision) -> PlannerDecision:
+    """Pure-delegation wrapper; `decision_origin` gating is deferred to Stage 7."""
+
+    return _adjust_calculation_decision(state, decision)
+
+
 def _redirect_premature_ask_for_web_field(
     state: State,
     recipes: Mapping[str, FieldAcquisition],
@@ -843,49 +879,32 @@ def _redirect_derived_direct_decision(
     return _decision_from_acquisition_task(task)
 
 
-def plan_node(state: State) -> dict[str, Any]:
-    settings = get_planner_settings()
-    iters = state["iterations"] + 1
+def _normalize_decision(
+    state: State,
+    recipes: Mapping[str, FieldAcquisition],
+    decision: PlannerDecision,
+) -> PlannerDecision:
+    """Compose the two LLM-decision redirects in their canonical order.
 
-    _emit_event(f"🧠 planning step {iters}")
+    Order is parity-sensitive: derived→direct redirect runs first so that any
+    aggregate→component rewrite is in place before the premature-ask→search
+    redirect inspects ``decision.target_field``.
+    """
+    decision = _redirect_derived_direct_decision(state, recipes, decision)
+    decision = _redirect_premature_ask_for_web_field(state, recipes, decision)
+    return decision
 
-    if state.get("status") == "aborted":
-        decision = PlannerDecision(action="finish", reasoning="Planner already aborted.")
-        return {"decision": decision, "iterations": iters, "status": "aborted"}
 
-    if iters > settings.max_iters:
-        log.info("max_iters reached → finishing")
-        decision = PlannerDecision(
-            action="finish",
-            reasoning=f"Iteration cap {settings.max_iters} reached.",
-        )
-        return {"decision": decision, "iterations": iters, "status": "running"}
+@dataclass
+class _PreparedSchema:
+    dynamic_decomps: dict[str, list[dict[str, Any]]]
+    all_recipes: dict[str, FieldAcquisition]
+    schema_dict: dict[str, Any]
+    schema_changed: bool
+    planning_state: State
 
-    if _needs_region_question(state):
-        decision = PlannerDecision(
-            action="ask_user",
-            target_field=_REGION_FIELD,
-            user_question=(
-                "Where is this business based? (Country or region — "
-                "this anchors all the searches and currency defaults.)"
-            ),
-            reasoning="Confirm region before any value lookups so searches use the right market.",
-            suggested_answers=[],
-        )
-        return {"decision": decision, "iterations": iters, "status": "running"}
 
-    if _needs_currency_question(state):
-        decision = PlannerDecision(
-            action="ask_user",
-            target_field=_CURRENCY_FIELD,
-            user_question=(
-                "What reporting currency should I use for this business? (e.g. USD, EUR, RUB)"
-            ),
-            reasoning="Confirm reporting currency before any value lookups.",
-            suggested_answers=_currency_suggestions_for(state["idea"].location),
-        )
-        return {"decision": decision, "iterations": iters, "status": "running"}
-
+def _prepare_schema(state: State) -> _PreparedSchema:
     dynamic_decomps: dict[str, list[dict[str, Any]]] = dict(
         state.get("dynamic_decompositions") or {}
     )
@@ -915,181 +934,51 @@ def plan_node(state: State) -> dict[str, Any]:
         schema_dict = state["schema"]
     schema_changed = schema_dict != state["schema"]
     planning_state = cast(State, cast(object, {**state, "schema": schema_dict}))
-
-    if (
-        _profile_has_calculator(state.get("profile_name"))
-        and state.get("calculation_attempts", 0) >= settings.max_calculation_attempts
-        and state.get("last_calculation_status") in {CalculatorRunStatus.BLOCKED.value, "ERROR"}
-    ):
-        decision = PlannerDecision(
-            action="finish",
-            reasoning=f"Calculation cap {settings.max_calculation_attempts} reached.",
-        )
-        out: dict[str, Any] = {"decision": decision, "iterations": iters, "status": "aborted"}
-        if schema_changed:
-            out["schema"] = schema_dict
-        return out
-
-    if _profile_has_calculator(state.get("profile_name")) and _successful_calculation_current(
-        planning_state
-    ):
-        decision = PlannerDecision(
-            action="finish",
-            reasoning="Deterministic calculator completed successfully.",
-        )
-        out = {"decision": decision, "iterations": iters, "status": "running"}
-        if schema_changed:
-            out["schema"] = schema_dict
-        return out
-
-    acquisition_task = None
-    if state.get("last_calculation_status") == CalculatorRunStatus.BLOCKED.value:
-        acquisition_task = next_acquisition_task(
-            recipes=all_recipes,
-            schema_dict=schema_dict,
-            attempts=state["attempts"],
-            idea=state["idea"],
-            last_calculation_errors=state.get("last_calculation_errors", []),
-            max_attempts_per_field=settings.max_attempts_per_field,
-        )
-        if acquisition_task is None:
-            # No static recipe covers the blocked field — try dynamic decomposition.
-            blocked_path = _first_blocked_field_without_recipe(
-                state.get("last_calculation_errors", []), all_recipes
-            )
-            if blocked_path and blocked_path not in dynamic_decomps:
-                specs = generate_decomposition(blocked_path, state["idea"], _llm())
-                # Store even empty specs as sentinel to prevent retrying on next iteration.
-                dynamic_decomps = {**dynamic_decomps, blocked_path: specs or []}
-                if specs:
-                    all_recipes = build_dynamic_recipes(
-                        dynamic_decomps,
-                        state.get("static_field_acquisition") or {},
-                    )
-            if blocked_path and blocked_path in dynamic_decomps:
-                acquisition_task = next_acquisition_task(
-                    recipes=all_recipes,
-                    schema_dict=schema_dict,
-                    attempts=state["attempts"],
-                    idea=state["idea"],
-                    last_calculation_errors=state.get("last_calculation_errors", []),
-                    max_attempts_per_field=settings.max_attempts_per_field,
-                    only_field=blocked_path,
-                )
-
-    if acquisition_task is not None:
-        decision = _decision_from_acquisition_task(acquisition_task)
-        decision = _adjust_calculation_decision(planning_state, decision)
-        out = {"decision": decision, "iterations": iters, "status": "running"}
-        if schema_changed:
-            out["schema"] = schema_dict
-        if dynamic_decomps != (state.get("dynamic_decompositions") or {}):
-            out["dynamic_decompositions"] = dynamic_decomps
-        return out
-
-    # Use a local alias so the rest of plan_node stays readable.
-    recipes = all_recipes
-
-    auto_finish_ok = True
-    for path, leaf in iter_schema_leaves(schema_dict):
-        if is_derived_field(path, recipes):
-            continue
-        src = field_source(path)
-        leaf_value = leaf.get("value") if isinstance(leaf, dict) else None
-        if src in ("web", "either") and leaf_value is None:
-            auto_finish_ok = False
-            break
-        if src == "user" and leaf_value is None and not state["attempts"].get(path):
-            auto_finish_ok = False
-            break
-
-    missing = missing_leaves(schema_dict)
-    actionable_missing = actionable_missing_fields(missing, recipes)
-    open_acquisition_tasks = acquisition_task_summary(recipes, schema_dict)
-    if not actionable_missing and open_acquisition_tasks:
-        acquisition_task = next_acquisition_task(
-            recipes=recipes,
-            schema_dict=schema_dict,
-            attempts=state["attempts"],
-            idea=state["idea"],
-            last_calculation_errors=state.get("last_calculation_errors", []),
-            max_attempts_per_field=settings.max_attempts_per_field,
-        )
-        if acquisition_task is not None:
-            decision = _decision_from_acquisition_task(acquisition_task)
-            decision = _adjust_calculation_decision(planning_state, decision)
-            out = {"decision": decision, "iterations": iters, "status": "running"}
-            if schema_changed:
-                out["schema"] = schema_dict
-            return out
-
-    if auto_finish_ok and not actionable_missing and not open_acquisition_tasks:
-        decision = PlannerDecision(
-            action="finish",
-            reasoning="All raw inputs collected.",
-        )
-        decision = _adjust_calculation_decision(planning_state, decision)
-        out = {"decision": decision, "iterations": iters, "status": "running"}
-        if schema_changed:
-            out["schema"] = schema_dict
-        return out
-
-    system, user = planner_prompt(
-        idea=state["idea"],
+    return _PreparedSchema(
+        dynamic_decomps=dynamic_decomps,
+        all_recipes=all_recipes,
         schema_dict=schema_dict,
-        attempts=state["attempts"],
-        notes=state["notes"],
-        iterations=iters,
-        max_iters=settings.max_iters,
-        field_sources=_field_sources(schema_dict, recipes),
-        missing=actionable_missing,
-        acquisition_tasks=open_acquisition_tasks,
-        profile_name=state.get("profile_name", ""),
-        terminology=state.get("terminology", {}),
-        critical_parameters=state.get("critical_parameters", []),
-        last_calculation_status=state.get("last_calculation_status"),
-        last_calculation_errors=state.get("last_calculation_errors", []),
-        composite_fields=list(
-            _requires_components_paths(state.get("static_field_acquisition") or {})
-        ),
+        schema_changed=schema_changed,
+        planning_state=planning_state,
     )
 
-    llm_failed = False
-    try:
-        decision = _llm().structured(system, user, schema=PlannerDecision, temperature=0.0)
-    except (LLMInvalidOutputError, LLMTimeoutError, LLMError, ValidationError, ValueError) as e:
-        log.bind(**{"error_class": type(e).__name__}).warning(
-            "planner structured-output failure: %s — finishing" % e  # noqa: UP031
-        )
-        decision = PlannerDecision(
-            action="finish",
-            reasoning=f"Planner output invalid: {e}",
-        )
-        llm_failed = True
 
-    # If LLM targeted a requires-components field without an existing decomposition,
-    # generate one now so _redirect_derived_direct_decision can route to components.
-    if (
-        decision.action in {"search", "ask_user"}
-        and decision.target_field
-        and decision.target_component is None
-        and decision.target_field
-        in _requires_components_paths(state.get("static_field_acquisition") or {})
-        and decision.target_field not in dynamic_decomps
-    ):
-        specs = generate_decomposition(decision.target_field, state["idea"], _llm())
-        # Store even empty specs as sentinel to prevent retrying on next iteration.
-        dynamic_decomps = {**dynamic_decomps, decision.target_field: specs or []}
-        if specs:
-            all_recipes = build_dynamic_recipes(
-                dynamic_decomps,
-                state.get("static_field_acquisition") or {},
-            )
-            recipes = all_recipes
+@dataclass
+class _AcquisitionEarlyReturn:
+    state_delta: dict[str, Any]
 
-    decision = _redirect_derived_direct_decision(planning_state, recipes, decision)
-    decision = _redirect_premature_ask_for_web_field(planning_state, recipes, decision)
 
+@dataclass
+class _RetryEarlyReturn:
+    state_delta: dict[str, Any]
+
+
+def _apply_retry_policy(
+    state: State,
+    decision: PlannerDecision,
+    *,
+    recipes: Mapping[str, FieldAcquisition],
+    settings: PlannerSettings,
+    iters: int,
+    schema_changed: bool,
+    schema_dict: dict[str, Any],
+    planning_state: State,
+) -> PlannerDecision | _RetryEarlyReturn:
+    """Apply per-field retry caps for search and ask_user actions.
+
+    Mirrors HEAD ``plan_node`` retry-cap regions verbatim:
+
+    * Search retry cap (action=="search"): when prior search attempts for the
+      same ``(target_field, target_component)`` hit ``max_attempts_per_field``
+      OR the new ``search_query`` duplicates a prior query, rewrite the
+      decision. If ``target_component`` is set, fall through to the next
+      acquisition task for that field (or ``reflect`` if none); otherwise
+      switch to a direct ``ask_user``.
+    * Ask-user retry cap (action=="ask_user"): when prior ask_user attempts hit
+      the cap, rewrite to ``finish`` (carrying the cap reasoning), apply the
+      calculator policy adjustment, log, and return an ``_RetryEarlyReturn``
+      whose ``state_delta`` matches HEAD's aborted shape exactly.
+    """
     if decision.action == "search" and decision.target_field:
         same = [
             a
@@ -1167,15 +1056,268 @@ def plan_node(state: State) -> dict[str, Any]:
                     "reasoning": decision.reasoning,
                 }
             ).info(f"[{iters}] plan → {decision.action} | {decision.reasoning}")
-            out = {"decision": decision, "iterations": iters, "status": "aborted"}
+            out: dict[str, Any] = {
+                "decision": decision,
+                "iterations": iters,
+                "status": "aborted",
+            }
             if schema_changed:
                 out["schema"] = schema_dict
-            return out
+            return _RetryEarlyReturn(state_delta=out)
 
-    # When the LLM call itself failed, do not redirect "finish" to "reflect" — reflect
-    # also requires LLM and would produce an identical failure, creating an infinite loop.
-    if not llm_failed:
+    return decision
+
+
+def _acquisition_decision(
+    state: State,
+    prepared: _PreparedSchema,
+    settings: PlannerSettings,
+    iters: int,
+) -> _AcquisitionEarlyReturn | None:
+    """Deterministic pre-LLM acquisition decision region.
+
+    May mutate ``prepared.dynamic_decomps`` and ``prepared.all_recipes`` so that
+    on-the-fly decomposition built for a blocked field propagates to the
+    LLM-path fall-through when ``next_acquisition_task`` returns ``None`` for
+    the blocked path.
+
+    Returns ``_AcquisitionEarlyReturn`` with a state delta when an early
+    deterministic return is warranted; otherwise ``None`` to continue to the
+    LLM path.
+    """
+    schema_dict = prepared.schema_dict
+    schema_changed = prepared.schema_changed
+    planning_state = prepared.planning_state
+
+    if (
+        _profile_has_calculator(state.get("profile_name"))
+        and state.get("calculation_attempts", 0) >= settings.max_calculation_attempts
+        and state.get("last_calculation_status") in {CalculatorRunStatus.BLOCKED.value, "ERROR"}
+    ):
+        decision = PlannerDecision(
+            action="finish",
+            reasoning=f"Calculation cap {settings.max_calculation_attempts} reached.",
+        )
+        out: dict[str, Any] = {"decision": decision, "iterations": iters, "status": "aborted"}
+        if schema_changed:
+            out["schema"] = schema_dict
+        return _AcquisitionEarlyReturn(state_delta=out)
+
+    if _profile_has_calculator(state.get("profile_name")) and _successful_calculation_current(
+        planning_state
+    ):
+        decision = PlannerDecision(
+            action="finish",
+            reasoning="Deterministic calculator completed successfully.",
+        )
+        out = {"decision": decision, "iterations": iters, "status": "running"}
+        if schema_changed:
+            out["schema"] = schema_dict
+        return _AcquisitionEarlyReturn(state_delta=out)
+
+    acquisition_task = None
+    if state.get("last_calculation_status") == CalculatorRunStatus.BLOCKED.value:
+        acquisition_task = next_acquisition_task(
+            recipes=prepared.all_recipes,
+            schema_dict=schema_dict,
+            attempts=state["attempts"],
+            idea=state["idea"],
+            last_calculation_errors=state.get("last_calculation_errors", []),
+            max_attempts_per_field=settings.max_attempts_per_field,
+        )
+        if acquisition_task is None:
+            # No static recipe covers the blocked field — try dynamic decomposition.
+            blocked_path = _first_blocked_field_without_recipe(
+                state.get("last_calculation_errors", []), prepared.all_recipes
+            )
+            if blocked_path and blocked_path not in prepared.dynamic_decomps:
+                specs = generate_decomposition(blocked_path, state["idea"], _llm())
+                # Store even empty specs as sentinel to prevent retrying on next iteration.
+                prepared.dynamic_decomps = {
+                    **prepared.dynamic_decomps,
+                    blocked_path: specs or [],
+                }
+                if specs:
+                    prepared.all_recipes = build_dynamic_recipes(
+                        prepared.dynamic_decomps,
+                        state.get("static_field_acquisition") or {},
+                    )
+            if blocked_path and blocked_path in prepared.dynamic_decomps:
+                acquisition_task = next_acquisition_task(
+                    recipes=prepared.all_recipes,
+                    schema_dict=schema_dict,
+                    attempts=state["attempts"],
+                    idea=state["idea"],
+                    last_calculation_errors=state.get("last_calculation_errors", []),
+                    max_attempts_per_field=settings.max_attempts_per_field,
+                    only_field=blocked_path,
+                )
+
+    if acquisition_task is not None:
+        decision = _decision_from_acquisition_task(acquisition_task)
         decision = _adjust_calculation_decision(planning_state, decision)
+        out = {"decision": decision, "iterations": iters, "status": "running"}
+        if schema_changed:
+            out["schema"] = schema_dict
+        if prepared.dynamic_decomps != (state.get("dynamic_decompositions") or {}):
+            out["dynamic_decompositions"] = prepared.dynamic_decomps
+        return _AcquisitionEarlyReturn(state_delta=out)
+
+    recipes = prepared.all_recipes
+
+    auto_finish_ok = True
+    for path, leaf in iter_schema_leaves(schema_dict):
+        if is_derived_field(path, recipes):
+            continue
+        src = field_source(path)
+        leaf_value = leaf.get("value") if isinstance(leaf, dict) else None
+        if src in ("web", "either") and leaf_value is None:
+            auto_finish_ok = False
+            break
+        if src == "user" and leaf_value is None and not state["attempts"].get(path):
+            auto_finish_ok = False
+            break
+
+    missing = missing_leaves(schema_dict)
+    actionable_missing = actionable_missing_fields(missing, recipes)
+    open_acquisition_tasks = acquisition_task_summary(recipes, schema_dict)
+    if not actionable_missing and open_acquisition_tasks:
+        acquisition_task = next_acquisition_task(
+            recipes=recipes,
+            schema_dict=schema_dict,
+            attempts=state["attempts"],
+            idea=state["idea"],
+            last_calculation_errors=state.get("last_calculation_errors", []),
+            max_attempts_per_field=settings.max_attempts_per_field,
+        )
+        if acquisition_task is not None:
+            decision = _decision_from_acquisition_task(acquisition_task)
+            decision = _adjust_calculation_decision(planning_state, decision)
+            out = {"decision": decision, "iterations": iters, "status": "running"}
+            if schema_changed:
+                out["schema"] = schema_dict
+            return _AcquisitionEarlyReturn(state_delta=out)
+
+    if auto_finish_ok and not actionable_missing and not open_acquisition_tasks:
+        decision = PlannerDecision(
+            action="finish",
+            reasoning="All raw inputs collected.",
+        )
+        decision = _adjust_calculation_decision(planning_state, decision)
+        out = {"decision": decision, "iterations": iters, "status": "running"}
+        if schema_changed:
+            out["schema"] = schema_dict
+        return _AcquisitionEarlyReturn(state_delta=out)
+
+    return None
+
+
+def plan_node(state: State) -> State:
+    settings = get_planner_settings()
+    iters = state["iterations"]
+
+    dynamic_decomps = dict(state.get("dynamic_decompositions") or {})
+    all_recipes = build_dynamic_recipes(
+        dynamic_decomps, state.get("static_field_acquisition") or {}
+    )
+    schema_dict = state["schema"]
+    recipes = all_recipes
+    actionable_missing = actionable_missing_fields(missing_leaves(schema_dict), recipes)
+    open_acquisition_tasks = acquisition_task_summary(recipes, schema_dict)
+
+    system, user = planner_prompt(
+        idea=state["idea"],
+        schema_dict=schema_dict,
+        attempts=state["attempts"],
+        notes=state["notes"],
+        iterations=iters,
+        max_iters=settings.max_iters,
+        field_sources=_field_sources(schema_dict, recipes),
+        missing=actionable_missing,
+        acquisition_tasks=open_acquisition_tasks,
+        profile_name=state.get("profile_name", ""),
+        terminology=state.get("terminology", {}),
+        critical_parameters=state.get("critical_parameters", []),
+        last_calculation_status=state.get("last_calculation_status"),
+        last_calculation_errors=state.get("last_calculation_errors", []),
+        composite_fields=list(
+            _requires_components_paths(state.get("static_field_acquisition") or {})
+        ),
+    )
+
+    try:
+        decision = _llm().structured(system, user, schema=PlannerDecision, temperature=0.0)
+        state["decision"] = decision
+        state["decision_origin"] = "llm"
+    except (LLMInvalidOutputError, LLMTimeoutError, LLMError, ValidationError, ValueError) as e:
+        log.bind(**{"error_class": type(e).__name__}).warning(
+            "planner structured-output failure: %s — finishing" % e  # noqa: UP031
+        )
+        decision = PlannerDecision(
+            action="finish",
+            reasoning=f"Planner output invalid: {e}",
+        )
+        state["decision"] = decision
+        state["decision_origin"] = "llm_error"
+
+    # If LLM targeted a requires-components field without an existing decomposition,
+    # generate one now so _redirect_derived_direct_decision can route to components.
+    if (
+        decision.action in {"search", "ask_user"}
+        and decision.target_field
+        and decision.target_component is None
+        and decision.target_field
+        in _requires_components_paths(state.get("static_field_acquisition") or {})
+        and decision.target_field not in dynamic_decomps
+    ):
+        specs = generate_decomposition(decision.target_field, state["idea"], _llm())
+        # Store even empty specs as sentinel to prevent retrying on next iteration.
+        dynamic_decomps = {**dynamic_decomps, decision.target_field: specs or []}
+
+    state["dynamic_decompositions"] = dynamic_decomps
+    return state
+
+
+def decision_policy_node(state: State) -> State:
+    decision_origin = state.get("decision_origin")
+    assert decision_origin is not None
+    decision = state.get("decision")
+    assert decision is not None
+
+    settings = get_planner_settings()
+    iters = state["iterations"]
+    dynamic_decomps = dict(state.get("dynamic_decompositions") or {})
+    all_recipes = build_dynamic_recipes(
+        dynamic_decomps, state.get("static_field_acquisition") or {}
+    )
+    schema_dict = state["schema"]
+    schema_changed = False
+    planning_state = state
+
+    if decision_origin == "llm":
+        decision = _normalize_decision(planning_state, all_recipes, decision)
+
+    if decision_origin in {"deterministic", "llm"}:
+        retry_result = _apply_retry_policy(
+            state,
+            decision,
+            recipes=all_recipes,
+            settings=settings,
+            iters=iters,
+            schema_changed=schema_changed,
+            schema_dict=schema_dict,
+            planning_state=planning_state,
+        )
+        if isinstance(retry_result, _RetryEarlyReturn):
+            cast(dict[str, Any], cast(object, state)).update(retry_result.state_delta)
+            return state
+        decision = retry_result
+
+    if decision_origin == "llm":
+        decision = _apply_calculator_policy(planning_state, decision)
+
+    state["decision"] = decision
+    state["normalized_target"] = decision.target_field
     log.bind(
         **{
             "iteration": iters,
@@ -1184,12 +1326,9 @@ def plan_node(state: State) -> dict[str, Any]:
         }
     ).info("[%d] plan → %s | %s" % (iters, decision.action, decision.reasoning))  # noqa: UP031
     _emit_decision_event(decision)
-    out = {"decision": decision, "iterations": iters, "status": "running"}
-    if schema_changed:
-        out["schema"] = schema_dict
-    if dynamic_decomps != (state.get("dynamic_decompositions") or {}):
-        out["dynamic_decompositions"] = dynamic_decomps
-    return out
+    state["iterations"] = iters
+    state["status"] = "running"
+    return state
 
 
 def _emit_decision_event(decision: PlannerDecision) -> None:
@@ -1282,6 +1421,35 @@ def _currency_suggestions_for(location: str | None) -> list[str]:
         if key in _REGION_CURRENCY_SUGGESTIONS:
             return list(_REGION_CURRENCY_SUGGESTIONS[key])
     return ["USD", "EUR", "RUB", "GBP"]
+
+
+def _region_decision(state: State) -> PlannerDecision | None:
+    if not _needs_region_question(state):
+        return None
+    return PlannerDecision(
+        action="ask_user",
+        target_field=_REGION_FIELD,
+        user_question=(
+            "Where is this business based? (Country or region — "
+            "this anchors all the searches and currency defaults.)"
+        ),
+        reasoning="Confirm region before any value lookups so searches use the right market.",
+        suggested_answers=[],
+    )
+
+
+def _currency_decision(state: State) -> PlannerDecision | None:
+    if not _needs_currency_question(state):
+        return None
+    return PlannerDecision(
+        action="ask_user",
+        target_field=_CURRENCY_FIELD,
+        user_question=(
+            "What reporting currency should I use for this business? (e.g. USD, EUR, RUB)"
+        ),
+        reasoning="Confirm reporting currency before any value lookups.",
+        suggested_answers=_currency_suggestions_for(state["idea"].location),
+    )
 
 
 def _needs_region_question(state: State) -> bool:
@@ -1463,6 +1631,7 @@ def search_node(state: State) -> dict[str, Any]:
     decision = state["decision"]
     assert decision and decision.target_field and decision.search_query
     target = decision.target_field
+    attempt_target = state.get("normalized_target") or target
     location = state["idea"].location
 
     prior_queries = {
@@ -1502,11 +1671,11 @@ def search_node(state: State) -> dict[str, Any]:
         attempts = dict(state["attempts"])
         _record(
             attempts,
-            target,
+            attempt_target,
             Attempt(
                 iteration=state["iterations"],
                 action="search",
-                target_field=target,
+                target_field=attempt_target,
                 target_component=decision.target_component,
                 query_or_question=decision.search_query,
                 outcome="no_data",
@@ -1521,11 +1690,11 @@ def search_node(state: State) -> dict[str, Any]:
         attempts = dict(state["attempts"])
         _record(
             attempts,
-            target,
+            attempt_target,
             Attempt(
                 iteration=state["iterations"],
                 action="search",
-                target_field=target,
+                target_field=attempt_target,
                 target_component=decision.target_component,
                 query_or_question=decision.search_query,
                 outcome="no_data",
@@ -1658,6 +1827,7 @@ def observe_node(state: State) -> dict[str, Any]:
         query_or_question=decision.search_query,
         target_component=decision.target_component,
         source_urls=_collect_source_urls(evidence, obs),
+        attempt_target=state.get("normalized_target") or target,
     )
 
 
@@ -1742,6 +1912,7 @@ def observe_user_node(state: State) -> dict[str, Any]:
         query_or_question=decision.user_question,
         clear_user_answer=True,
         target_component=decision.target_component,
+        attempt_target=state.get("normalized_target") or target,
     )
 
 
@@ -1836,12 +2007,14 @@ def _merge_evidence_into_state(
     clear_user_answer: bool = False,
     target_component: str | None = None,
     source_urls: list[str] | None = None,
+    attempt_target: str | None = None,
 ) -> dict[str, Any]:
     idea = state["idea"]
     attempts = dict(state["attempts"])
     schema_dict = state["schema"]
     out: dict[str, object] = {"attempts": attempts}
     urls = list(source_urls or [])
+    attempt_field = attempt_target or target
 
     if clear_user_answer:
         out["last_user_answer"] = None
@@ -1874,11 +2047,11 @@ def _merge_evidence_into_state(
             urls = [evidence.source_url, *urls]
         _record(
             attempts,
-            target,
+            attempt_field,
             Attempt(
                 iteration=state["iterations"],
                 action=source_action,
-                target_field=target,
+                target_field=attempt_field,
                 target_component=target_component,
                 query_or_question=query_or_question,
                 outcome="low_confidence" if evidence.confidence == "low" else "no_data",
@@ -1924,11 +2097,11 @@ def _merge_evidence_into_state(
         )
         _record(
             attempts,
-            target,
+            attempt_field,
             Attempt(
                 iteration=state["iterations"],
                 action=source_action,
-                target_field=target,
+                target_field=attempt_field,
                 target_component=target_component,
                 query_or_question=query_or_question,
                 outcome="no_data",
@@ -1940,11 +2113,11 @@ def _merge_evidence_into_state(
 
     _record(
         attempts,
-        target,
+        attempt_field,
         Attempt(
             iteration=state["iterations"],
             action=source_action,
-            target_field=target,
+            target_field=attempt_field,
             target_component=target_component,
             query_or_question=query_or_question,
             outcome="filled",
@@ -2067,7 +2240,7 @@ def finish_node(state: State) -> dict[str, Any]:
     return {"status": "done"}
 
 
-def route_after_plan(state: State) -> str:
+def dispatch(state: State) -> Literal["search", "ask_user", "reflect", "calculate", "finish"]:
     decision = state["decision"]
     assert decision is not None
     return decision.action
@@ -2079,9 +2252,113 @@ def route_after_search(state: State) -> str:
     return "observe"
 
 
+def tick_node(state: State) -> State:
+    state["decision_origin"] = None
+    result = _enter_iteration(state)
+    if isinstance(result, _IterationEarlyExit):
+        early_state = dict(result.state)
+        early_state["decision_origin"] = None
+        return cast(State, cast(object, early_state))
+    result["decision"] = None
+    return result
+
+
+def tick_route(state: State) -> Literal["finish", "bootstrap_gate"]:
+    decision = state.get("decision")
+    if decision is not None and decision.action == "finish":
+        return "finish"
+    return "bootstrap_gate"
+
+
+def bootstrap_gate_node(state: State) -> State:
+    region_decision = _region_decision(state)
+    if region_decision is not None:
+        state["decision"] = region_decision
+        return state
+    currency_decision = _currency_decision(state)
+    if currency_decision is not None:
+        state["decision"] = currency_decision
+        return state
+    return state
+
+
+def bootstrap_route(state: State) -> Literal["ask_user", "prepare_context"]:
+    if state.get("decision") is not None:
+        return "ask_user"
+    return "prepare_context"
+
+
+def prepare_context_node(state: State) -> State:
+    """Apply proactive decompositions, build dynamic recipes, and compose ready
+    fields into the planner schema.
+
+    Semantics-identical extraction of the schema-prep region that previously
+    sat at the top of ``plan_node``. The prepared context values
+    (``dynamic_decomps``, ``all_recipes``, ``schema_dict``, ``schema_changed``,
+    ``planning_state``) are reached by writing the post-composition schema and
+    proactive decompositions back into the existing State keys; downstream
+    nodes (currently ``plan_node``) rebuild the helper bundle from state.
+
+    Does not make finish/acquisition decisions; those live in
+    ``_acquisition_decision`` / the future ``acquisition_gate`` node.
+    """
+    result = _prepare_schema(state)
+    state["schema"] = result.schema_dict
+    state["dynamic_decompositions"] = result.dynamic_decomps
+    return state
+
+
+def prepare_context_route(state: State) -> Literal["finish", "acquisition_gate"]:
+    """Pure router: finish if a deterministic finish decision is already on
+    state, otherwise advance toward the planner (placeholder target until
+    Stage 5 introduces ``acquisition_gate``).
+
+    Side-effect free: no state mutation, no event emission.
+    """
+    decision = state.get("decision")
+    if decision is not None and decision.action == "finish":
+        return "finish"
+    return "acquisition_gate"
+
+
+def acquisition_gate_node(state: State) -> State:
+    settings = get_planner_settings()
+    dynamic_decomps = dict(state.get("dynamic_decompositions") or {})
+    all_recipes = build_dynamic_recipes(
+        dynamic_decomps, state.get("static_field_acquisition") or {}
+    )
+    prepared = _PreparedSchema(
+        dynamic_decomps=dynamic_decomps,
+        all_recipes=all_recipes,
+        schema_dict=state["schema"],
+        schema_changed=False,
+        planning_state=state,
+    )
+
+    result = _acquisition_decision(state, prepared, settings, state["iterations"])
+    if isinstance(result, _AcquisitionEarlyReturn):
+        cast(dict[str, Any], cast(object, state)).update(result.state_delta)
+        if state.get("decision") is not None:
+            state["decision_origin"] = "deterministic"
+        return state
+    state["decision"] = None
+    return state
+
+
+def acquisition_route(state: State) -> Literal["decision_policy", "llm_plan"]:
+    if state.get("decision") is not None:
+        return "decision_policy"
+    return "llm_plan"
+
+
 def _build_state_graph() -> Any:
     builder = StateGraph(State)
-    builder.add_node("plan", plan_node)
+    builder.add_node("tick", tick_node)
+    builder.add_node("bootstrap_gate", bootstrap_gate_node)
+    builder.add_node("prepare_context", prepare_context_node)
+    builder.add_node("acquisition_gate", acquisition_gate_node)
+    builder.add_node("llm_plan", plan_node)
+    builder.add_node("decision_policy", decision_policy_node)
     builder.add_node("search", search_node)
     builder.add_node("observe", observe_node)
     builder.add_node("calculate", calculate_node)
@@ -2090,10 +2367,43 @@ def _build_state_graph() -> Any:
     builder.add_node("reflect", reflect_node)
     builder.add_node("finish", finish_node)
 
-    builder.add_edge(START, "plan")
+    builder.add_edge(START, "tick")
     builder.add_conditional_edges(
-        "plan",
-        route_after_plan,
+        "tick",
+        tick_route,
+        {
+            "finish": "finish",
+            "bootstrap_gate": "bootstrap_gate",
+        },
+    )
+    builder.add_conditional_edges(
+        "bootstrap_gate",
+        bootstrap_route,
+        {
+            "ask_user": "ask_user",
+            "prepare_context": "prepare_context",
+        },
+    )
+    builder.add_conditional_edges(
+        "prepare_context",
+        prepare_context_route,
+        {
+            "finish": "finish",
+            "acquisition_gate": "acquisition_gate",
+        },
+    )
+    builder.add_conditional_edges(
+        "acquisition_gate",
+        acquisition_route,
+        {
+            "decision_policy": "decision_policy",
+            "llm_plan": "llm_plan",
+        },
+    )
+    builder.add_edge("llm_plan", "decision_policy")
+    builder.add_conditional_edges(
+        "decision_policy",
+        dispatch,
         {
             "search": "search",
             "reflect": "reflect",
@@ -2107,14 +2417,14 @@ def _build_state_graph() -> Any:
         route_after_search,
         {
             "observe": "observe",
-            "plan": "plan",
+            "plan": "tick",
         },
     )
-    builder.add_edge("observe", "plan")
-    builder.add_edge("calculate", "plan")
+    builder.add_edge("observe", "tick")
+    builder.add_edge("calculate", "tick")
     builder.add_edge("ask_user", "observe_user")
-    builder.add_edge("observe_user", "plan")
-    builder.add_edge("reflect", "plan")
+    builder.add_edge("observe_user", "tick")
+    builder.add_edge("reflect", "tick")
     builder.add_edge("finish", END)
     return builder
 
