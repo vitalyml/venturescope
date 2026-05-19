@@ -423,32 +423,32 @@ def _fetch_u_plus_ref_benchmark(target: str, idea: BusinessIdea) -> tuple[str, l
         return None
     query = _u_plus_ref_benchmark_query(target, idea)
     try:
-        result = _search().search(query, location=idea.location)
+        from venturescope.search.engine import GoogleAdkSearch
+
+        grounded = GoogleAdkSearch().grounded_search(query, location=idea.location)
     except Exception as exc:  # noqa: BLE001
         log.warning(f"U+ref benchmark search failed for {target!r}: {type(exc).__name__}: {exc}")
         return None
-    if not result.hits:
+
+    synthesis_text = (grounded.text or "").strip()
+    if not synthesis_text and not grounded.grounding_urls:
         return None
 
     hint = ""
-    for h in result.hits:
-        raw = (h.content or "").strip()
-        if not raw:
-            continue
-        cleaned = _clean_hint_markup(raw)
-        if not cleaned or _is_anti_info(cleaned):
-            continue
-        hint = cleaned
-        break
+    if synthesis_text:
+        cleaned = _clean_hint_markup(synthesis_text)
+        if cleaned and not _is_anti_info(cleaned):
+            hint = cleaned
     if hint and len(hint) > 280:
         # Truncate on a word boundary so the visible hint doesn't end
-        # mid-token like "[Market Insight..." (Firecrawl markdown blob).
+        # mid-token like "[Market Insight..." (Gemini synthesis blob).
         clipped = hint[:280].rsplit(" ", 1)[0]
         hint = (clipped or hint[:277]).rstrip(",.;-—–") + "..."
 
     synthesis_root = ADK_SYNTHESIS_URL.rstrip("/")
     urls: list[str] = []
-    for url in result.grounding_urls or []:
+    for grounding in grounded.grounding_urls or []:
+        url = (grounding.url or "").strip()
         if not url or url.rstrip("/") == synthesis_root:
             continue
         if not _is_user_friendly_url(url):
