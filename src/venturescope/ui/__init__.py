@@ -7,5 +7,10 @@ Three modules:
 """
 
 from venturescope.ui.panel import render_calculator_panel
+from venturescope.ui.settings_panel import build_session_budget, render_settings_panel
 
-__all__ = ["render_calculator_panel"]
+__all__ = [
+    "build_session_budget",
+    "render_calculator_panel",
+    "render_settings_panel",
+]

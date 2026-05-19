@@ -1032,6 +1032,20 @@ def _render_sidebar(manager: ConversationManager) -> None:
             st.stop()
         st.rerun()
 
+    view = st.radio(
+        "Sidebar view",
+        options=("💬 Conversations", "⚙️ Settings"),
+        key="sidebar_view",
+        horizontal=True,
+        label_visibility="collapsed",
+    )
+
+    if view == "⚙️ Settings":
+        from venturescope.ui import render_settings_panel
+
+        render_settings_panel()
+        return
+
     try:
         convs = manager.list_conversations()
     except Exception:

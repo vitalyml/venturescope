@@ -6,6 +6,7 @@ import sys
 from collections.abc import Generator
 from contextlib import nullcontext
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -157,6 +158,17 @@ def test_app_main_configures_logging_once(monkeypatch: pytest.MonkeyPatch) -> No
         @staticmethod
         def warning(*args: object, **kwargs: object) -> None:
             return None
+
+        @staticmethod
+        def radio(*args: object, **kwargs: object) -> str:
+            # First option from the sidebar view toggle; keeps the test
+            # on the Conversations branch.
+            opts: Any = kwargs.get("options")
+            if opts is None and len(args) > 1:
+                opts = args[1]
+            if not opts:
+                return ""
+            return str(list(opts)[0])
 
     monkeypatch.setattr(app_module, "st", _FakeStreamlit())
 
