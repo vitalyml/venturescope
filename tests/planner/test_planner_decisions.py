@@ -15,7 +15,9 @@ from venturescope.planner.agent import (
     _capex_sanity,
     _currency_mismatch,
     _merge_evidence_into_state,
+    acquisition_gate_node,
     calculate_node,
+    decision_policy_node,
     plan_node,
     search_node,
 )
@@ -171,7 +173,7 @@ def test_plan_node_calculates_subscription_before_finish(install_fake_llm: Any) 
 
     install_fake_llm(FakeLLMClient())
 
-    out = plan_node(state)
+    out = decision_policy_node(acquisition_gate_node(state))
     decision = out["decision"]
     assert isinstance(decision, PlannerDecision)
     assert decision.action == "calculate"
@@ -214,8 +216,9 @@ def test_plan_node_search_cap_forces_ask_user(install_fake_llm: Any) -> None:
     )
     install_fake_llm(FakeLLMClient(structured_responses=[fake_decision]))
 
-    out = plan_node(state)
+    out = decision_policy_node(plan_node(state))
     decision = out["decision"]
+    assert decision is not None
     assert decision.action == "ask_user"
     assert decision.target_field == target
     assert decision.user_question is not None
@@ -241,8 +244,9 @@ def test_plan_node_redirects_direct_ask_for_derived_field_to_component(
     )
     install_fake_llm(FakeLLMClient(structured_responses=[aggregate_question]))
 
-    out = plan_node(state)
+    out = decision_policy_node(plan_node(state))
     decision = out["decision"]
+    assert decision is not None
 
     assert decision.action == "search"
     assert decision.target_field == target
@@ -270,8 +274,9 @@ def test_plan_node_after_blocked_search_fallback_asks_component_question() -> No
         )
     ]
 
-    out = plan_node(state)
+    out = decision_policy_node(acquisition_gate_node(state))
     decision = out["decision"]
+    assert decision is not None
 
     assert decision.action == "ask_user"
     assert decision.target_field == target
@@ -459,6 +464,31 @@ def test_merge_evidence_text_merge_into_core_region() -> None:
     assert leaf["status"] == "FOUND"
     assert out["last_user_answer"] is None
     assert out["attempts"][target][-1].outcome == "filled"
+
+
+def test_merge_evidence_uses_attempt_target_without_changing_schema_target() -> None:
+    state = _empty_state()
+    target = "revenue_streams[0].price_per_unit"
+    attempt_target = "revenue_streams[0].price_per_unit.normalized"
+    state["iterations"] = 1
+    evidence = _filled_evidence(49.0, unit="USD/month", source=SourceType.USER)
+
+    out = _merge_evidence_into_state(
+        state,
+        target,
+        evidence,
+        source_action="ask_user",
+        query_or_question="What is your price per subscriber per month?",
+        clear_user_answer=True,
+        attempt_target=attempt_target,
+    )
+
+    new_schema = out["schema"]
+    leaf = new_schema["revenue_streams"][0]["price_per_unit"]
+    assert leaf["value"] == pytest.approx(49.0)
+    assert target not in out["attempts"]
+    assert out["attempts"][attempt_target][-1].target_field == attempt_target
+    assert out["attempts"][attempt_target][-1].outcome == "filled"
 
 
 def test_currency_mismatch_rejects_foreign_marker() -> None:
