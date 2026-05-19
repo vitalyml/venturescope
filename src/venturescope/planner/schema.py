@@ -5,6 +5,7 @@ from typing import Any, Literal, NotRequired, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from venturescope.contracts.field_docs import ContributingSource
 from venturescope.schema.base import SourceType
 
 FieldSource = Literal["web", "user", "either"]
@@ -28,13 +29,20 @@ class BusinessIdea(BaseModel):
 
 
 class FieldEvidence(BaseModel):
-    value: str | float | int
+    value: str | float | int | None = None
     unit: str | None = None
     source: SourceType = SourceType.USER
     source_url: str | None = None
     source_date: date | None = None
     confidence: Confidence = "medium"
     note: str | None = None
+    # Extended fields populated by the new search subagent (MR1+).
+    # Optional defaults keep existing constructor call-sites and serialized
+    # checkpoints binary-compatible.
+    quote: str | None = None
+    aggregation: Literal["single", "average"] = "single"
+    averaged_from_count: int = 1
+    contributing_sources: list[ContributingSource] = Field(default_factory=list)
 
 
 class Attempt(BaseModel):

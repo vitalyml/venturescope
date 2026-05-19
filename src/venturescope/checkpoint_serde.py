@@ -28,6 +28,7 @@ MSGPACK_ALLOWLIST: list[tuple[str, str]] = [
     ("venturescope.contracts.parameters", "ParameterStatus"),
     ("venturescope.contracts.parameters", "SourceType"),
     ("venturescope.contracts.computed_subscription", "CalculatorRunStatus"),
+    ("venturescope.contracts.field_docs", "ContributingSource"),
 ]
 
 
