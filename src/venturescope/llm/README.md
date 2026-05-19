@@ -1,71 +1,105 @@
 # llm
 
-Провайдер-нейтральная абстракция над языковыми моделями.
+Provider-neutral abstraction for language models.
 
-## Структура
+## Structure
 
-```
+```text
 llm/
-├── client.py          # Протокол LLMClient
-├── tools.py           # Типы для tool calling: ToolParam, ToolCall, ToolTurnResult
-├── errors.py          # Иерархия ошибок
-├── openai_client.py   # Реализация для OpenAI (raw OpenAI SDK)
-├── fake_client.py     # Детерминированный фейк для тестов
-└── factory.py         # build_llm() — выбор клиента по настройкам
-
-examples/llm/          # Примеры вызовов (корень проекта)
-├── openai.py
-├── fake.py
-└── anthropic.py
+├── client.py           # LLMClient Protocol, GroundedResult, GroundingUrl
+├── tools.py            # Types for tool calling: ToolParam, ToolCall, ToolTurnResult
+├── errors.py           # Error hierarchy
+├── openai_client.py    # OpenAI implementation (raw SDK)
+├── gemini_client.py    # Gemini grounding implementation (lazy import)
+├── fake_client.py      # Deterministic fake for tests
+├── logging_decorator.py # Logging wrapper for all clients
+└── factory.py          # build_llm() — choice of client based on settings
 ```
 
-## Протокол
+## Protocol
 
 ```python
 class LLMClient(Protocol):
-    def complete(system, user, *, temperature) -> str
-    def structured(system, user, schema, *, temperature) -> T
-    def complete_with_tools(messages, tools, *, temperature, max_tokens) -> ToolTurnResult
+    def complete(system: str, user: str, *, temperature: float) -> str
+    def structured(system: str, user: str, schema: type[T], *, temperature: float) -> T
+    def complete_with_tools(messages: list[dict], tools: list[ToolParam], ...) -> ToolTurnResult
+    def grounded_web_search(query: str, *, location: str | None) -> GroundedResult
+    def extract_url_content(url: str, *, query: str | None) -> GroundedResult
 ```
 
-Раньше существовал `chat_completion(**kwargs)` для low-level OpenAI-вызовов с
-`logprobs=True`. Он удалён — единственным потребителем был мёртвый logprobs-классификатор
-в роутере (см. `docs/adr/0004-drop-classifier-logprobs.md`).
+The protocol ensures a uniform interface across different providers. Some clients may only implement a subset of methods (e.g., `GeminiClient` is grounding-only).
 
-## Типы для tool calling
+## Grounded Methods
+
+Used for factual retrieval and URL extraction with citations.
 
 ```python
-ToolParam(name, description, parameters)   # определение инструмента (JSON Schema)
-ToolCall(id, name, arguments)              # один вызов от модели; .parsed_arguments() → dict
-ToolTurnResult(text, tool_calls, assistant_message)  # результат одного агентского хода
+@dataclass(frozen=True, slots=True)
+class GroundingUrl:
+    url: str
+    title: str | None
+
+@dataclass(frozen=True, slots=True)
+class GroundedResult:
+    text: str
+    grounding_urls: list[GroundingUrl]
 ```
 
-`assistant_message` — готовый dict для добавления в историю сообщений.
+### Support Matrix
 
-## Добавить нового провайдера
+| Client | `grounded_web_search` | `extract_url_content` | Notes |
+|--------|----------------------|-----------------------|-------|
+| `GeminiClient` | ✅ Real | ✅ Real | Uses Google Search / URL Context tools. |
+| `OpenAIClient` | ❌ NotImplemented | ❌ NotImplemented | Use `GeminiClient` for grounding. |
+| `FakeLLMClient` | ✅ Scripted | ✅ Scripted | Controlled via `grounded_queue` / `url_queue`. |
+| `_RuntimeFakeLLMClient` | ✅ Default | ✅ Default | Returns safe empty results in fake mode. |
 
-1. Создай класс, реализующий `LLMClient` (см. `examples/anthropic.py`).
-2. Ключевые моменты:
-   - `complete_with_tools`: конвертируй `ToolParam` в формат провайдера внутри метода.
-   - `temperature=None` — не передавай параметр вообще (нужно для reasoning-моделей).
-3. Добавь ветку в `factory.py`.
+## GeminiClient
 
-## Ошибки
+Specialized client for Google's grounding capabilities.
 
-| Класс                 | Когда                                      |
-|-----------------------|--------------------------------------------|
-| `LLMTimeoutError`     | Превышен таймаут запроса                   |
-| `LLMInvalidOutputError` | Ответ не прошёл валидацию схемы          |
-| `LLMError`            | Любая другая ошибка провайдера             |
+### Configuration
 
-## Быстрый старт
+`GeminiClient` is constructed directly via `_build_gemini_search_llm` in the planner search backend, rather than through `build_llm()`. It does not support ADC (Application Default Credentials) via `GOOGLE_APPLICATION_CREDENTIALS`.
+
+**Credential Resolution:**
+1. `GOOGLE_API_KEY`: Comma-separated list of keys for rotation.
+2. `GOOGLE_API_KEY_FALLBACK_N`: Sequential keys (N=1..32), stops at first gap.
+
+### Behavior
+- **Lazy Import**: `google-genai` is imported only during instantiation.
+- **Rotation & Retry**: Automatically rotates through API keys on quota (429) or transient (5xx) errors.
+- **Grounding-Only**: Methods like `complete()` or `structured()` raise `NotImplementedError`.
+- **Unavailable**: Raises `GeminiUnavailableError` if keys are missing or the library is not installed.
+
+## Tool Calling Types
+
+```python
+ToolParam(name, description, parameters)   # Tool definition (JSON Schema)
+ToolCall(id, name, arguments)              # Single call from model
+ToolTurnResult(text, tool_calls, assistant_message)  # Result of one agent turn
+```
+
+`assistant_message` is a dictionary ready to be appended to the message history.
+
+## Errors
+
+| Class | When |
+|-------|------|
+| `LLMTimeoutError` | Request timeout exceeded. |
+| `LLMInvalidOutputError` | Response failed schema validation. |
+| `GeminiUnavailableError` | Missing Gemini credentials or library. |
+| `LLMError` | Any other provider-specific error. |
+
+## Quick Start
 
 ```python
 from venturescope.llm import build_llm
 from venturescope.config import get_settings
 
+# Standard OpenAI client
 client = build_llm(get_settings())
 reply = client.complete(system="You are helpful.", user="Hello")
 ```
 
-Примеры с разными методами и провайдерами — в [`examples/llm/`](../../../../../examples/llm/).
+For grounded search, use the planner's search factory which handles `GeminiClient` construction.

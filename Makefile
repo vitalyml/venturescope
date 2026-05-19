@@ -2,7 +2,7 @@
 
 COMPOSE_FILE ?= infra/compose/docker-compose.dev.yml
 
-.PHONY: help install lint run lock db-up db-down db-reset migrate browsers test e2e
+.PHONY: help install lint run lock db-up db-down db-reset migrate browsers test e2e c4-render c4-clean
 
 help: ## Show this help screen
 	@grep -E '^[a-zA-Z_-]+:.*##' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*##"}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -39,6 +39,14 @@ test: ## Run test suite (quiet)
 
 e2e: ## Run Playwright E2E smoke suite against live Streamlit + Postgres
 	poetry run pytest tests/e2e -q
+
+c4-render: ## Render docs/c4 PlantUML diagrams to SVG and PNG
+	mkdir -p docs/c4/rendered
+	docker run --rm -u $$(id -u):$$(id -g) -e HOME=/tmp -e XDG_CACHE_HOME=/tmp -e JAVA_TOOL_OPTIONS="-Duser.home=/tmp -Djava.util.prefs.userRoot=/tmp/java-prefs" -v "$$(pwd)/docs/c4:/workspace" -w /workspace plantuml/plantuml:latest -tsvg -o rendered system-context.puml container.puml components.puml dynamic-turn.puml
+	docker run --rm -u $$(id -u):$$(id -g) -e HOME=/tmp -e XDG_CACHE_HOME=/tmp -e JAVA_TOOL_OPTIONS="-Duser.home=/tmp -Djava.util.prefs.userRoot=/tmp/java-prefs" -v "$$(pwd)/docs/c4:/workspace" -w /workspace plantuml/plantuml:latest -tpng -o rendered system-context.puml container.puml components.puml dynamic-turn.puml
+
+c4-clean: ## Remove generated docs/c4 rendered diagrams
+	rm -rf docs/c4/rendered
 
 run: db-up ## Start Streamlit app (starts Postgres first)
 	poetry run streamlit run src/venturescope/app.py

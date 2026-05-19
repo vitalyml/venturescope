@@ -1,0 +1,21 @@
+{
+  "events": [
+    "🧠 planning step 1",
+    "↪ variable_cost_per_unit is web-preferred — forcing search first",
+    "→ search for «variable cost per subscriber for A subscription SaaS for design agencies in USA…»",
+    "🔍 web search: «variable cost per subscriber for A subscription SaaS for design agencies in USA priced in USD»",
+    "🧠 planning step 2",
+    "✅ finishing turn"
+  ],
+  "iterations": [
+    {
+      "decision_action": "finish",
+      "decision_target": null,
+      "iterations": 2,
+      "last_calculation_status": null,
+      "notes_count": 0,
+      "status": "done"
+    }
+  ],
+  "scenario": "calc_blocked"
+}

@@ -7,6 +7,7 @@ from typing import Any, TypeVar, cast
 
 from pydantic import BaseModel, ValidationError
 
+from venturescope.llm.client import GroundedResult
 from venturescope.llm.errors import LLMInvalidOutputError
 from venturescope.llm.logging_decorator import TokenUsage, _last_usage_var
 from venturescope.llm.tools import ToolParam, ToolTurnResult
@@ -40,6 +41,8 @@ class FakeLLMClient:
         ) = None,
         chat_responses: Iterable[object] | None = None,
         tool_turn_responses: Iterable[ToolTurnResult] | None = None,
+        grounded_responses: Iterable[GroundedResult] | None = None,
+        url_responses: dict[str, GroundedResult] | None = None,
     ) -> None:
         self._text_queue: list[str]
         self._text_map: dict[TextKey, str]
@@ -62,6 +65,8 @@ class FakeLLMClient:
             self._structured_map = {}
         self._chat_queue: list[object] = list(chat_responses or [])
         self._tool_turn_queue: list[ToolTurnResult] = list(tool_turn_responses or [])
+        self.grounded_queue: list[GroundedResult] = list(grounded_responses or [])
+        self.url_queue: dict[str, GroundedResult] = dict(url_responses or {})
 
     @classmethod
     def from_env(cls) -> FakeLLMClient:
@@ -150,6 +155,36 @@ class FakeLLMClient:
             ) from exc
         _last_usage_var.set(TokenUsage())
         return validated
+
+    def grounded_web_search(
+        self,
+        query: str,
+        *,
+        location: str | None = None,
+    ) -> GroundedResult:
+        _ = query, location
+        if self.grounded_queue:
+            result = self.grounded_queue.pop(0)
+            _last_usage_var.set(TokenUsage())
+            return result
+        raise AssertionError(
+            f"FakeLLMClient.grounded_web_search called without scripted response (query={query!r})"
+        )
+
+    def extract_url_content(
+        self,
+        url: str,
+        *,
+        query: str | None = None,
+    ) -> GroundedResult:
+        _ = query
+        if url in self.url_queue:
+            result = self.url_queue.pop(url)
+            _last_usage_var.set(TokenUsage())
+            return result
+        raise AssertionError(
+            f"FakeLLMClient.extract_url_content called without scripted response (url={url!r})"
+        )
 
     def _pop_matching_or_first(self, schema: type[BaseModel]) -> StructuredValue:
         """Pop the first queue item whose runtime type matches ``schema``.
@@ -246,6 +281,26 @@ class _RuntimeFakeLLMClient(FakeLLMClient):
             _last_usage_var.set(TokenUsage())
             return cast(T, evidence)
         return super().structured(system, user, schema, temperature=temperature)
+
+    def grounded_web_search(
+        self,
+        query: str,
+        *,
+        location: str | None = None,
+    ) -> GroundedResult:
+        _ = query, location
+        _last_usage_var.set(TokenUsage())
+        return GroundedResult(text="[fake grounded search disabled]", grounding_urls=[])
+
+    def extract_url_content(
+        self,
+        url: str,
+        *,
+        query: str | None = None,
+    ) -> GroundedResult:
+        _ = url, query
+        _last_usage_var.set(TokenUsage())
+        return GroundedResult(text="[fake url extraction disabled]", grounding_urls=[])
 
 
 def _price_per_unit_filled(user_prompt: str) -> bool:

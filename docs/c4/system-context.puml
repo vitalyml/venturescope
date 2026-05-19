@@ -1,0 +1,19 @@
+@startuml
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Context.puml
+
+title VentureScope - system context
+
+LAYOUT_LEFT_RIGHT()
+
+Person(founder, "Founder / analyst", "Describes an idea, answers routing and planner questions, and reviews the evolving model and calculator output.")
+System_Ext(llm, "LLM and search providers", "OpenAI-compatible model APIs and optional planner search providers.")
+System_Ext(postgres, "PostgreSQL", "Stores product data in public tables and LangGraph checkpoints in the langgraph schema.")
+
+System_Boundary(venturescope_boundary, "VentureScope") {
+  System(app, "Streamlit application", "English-only startup financial discovery app.")
+}
+
+Rel(founder, app, "Uses", "Browser")
+Rel(app, llm, "Uses for routing, planning, structured extraction, and optional planner search", "HTTPS")
+Rel(app, postgres, "Reads and writes conversations, messages, snapshots, and checkpoint state", "SQLAlchemy + psycopg / PostgresSaver")
+@enduml

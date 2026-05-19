@@ -8,14 +8,14 @@
 
 ```text
 planner/
-├── agent.py            # graph nodes, evidence validation, graph construction
-├── runner.py           # run_planner_step bridge used by conversation graph
-├── schema.py           # BusinessIdea, FieldEvidence, PlannerDecision, State
-├── schema_adapter.py   # profile-backed empty schema and merge helpers
-├── prompts.py          # planner/observer/reflector prompts
-├── config.py           # PlannerSettings; isolated from app Settings
-├── search.py           # SearchProtocol + NoopSearch extension point
-└── README.md           # narrative module overview
+- agent.py: graph nodes, evidence validation, graph construction
+- runner.py: run_planner_step bridge used by conversation graph
+- schema.py: BusinessIdea, FieldEvidence, PlannerDecision, State
+- schema_adapter.py: profile-backed empty schema and merge helpers
+- prompts.py: planner/observer/reflector prompts
+- config.py: PlannerSettings; isolated from app Settings
+- search.py: SearchProtocol + NoopSearch extension point
+- README.md: narrative module overview
 ```
 
 ## WHERE TO LOOK
@@ -27,15 +27,19 @@ planner/
 | Change planner state | `schema.py` | Serializer-visible Pydantic mirror is `PlannerState`. |
 | Change field merge | `schema_adapter.py`, `agent.py` | Merge validates full `BusinessSchema`. |
 | Change LLM decisions | `prompts.py`, `agent.py` | Structured outputs are `PlannerDecision` and `FieldEvidence`. |
-| Enable search | `search.py`, `agent.py` | Implementation of `SearchProtocol` (e.g. `google_adk`); include location/currency in queries. |
+| Enable search | `search.py`, `agent.py` | Implementation of `SearchProtocol` (e.g. `GeminiBackedSearch`); include location/currency in queries. |
 
 ## SEARCH BACKENDS
 
-- `google_adk`: Uses Google ADK's `Agent` with `google_search` grounding.
-  - Supports optional `crawl` behavior via `VENTURESCOPE_PLANNER_SEARCH_ADK_CRAWL`.
-  - Config-driven model name from `VENTURESCOPE_PLANNER_SEARCH_ADK_MODEL` (default `gemini-2.5-flash`).
-  - Fallback chain: `google_adk` → `google.genai` grounding → `NoopSearch`.
-  - Requires `GOOGLE_API_KEY`.
+- `GeminiBackedSearch`: Gemini grounded search backend mediated by `LLMClient`.
+  - All LLM calls (grounding, extraction) route through `LLMClient` (typically `LoggingLLMClient` wrapping `GeminiClient`).
+  - `GeminiClient` is lazy-imported to avoid requiring `google-genai` when unused.
+  - Supports optional `crawl` behavior (per-URL extraction after grounding).
+  - Fallback: returns `NoopSearch` if `GeminiUnavailableError` occurs during build.
+  - Legacy alias (deprecated): The legacy name for `gemini` backend triggers a one-shot `DeprecationWarning`.
+  - Configuration: `VENTURESCOPE_PLANNER_SEARCH_BACKEND=gemini`, `VENTURESCOPE_PLANNER_SEARCH_ADK_MODEL`, `VENTURESCOPE_PLANNER_SEARCH_ADK_CRAWL`.
+
+- `NoopSearch`: Fallback when no backend is configured or the selected one is unusable.
 
 ## STATE AND THREADS
 
@@ -51,12 +55,14 @@ planner/
 - Focus on one field/sub-task per iteration.
 - Search is currently unavailable through `NoopSearch`; do not let planner choose live search unless a real `SearchProtocol` exists.
 - Monetary evidence must match the idea currency; foreign symbols/codes are rejected for monetary leaf paths.
+- Helper functions in `search.py` (e.g., `_resolve_grounding_hit_url`, `_filter_anti_info_hits`, `_promote_synthesis_url`) must be preserved as they implement critical post-processing for grounded hits.
 - Reject `core.opex_rent_utilities_monthly` values that exceed `10x` `core.capex_initial`.
 - `PlannerDecision` requires `target_field` for `search` and `ask_user` actions.
 - `ask_user` interrupts with field, question, reasoning, and optional suggested answers.
 
 ## ANTI-PATTERNS
 
+- Do not import Google AI SDKs (e.g., `adk` or `genai`) directly from planner modules; use `LLMClient` via `_build_gemini_search_llm()`.
 - Do not store planner iteration history in SQL tables or outer `Conversation` rows.
 - Do not revive legacy question-loop/extractor ownership in `conversation/graph.py`.
 - Do not merge low-confidence, currency-mismatched, or sanity-failed evidence into schema state.

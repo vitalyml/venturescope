@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -131,6 +131,8 @@ class State(TypedDict):
     last_calculation_errors: list[str]
     iterations: int
     status: Status
+    decision_origin: NotRequired[Literal["deterministic", "llm", "llm_error"] | None]
+    normalized_target: NotRequired[str | None]
 
 
 class PlannerState(BaseModel):
@@ -155,3 +157,4 @@ class PlannerState(BaseModel):
     last_calculation_errors: list[str] = Field(default_factory=list)
     iterations: int = 0
     status: Status = "running"
+    decision_origin: Literal["deterministic", "llm", "llm_error"] | None = Field(default=None)

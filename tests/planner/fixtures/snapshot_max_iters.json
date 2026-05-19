@@ -1,0 +1,16 @@
+{
+  "events": [
+    "🧠 planning step 1"
+  ],
+  "iterations": [
+    {
+      "decision_action": "finish",
+      "decision_target": null,
+      "iterations": 1,
+      "last_calculation_status": null,
+      "notes_count": 0,
+      "status": "aborted"
+    }
+  ],
+  "scenario": "max_iters"
+}
