@@ -65,6 +65,9 @@ exclude = ["src/examples/", "notebooks/"]
 
 [tool.pytest.ini_options]
 addopts = "--ignore=tests/e2e"
+markers = [
+    "slow: live integration tests (live LLMs / network); skipped by default, gated by env vars",
+]
 
 [build-system]
 requires = ["poetry-core>=1.9.0"]
