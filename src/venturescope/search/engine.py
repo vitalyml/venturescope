@@ -17,6 +17,11 @@ from __future__ import annotations
 from venturescope.llm.client import GroundedResult
 from venturescope.search.config import get_search_settings
 
+# Vertex grounding-redirect URLs surface as ``https://gemini.google.com/...`` —
+# kept as a constant so callers can filter synthesis-only "sources" from
+# user-facing attribution.
+ADK_SYNTHESIS_URL = "https://gemini.google.com/"
+
 
 class GoogleAdkSearch:
     """Sync interface for one grounded web-search call.
@@ -65,4 +70,4 @@ class GoogleAdkSearch:
         return self._llm.grounded_web_search(query, location=location)
 
 
-__all__ = ["GoogleAdkSearch", "GroundedResult"]
+__all__ = ["ADK_SYNTHESIS_URL", "GoogleAdkSearch", "GroundedResult"]

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import contextvars
 import re
-import warnings
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
@@ -21,8 +20,8 @@ from venturescope.contracts.profiles import FieldAcquisition
 from venturescope.llm.client import LLMClient
 from venturescope.llm.errors import LLMError, LLMInvalidOutputError, LLMTimeoutError
 from venturescope.llm.factory import LLMOverrides, build_llm
-from venturescope.llm.gemini_client import GeminiUnavailableError
 from venturescope.observability.logging import get_logger
+from venturescope.search.engine import ADK_SYNTHESIS_URL
 
 from .acquisition import (
     acquisition_task_summary,
@@ -36,7 +35,6 @@ from .acquisition import (
 )
 from .config import PlannerSettings, get_planner_settings
 from .decompose import build_dynamic_recipes, generate_decomposition
-from .lightpanda import LightpandaNotInstalledError
 from .prompts import (
     field_doc_for,
     observer_multi_component_prompt,
@@ -61,31 +59,12 @@ from .schema_adapter import (
     missing_leaves,
     navigate_schema_path,
 )
-from .search import (
-    ADK_SYNTHESIS_URL,
-    BingLightpandaSerp,
-    BraveAuthError,
-    BraveSerp,
-    FirecrawlAuthError,
-    FirecrawlSearch,
-    GeminiBackedSearch,
-    LightpandaSearch,
-    NoopSearch,
-    SearchProtocol,
-    SerperAuthError,
-    SerperSerp,
-    SerpProvider,
-    _build_gemini_search_llm,
-)
 
 # Structured logs use ``log.bind(**fields).<level>(msg)`` (equivalent to the prior
 # stdlib ``log.<level>(msg, extra={...})`` form). Message strings are preserved
 # verbatim, including ``%s``-style placeholders, and pre-formatted with ``%`` so
 # Loguru's ``str.format`` substitution does not consume them.
 log = get_logger(__name__)
-
-_search_backend_alias_warned = False
-
 
 _MONETARY_LEAF_PATHS: frozenset[str] = frozenset(
     {
@@ -140,62 +119,6 @@ def _enter_iteration(state: State) -> State | _IterationEarlyExit:
         return _IterationEarlyExit({"decision": decision, "iterations": iters, "status": "running"})
 
     return state
-
-
-def _search() -> SearchProtocol:
-    settings = get_planner_settings()
-    backend = settings.search_backend
-
-    # Firecrawl bundles SERP + content extraction in one call — no lightpanda
-    # render needed. Fall back to lightpanda+Bing on missing key.
-    if backend == "firecrawl":
-        try:
-            return FirecrawlSearch()
-        except FirecrawlAuthError as exc:
-            log.warning("Firecrawl unavailable (%s) — falling back to lightpanda+Bing" % exc)  # noqa: UP031
-
-    global _search_backend_alias_warned
-    if backend == "google_adk":
-        if not _search_backend_alias_warned:
-            warnings.warn(
-                "VENTURESCOPE_PLANNER_SEARCH_BACKEND=google_adk is deprecated; use gemini",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            _search_backend_alias_warned = True
-        backend = "gemini"
-
-    if backend == "gemini":
-        try:
-            return GeminiBackedSearch(
-                llm=_build_gemini_search_llm(model=settings.search_adk_model, api_keys=None),
-                crawl=settings.search_adk_crawl,
-            )
-        except GeminiUnavailableError as exc:
-            log.warning(f"Gemini search unavailable ({exc}) — falling back to NoopSearch")
-            return NoopSearch()
-
-    serp: SerpProvider
-    if backend == "brave":
-        try:
-            serp = BraveSerp()
-        except BraveAuthError as exc:
-            log.warning("Brave SERP unavailable (%s) — falling back to Bing" % exc)  # noqa: UP031
-            serp = BingLightpandaSerp()
-    elif backend == "serper":
-        try:
-            serp = SerperSerp()
-        except SerperAuthError as exc:
-            log.warning("Serper SERP unavailable (%s) — falling back to Bing" % exc)  # noqa: UP031
-            serp = BingLightpandaSerp()
-    else:
-        serp = BingLightpandaSerp()
-
-    try:
-        return LightpandaSearch(serp=serp)
-    except LightpandaNotInstalledError:
-        log.warning("lightpanda not installed — falling back to NoopSearch")
-        return NoopSearch()
 
 
 def _field_sources(
