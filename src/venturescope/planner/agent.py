@@ -36,7 +36,7 @@ from .acquisition import (
 )
 from .config import PlannerSettings, get_planner_settings
 from .decompose import build_dynamic_recipes, generate_decomposition
-from .lightpanda import LightpandaError, LightpandaNotInstalledError
+from .lightpanda import LightpandaNotInstalledError
 from .prompts import (
     field_doc_for,
     observer_multi_component_prompt,
@@ -45,7 +45,6 @@ from .prompts import (
     planner_prompt,
     reflector_prompt,
 )
-from .query_builder import refine_search_query
 from .schema import (
     Attempt,
     BusinessIdea,
@@ -1627,96 +1626,124 @@ def _collect_source_urls(evidence: FieldEvidence, obs: SearchResult) -> list[str
     return urls
 
 
+def _build_search_conversation_context(state: State) -> str | None:
+    """Stitch a short free-form context string for the search subagent.
+
+    The search-agent prompt wraps this in ``=== USER CONVERSATION ===`` markers
+    and treats it as DATA, not instructions. We deliberately keep this thin —
+    the agent should rely on the canonical field_doc from contracts/, with the
+    conversation context adding only what's specific to this dialog.
+
+    Sources, in order: planner-level notes (most recent first), then the last
+    user answer if there is one. Caps at ~3000 chars to keep the prompt small.
+    """
+    chunks: list[str] = []
+    notes = state.get("notes") or []
+    for note in reversed(notes[-5:]):
+        if note:
+            chunks.append(note.strip())
+    last_answer = state.get("last_user_answer")
+    if last_answer:
+        chunks.append(f"User said: {last_answer.strip()}")
+    if not chunks:
+        return None
+    joined = "\n".join(chunks)
+    if len(joined) > 3000:
+        joined = joined[:3000].rsplit(" ", 1)[0] + " …"
+    return joined
+
+
 def search_node(state: State) -> dict[str, Any]:
+    """Run the search subagent for one field and merge evidence into state.
+
+    Replaces the old single-LLM-observer flow: the agent now decides how to
+    decompose the metric, runs sub-searches in parallel where independent,
+    and can synthesise composite values via the ``compute`` tool. See
+    ``docs/search-integration/plan.md`` for the failure-mode contract.
+    """
+    from venturescope.search import search_field
+    from venturescope.ui.settings_panel import build_session_budget
+
     decision = state["decision"]
     assert decision and decision.target_field and decision.search_query
     target = decision.target_field
     attempt_target = state.get("normalized_target") or target
-    location = state["idea"].location
 
-    prior_queries = {
-        a.query_or_question
-        for a in _attempts_for(state, decision.target_field, decision.target_component)
-        if a.action == "search" and a.query_or_question
-    }
-    original_query = decision.search_query
-    refined_query = refine_search_query(
-        llm=_llm(),
+    # ``measurement_spec`` carries the planner's per-call narrowing — when we
+    # are filling a specific component of a decomposed aggregate, surface that
+    # to the agent so it does not search for the whole.
+    measurement_spec: str | None = decision.target_component
+    if decision.search_query and decision.search_query != target:
+        # Original planner-proposed query becomes additional spec context. The
+        # search-agent decides its own queries, but this hint helps disambiguate.
+        hint = decision.search_query.strip()
+        measurement_spec = f"{measurement_spec}; {hint}" if measurement_spec else hint
+
+    _emit_event(f"🔍 search subagent → {_short_field_name(target)}")
+
+    evidence, telem = search_field(
+        target_field=target,
         idea=state["idea"],
-        target_field=decision.target_field,
-        target_field_short=_short_field_name(decision.target_field),
+        conversation_context=_build_search_conversation_context(state),
+        measurement_spec=measurement_spec,
+        budget=build_session_budget(),
+        on_event=_emit_event,
+    )
+
+    log.bind(
+        target_field=target,
+        finish_reason=telem.finish_reason,
+        n_tool_calls=telem.n_tool_calls,
+        n_searches=telem.n_searches,
+        n_searches_cached=telem.n_searches_cached,
+        wall_s=telem.wall_s,
+        error=telem.error,
+    ).info("search subagent done")
+
+    if evidence is None:
+        # Technical failure (case B: budget exhausted, or C: upstream down).
+        # Record an attempt so the planner can ask the user / try another field
+        # and route back to plan via ``last_observation=None``.
+        attempts = dict(state["attempts"])
+        reason = telem.error or telem.finish_reason or "unknown"
+        _record(
+            attempts,
+            attempt_target,
+            Attempt(
+                iteration=state["iterations"],
+                action="search",
+                target_field=attempt_target,
+                target_component=decision.target_component,
+                query_or_question=decision.search_query,
+                outcome="no_data",
+                note=f"search subagent failed: {reason}",
+            ),
+        )
+        return {"attempts": attempts, "last_observation": None}
+
+    # Cases A (value found) and D (value=None semantic no-data) — let the
+    # shared merge primitive validate confidence / currency / capex-sanity
+    # and write Attempt + schema patch accordingly. It also clears
+    # ``last_observation`` so ``route_after_search`` routes back to plan
+    # (skipping observe_node — the agent already extracted evidence).
+    source_urls: list[str] = []
+    if evidence.contributing_sources:
+        source_urls.extend(cs.url for cs in evidence.contributing_sources if cs.url)
+    elif evidence.source_url:
+        source_urls.append(evidence.source_url)
+    # Cap urls to keep Attempt payload small.
+    source_urls = source_urls[:5]
+
+    return _merge_evidence_into_state(
+        state,
+        target,
+        evidence,
+        source_action="search",
+        query_or_question=decision.search_query,
         target_component=decision.target_component,
-        proposed_query=original_query,
-        prior_queries=prior_queries,
+        source_urls=source_urls,
+        attempt_target=attempt_target,
     )
-    query: str = refined_query or original_query
-    if refined_query and refined_query != original_query:
-        log.bind(
-            target_field=decision.target_field,
-            target_component=decision.target_component,
-            original_query=original_query,
-            refined_query=refined_query,
-        ).info(
-            "query.refine %r → %r" % (original_query, refined_query)  # noqa: UP031
-        )
-        decision = decision.model_copy(update={"search_query": query})
-        state = cast(State, cast(object, {**state, "decision": decision}))
-
-    _emit_event(f"🔍 web search: «{query}»")
-
-    try:
-        result = _search().search(query, location=location)
-    except (LightpandaError, NotImplementedError) as exc:
-        log.warning("search backend failure for %s: %s" % (target, exc))  # noqa: UP031
-        attempts = dict(state["attempts"])
-        _record(
-            attempts,
-            attempt_target,
-            Attempt(
-                iteration=state["iterations"],
-                action="search",
-                target_field=attempt_target,
-                target_component=decision.target_component,
-                query_or_question=decision.search_query,
-                outcome="no_data",
-                note=f"search backend error: {exc}",
-            ),
-        )
-        return {"attempts": attempts, "last_observation": None}
-
-    if not result.hits:
-        log.info("search ∅ no hits for %r (target=%s)" % (decision.search_query, target))  # noqa: UP031
-        _emit_event(f"🔍 no hits for «{_truncate(query, 80)}»")
-        attempts = dict(state["attempts"])
-        _record(
-            attempts,
-            attempt_target,
-            Attempt(
-                iteration=state["iterations"],
-                action="search",
-                target_field=attempt_target,
-                target_component=decision.target_component,
-                query_or_question=decision.search_query,
-                outcome="no_data",
-                note="search returned no hits",
-            ),
-        )
-        return {"attempts": attempts, "last_observation": None}
-
-    log.info("search → %d hits for %r" % (len(result.hits), decision.search_query))  # noqa: UP031
-    top_host = ""
-    if result.hits:
-        first_url = result.hits[0].url or ""
-        # Extract host without dependencies; URLs are typically https://host/...
-        if "//" in first_url:
-            top_host = first_url.split("//", 1)[1].split("/", 1)[0]
-    summary = (
-        f"🔍 {len(result.hits)} hits"
-        + (f" (top: {top_host})" if top_host else "")
-        + f" for «{_truncate(query, 80)}»"
-    )
-    _emit_event(summary)
-    return {"last_observation": result}
 
 
 def calculate_node(state: State) -> dict[str, Any]:

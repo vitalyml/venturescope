@@ -119,7 +119,17 @@ def build_session_budget() -> SearchBudget | None:
     ``None`` straight through to ``search_field``, letting the search
     module use its own env defaults. This makes the override layering
     explicit and keeps the search module ignorant of Streamlit.
+
+    Safe to call outside a Streamlit context (e.g. from tests or scripts):
+    when ``st.session_state`` is unavailable it returns ``None`` rather
+    than raising.
     """
+    try:
+        # Touch session_state once to detect ambient context; downstream
+        # ``.get`` calls would raise the same way.
+        state = st.session_state  # noqa: F841
+    except Exception:
+        return None
     if (
         KEY_MAX_TOOL_CALLS not in st.session_state
         and KEY_MAX_PARALLEL not in st.session_state

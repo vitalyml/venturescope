@@ -289,9 +289,15 @@ def test_plan_node_after_blocked_search_fallback_asks_component_question() -> No
 def test_search_node_records_no_data_when_search_is_unconfigured(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from venturescope.planner.search import NoopSearch
+    """When ``search_field`` returns ``None`` evidence (technical failure),
+    ``search_node`` records an ``outcome="no_data"`` attempt and routes
+    back to plan via ``last_observation=None``."""
+    from venturescope.search.schema import SearchTelemetry
 
-    monkeypatch.setattr(planner_agent, "_search", lambda: NoopSearch())
+    def _stub_search_field(**_kwargs: object) -> tuple[None, SearchTelemetry]:
+        return None, SearchTelemetry(finish_reason="upstream_failure", error="stubbed")
+
+    monkeypatch.setattr("venturescope.search.search_field", _stub_search_field)
 
     state = _state_with_profile("subscription_recurring")
     target = "revenue_streams[0].variable_cost_per_unit"

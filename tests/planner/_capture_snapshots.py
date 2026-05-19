@@ -35,6 +35,7 @@ from uuid import uuid4
 
 from langgraph.checkpoint.memory import MemorySaver
 
+import venturescope.search as _venturescope_search
 from venturescope import config as app_config
 from venturescope.llm.fake_client import FakeLLMClient
 from venturescope.planner import (
@@ -54,6 +55,7 @@ from venturescope.planner.schema import (
 )
 from venturescope.planner.search import NoopSearch
 from venturescope.schema.profiles import load_profile
+from venturescope.search.schema import SearchTelemetry
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
@@ -78,6 +80,17 @@ def _profile(name: str = "subscription_recurring") -> dict[str, Any]:
 
 _ORIGINAL_LLM = planner_agent._llm
 _ORIGINAL_SEARCH = planner_agent._search
+_ORIGINAL_SEARCH_FIELD = _venturescope_search.search_field
+
+
+def _no_data_search_field(**_kwargs: Any) -> tuple[Any, SearchTelemetry]:
+    """Stub for ``search_field`` that mimics NoopSearch — never returns data.
+
+    Used by snapshot capture and unit tests so the planner-graph runs end-to-end
+    without touching ADK / OpenAI. ``None`` evidence triggers the search_node
+    "technical failure" branch, recording an ``outcome="no_data"`` attempt.
+    """
+    return (None, SearchTelemetry(finish_reason="upstream_failure", error="stubbed"))
 
 
 def _install_fake_llm(client: FakeLLMClient) -> None:
@@ -86,12 +99,16 @@ def _install_fake_llm(client: FakeLLMClient) -> None:
     if hasattr(planner_agent._llm, "cache_clear"):
         planner_agent._llm.cache_clear()
     planner_agent._llm = lambda: client  # type: ignore[assignment]
+    # Vestigial: ``_search()`` factory is still called by ``_fetch_u_plus_ref_benchmark``
+    # until MR2 Step 2; keep the NoopSearch stub for that path.
     planner_agent._search = lambda: NoopSearch()  # type: ignore[assignment]
+    _venturescope_search.search_field = _no_data_search_field  # type: ignore[assignment]
 
 
 def _reset_caches() -> None:
     planner_agent._llm = _ORIGINAL_LLM  # type: ignore[assignment]
     planner_agent._search = _ORIGINAL_SEARCH  # type: ignore[assignment]
+    _venturescope_search.search_field = _ORIGINAL_SEARCH_FIELD  # type: ignore[assignment]
     if hasattr(planner_agent._llm, "cache_clear"):
         planner_agent._llm.cache_clear()
     get_planner_settings.cache_clear()
