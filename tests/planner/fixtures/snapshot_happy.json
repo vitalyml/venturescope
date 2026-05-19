@@ -1,0 +1,21 @@
+{
+  "events": [
+    "🧠 planning step 1",
+    "→ asking you about price_per_unit",
+    "📝 reading your answer for price_per_unit",
+    "✓ price_per_unit = 49.0 USD/month (conf=high)",
+    "🧠 planning step 2",
+    "✅ finishing turn"
+  ],
+  "iterations": [
+    {
+      "decision_action": "finish",
+      "decision_target": null,
+      "iterations": 2,
+      "last_calculation_status": null,
+      "notes_count": 0,
+      "status": "done"
+    }
+  ],
+  "scenario": "happy"
+}
