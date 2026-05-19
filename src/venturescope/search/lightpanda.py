@@ -1,7 +1,8 @@
 """Subprocess wrapper around the lightpanda headless browser binary.
 
-Single source of truth for invoking ``lightpanda``. The planner's search
-backend uses this for both SERP fetches and per-result page renders.
+Single source of truth for invoking ``lightpanda``. The search subagent
+calls it during ``search_sub_metric`` to render each source page into
+markdown for the map step.
 """
 
 from __future__ import annotations
@@ -11,11 +12,17 @@ import shutil
 import subprocess
 from typing import Literal
 
-from .config import get_planner_settings
+from venturescope.search.config import get_search_settings
 
 log = logging.getLogger(__name__)
 
 DumpMode = Literal["html", "markdown", "semantic_tree", "semantic_tree_text"]
+
+# Hard wall timeout for one lightpanda fetch. Callers pass an explicit
+# ``timeout_s`` for tighter budgets; this is the fallback when nothing was
+# requested. Was previously sourced from PlannerSettings.search_fetch_timeout_s
+# (deleted with the legacy search backends).
+_DEFAULT_FETCH_TIMEOUT_S = 20.0
 
 
 class LightpandaError(RuntimeError):
@@ -44,7 +51,7 @@ def fetch(
     :class:`LightpandaTimeoutError` on wall-clock timeout, or
     :class:`LightpandaError` on a non-zero exit.
     """
-    settings = get_planner_settings()
+    settings = get_search_settings()
     binary = settings.lightpanda_bin
     if shutil.which(binary) is None:
         raise LightpandaNotInstalledError(
@@ -59,7 +66,10 @@ def fetch(
         args += ["--wait-until", wait_until]
     args.append(url)
 
-    wall_timeout = timeout_s if timeout_s is not None else settings.search_fetch_timeout_s
+    # Default timeout is now baked here (was planner-config setting, killed
+    # along with the legacy search backends). Callers — primarily
+    # search/subsearch.py — pass an explicit ``timeout_s`` anyway.
+    wall_timeout = timeout_s if timeout_s is not None else _DEFAULT_FETCH_TIMEOUT_S
     try:
         result = subprocess.run(
             args,

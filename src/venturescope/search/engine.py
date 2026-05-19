@@ -1,11 +1,10 @@
 """Thin sync adapter over :meth:`GeminiClient.grounded_web_search`.
 
-The full ``GeminiBackedSearch`` (in ``planner/search.py``) is built for
-the old single-observer flow: it copies the same synthesis text into
-every hit and uses a title-as-hostname URL hack. The search subagent
-needs neither — it does HEAD-based redirect resolution and fetches each
-URL with lightpanda+trafilatura. So this module only exposes the raw
-grounded call. All extraction logic lives in ``search/subsearch.py``.
+We deliberately do not wrap the result with hit-list construction,
+anti-info filtering, or per-URL extraction — the search subagent does
+its own HEAD-based redirect resolution and fetches each URL with
+lightpanda+trafilatura (see ``search/subsearch.py``). This module is
+just the grounded call.
 
 The retry / lazy-import / API-key rotation infrastructure we want is
 already inside :class:`GeminiClient` one level below; we get it for

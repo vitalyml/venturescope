@@ -7,8 +7,8 @@ Pipeline (all stages have their own short helper):
 2.  Grounded ADK call — one ``GoogleAdkSearch.grounded_search`` to get
     synthesis text + grounding URLs.
 3.  HEAD-resolve — follow Vertex redirect URLs to their real domain via
-    HTTP HEAD (cached in-process). This replaces the title-as-hostname
-    hack used by the legacy ``GeminiBackedSearch``.
+    HTTP HEAD (cached in-process). Replaces the title-as-hostname hack
+    used by the pre-refactor backend.
 4.  Fetch — top-K URLs via lightpanda + trafilatura, also pulling an
     HTML metadata publish date before content truncation.
 5.  Map (weak LLM × N, parallel) — extract one numeric value per source
@@ -43,17 +43,17 @@ from venturescope.contracts.field_docs import ContributingSource
 from venturescope.llm.client import LLMClient
 from venturescope.llm.errors import LLMError, LLMInvalidOutputError, LLMTimeoutError
 from venturescope.observability.logging import get_logger
-from venturescope.planner.lightpanda import (
-    LightpandaError,
-    LightpandaTimeoutError,
-)
-from venturescope.planner.lightpanda import (
-    fetch as lightpanda_fetch,
-)
 from venturescope.planner.schema import BusinessIdea, FieldEvidence
 from venturescope.search.cache import build_cache_key, lookup, store
 from venturescope.search.config import SearchSettings
 from venturescope.search.engine import GoogleAdkSearch
+from venturescope.search.lightpanda import (
+    LightpandaError,
+    LightpandaTimeoutError,
+)
+from venturescope.search.lightpanda import (
+    fetch as lightpanda_fetch,
+)
 
 log = get_logger(__name__)
 

@@ -29,6 +29,7 @@ DEFAULT_LLM_TIMEOUT_S = 120.0
 DEFAULT_CACHE_TTL_DAYS = 30
 DEFAULT_MAX_TRANSIENT_RETRIES = 2
 DEFAULT_TRANSIENT_RETRY_BACKOFF_S = 8
+DEFAULT_LIGHTPANDA_BIN = "lightpanda"
 
 
 class SearchSettings(BaseModel):
@@ -68,6 +69,9 @@ class SearchSettings(BaseModel):
 
     transient_retry_backoff_s: int = DEFAULT_TRANSIENT_RETRY_BACKOFF_S
     """Sleep between transient retries."""
+
+    lightpanda_bin: str = DEFAULT_LIGHTPANDA_BIN
+    """Path to the lightpanda binary used by the page-fetch step."""
 
     @field_validator("adk_model", "agent_model", "weak_model")
     @classmethod
@@ -119,6 +123,7 @@ def get_search_settings() -> SearchSettings:
                 str(DEFAULT_TRANSIENT_RETRY_BACKOFF_S),
             )
         ),
+        lightpanda_bin=os.getenv("VENTURESCOPE_SEARCH_LIGHTPANDA_BIN", DEFAULT_LIGHTPANDA_BIN),
     )
 
 

@@ -303,7 +303,7 @@ def scenario_calc_blocked() -> tuple[list[str], list[dict[str, Any]], dict[str, 
 
 
 def _drive_search_no_obs(graph: Any, conversation_id: Any) -> list[PlannerStepResult]:
-    """Drive one step where planner picks search; NoopSearch yields no observation."""
+    """Drive one step where planner picks search; the stubbed search_field yields no data."""
     result = run_planner_step(
         graph,
         conversation_id=conversation_id,
@@ -317,7 +317,7 @@ def _drive_search_no_obs(graph: Any, conversation_id: Any) -> list[PlannerStepRe
 
 
 def scenario_search_no_obs() -> tuple[list[str], list[dict[str, Any]], dict[str, Any]]:
-    """Planner emits a search decision; NoopSearch produces no observation."""
+    """Planner emits a search decision; the stubbed search_field produces no evidence."""
     target = "revenue_streams[0].price_per_unit"
     _install_fake_llm(
         FakeLLMClient(
