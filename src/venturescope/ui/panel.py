@@ -113,6 +113,7 @@ def render_calculator_panel(
         else None
     )
     initial_params = calc.params_from_document(document)
+    provenance = calc.provenance_from_document(document)
 
     if document is not None:
         filled = sum(1 for value in initial_params.values() if value is not None)
@@ -125,7 +126,9 @@ def render_calculator_panel(
 
     st.subheader("Inputs")
     params = calc.render_input_editor(
-        initial_params, source_fingerprint=_document_fingerprint(document)
+        initial_params,
+        provenance=provenance,
+        source_fingerprint=_document_fingerprint(document),
     )
 
     st.subheader("Run settings")

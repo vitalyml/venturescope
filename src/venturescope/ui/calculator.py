@@ -224,44 +224,86 @@ def _param_value_or_none(param: Parameter[Any] | None) -> float | None:
         return None
 
 
+@dataclass(frozen=True)
+class ParamProvenance:
+    """Provenance of one seeded calculator input, projected from its Parameter.
+
+    Carries the metadata the calculator itself does not need but the inputs
+    table should show: where each number came from and how confident it is.
+    """
+
+    source: str | None = None
+    source_ref: str | None = None
+    source_refs: tuple[str, ...] = ()
+    confidence: float | None = None
+
+
+_EMPTY_PROVENANCE = ParamProvenance()
+
+
+def _params_by_key(doc: BusinessDocument | None) -> dict[str, Parameter[Any] | None]:
+    """Map each calculator input key to its Parameter in the document (or None).
+
+    Single source of truth for the schema-path → input-key projection so values
+    and provenance never drift apart.
+    """
+    if doc is None:
+        return {spec.key: None for spec in INPUT_SPECS}
+
+    core = doc.core
+    rs = doc.revenue_streams[0] if doc.revenue_streams else None
+    cd = doc.customer_dynamics
+    return {
+        "price_per_unit": rs.price_per_unit if rs else None,
+        "units_per_month_initial": rs.units_per_month_initial if rs else None,
+        "organic_new_subscribers_per_month": (rs.organic_new_subscribers_per_month if rs else None),
+        "variable_cost_per_unit": rs.variable_cost_per_unit if rs else None,
+        "acquisition_cost_per_customer": cd.acquisition_cost_per_customer if cd else None,
+        "monthly_churn_rate": cd.monthly_churn_rate if cd else None,
+        "opex_salaries_monthly": core.opex_salaries_monthly,
+        "opex_rent_utilities_monthly": core.opex_rent_utilities_monthly,
+        "opex_marketing_monthly": core.opex_marketing_monthly,
+        "opex_other_monthly": core.opex_other_monthly,
+        "capex_initial": core.capex_initial,
+        "founding_capital": core.founding_capital,
+        "launch_horizon_months": core.launch_horizon_months,
+        "target_runway_months": core.target_runway_months,
+        "effective_tax_rate": core.effective_tax_rate,
+    }
+
+
 def params_from_document(doc: BusinessDocument | None) -> dict[str, float | None]:
-    """Project a BusinessDocument onto the calculator input keys.
+    """Project a BusinessDocument onto the calculator input keys (values only).
 
     Missing parameters (status=MISSING or value=None) come back as None so the
     UI can render empty cells; the user can then fill them manually.
     """
-    out = empty_params()
-    if doc is None:
-        return out
+    return {key: _param_value_or_none(param) for key, param in _params_by_key(doc).items()}
 
-    core = doc.core
-    out["launch_horizon_months"] = _param_value_or_none(core.launch_horizon_months)
-    out["target_runway_months"] = _param_value_or_none(core.target_runway_months)
-    out["founding_capital"] = _param_value_or_none(core.founding_capital)
-    out["capex_initial"] = _param_value_or_none(core.capex_initial)
-    out["opex_salaries_monthly"] = _param_value_or_none(core.opex_salaries_monthly)
-    out["opex_rent_utilities_monthly"] = _param_value_or_none(core.opex_rent_utilities_monthly)
-    out["opex_marketing_monthly"] = _param_value_or_none(core.opex_marketing_monthly)
-    out["opex_other_monthly"] = _param_value_or_none(core.opex_other_monthly)
-    out["effective_tax_rate"] = _param_value_or_none(core.effective_tax_rate)
 
-    if doc.revenue_streams:
-        rs = doc.revenue_streams[0]
-        out["price_per_unit"] = _param_value_or_none(rs.price_per_unit)
-        out["units_per_month_initial"] = _param_value_or_none(rs.units_per_month_initial)
-        out["organic_new_subscribers_per_month"] = _param_value_or_none(
-            rs.organic_new_subscribers_per_month
-        )
-        out["variable_cost_per_unit"] = _param_value_or_none(rs.variable_cost_per_unit)
+def _provenance_of(param: Parameter[Any] | None) -> ParamProvenance:
+    if param is None or param.value is None or param.status == ParameterStatus.MISSING:
+        return _EMPTY_PROVENANCE
+    source = (
+        param.source.value
+        if isinstance(param.source, SourceType)
+        else (str(param.source) if param.source is not None else None)
+    )
+    return ParamProvenance(
+        source=source,
+        source_ref=param.source_ref,
+        source_refs=tuple(param.source_refs or ()),
+        confidence=param.confidence,
+    )
 
-    if doc.customer_dynamics is not None:
-        cd = doc.customer_dynamics
-        out["acquisition_cost_per_customer"] = _param_value_or_none(
-            cd.acquisition_cost_per_customer
-        )
-        out["monthly_churn_rate"] = _param_value_or_none(cd.monthly_churn_rate)
 
-    return out
+def provenance_from_document(doc: BusinessDocument | None) -> dict[str, ParamProvenance]:
+    """Project per-input provenance (source, URLs, confidence) from the document.
+
+    Mirrors ``params_from_document`` over the same key mapping. Empty provenance
+    for any input the dialog has not filled.
+    """
+    return {key: _provenance_of(param) for key, param in _params_by_key(doc).items()}
 
 
 def missing_input_specs(params: dict[str, float | None]) -> list[InputSpec]:
@@ -495,12 +537,43 @@ def _scaled_for_display(value: float | None, scale: float) -> float | None:
     return float(value) * scale
 
 
-def _input_rows(params: dict[str, float | None]) -> list[dict[str, Any]]:
+def _source_url(prov: ParamProvenance) -> str | None:
+    """Primary http(s) URL backing this value, if any."""
+    refs = list(prov.source_refs) or ([prov.source_ref] if prov.source_ref else [])
+    for ref in refs:
+        if isinstance(ref, str) and ref.startswith(("http://", "https://")):
+            return ref
+    return None
+
+
+def _format_source_cell(prov: ParamProvenance) -> str | None:
+    """Source cell for the LinkColumn: a clickable URL, or empty.
+
+    Non-URL provenance (user/dialog answers, defaults) renders blank here — the
+    Confidence column still marks those rows as gathered values, while purely
+    manual table entries stay blank in both columns.
+    """
+    return _source_url(prov)
+
+
+def _format_confidence_cell(prov: ParamProvenance) -> str:
+    if prov.confidence is None:
+        return ""
+    return f"{prov.confidence * 100:.0f}%"
+
+
+def _input_rows(
+    params: dict[str, float | None],
+    provenance: dict[str, ParamProvenance] | None = None,
+) -> list[dict[str, Any]]:
+    prov_map = provenance or {}
     return [
         {
             "Group": spec.group,
             "Variable": spec.label,
             "Value": _scaled_for_display(params.get(spec.key), spec.scale),
+            "Confidence": _format_confidence_cell(prov_map.get(spec.key, _EMPTY_PROVENANCE)),
+            "Source": _format_source_cell(prov_map.get(spec.key, _EMPTY_PROVENANCE)),
             "Unit": spec.unit,
             "Description": spec.description,
             "key": spec.key,
@@ -535,6 +608,7 @@ def _params_from_rows(rows: pd.DataFrame) -> tuple[dict[str, float | None], list
 def render_input_editor(
     initial_params: dict[str, float | None],
     *,
+    provenance: dict[str, ParamProvenance] | None = None,
     source_fingerprint: str | None = None,
 ) -> dict[str, float | None]:
     """Render the editable inputs table.
@@ -542,6 +616,11 @@ def render_input_editor(
     ``initial_params`` seeds the table on first render and whenever
     ``source_fingerprint`` changes (e.g. a new SchemaSnapshot from the dialog).
     User edits between reseeds are preserved.
+
+    ``provenance`` adds read-only Source / Confidence columns describing where
+    each seeded value came from. It is derived from the same document as
+    ``initial_params`` (constant per ``source_fingerprint``), so it never churns
+    the editor's identity between edits — only ``Value`` is editable.
     """
     if (
         _PARAMS_KEY not in st.session_state
@@ -566,14 +645,30 @@ def render_input_editor(
             st.rerun()
 
     edited = st.data_editor(
-        pd.DataFrame(_input_rows(st.session_state[_PARAMS_KEY])),
+        pd.DataFrame(_input_rows(st.session_state[_PARAMS_KEY], provenance)),
         key=f"ui_calc_editor_{st.session_state[_EDITOR_VERSION_KEY]}",
         use_container_width=True,
         hide_index=True,
-        disabled=["Group", "Variable", "Unit", "Description", "key"],
-        column_order=["Group", "Variable", "Value", "Unit", "Description"],
+        disabled=["Group", "Variable", "Confidence", "Source", "Unit", "Description", "key"],
+        column_order=["Group", "Variable", "Value", "Confidence", "Source", "Unit", "Description"],
         column_config={
             "Value": st.column_config.NumberColumn("Value", step=0.1, format="%.4g"),
+            "Confidence": st.column_config.TextColumn(
+                "Confidence",
+                width="small",
+                help=(
+                    "Confidence of the value gathered by the dialog / search. "
+                    "Empty for values entered manually here."
+                ),
+            ),
+            "Source": st.column_config.LinkColumn(
+                "Source",
+                width="small",
+                help=(
+                    "Source URL for the value (click to open). Empty for values "
+                    "provided in the dialog or typed here manually."
+                ),
+            ),
             "Group": st.column_config.TextColumn("Group", width="small"),
             "Variable": st.column_config.TextColumn("Variable", width="medium"),
             "Unit": st.column_config.TextColumn("Unit", width="medium"),
