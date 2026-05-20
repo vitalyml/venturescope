@@ -2,6 +2,30 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## LLM structured output — Pydantic with Field descriptions
+
+When calling `llm.structured(schema=...)`, always define the schema as a Pydantic model with `Field(description=...)` on every field. The description is injected into the JSON schema and directly guides the model — a missing or vague description degrades output quality.
+
+```python
+class MyResponse(BaseModel):
+    value: float = Field(..., description="Monthly cost in the target currency")
+    confidence: Literal["high", "medium", "low"] = Field(..., description="...")
+```
+
+Note: `dict[str, Any]` fields are rejected by OpenAI structured output — use `list[ItemModel]` instead.
+
+## Eval methodology — overfitting is FORBIDDEN
+
+When working on eval pipelines (`notebooks/metrics/`), fixes must address **general failure classes**, not specific eval cases.
+
+FORBIDDEN:
+
+- Adding a magic constant tuned to a specific case (e.g. "multiply by 1.25 for UK")
+- Writing regex patterns that match exactly the units seen in failing cases
+- Any logic whose sole effect is making a specific test case pass
+
+REQUIRED: ask "what is the general mechanism that breaks here, and what is the general fix?"
+
 ## Python / Poetry setup
 
 System Python is 3.11; project requires 3.12. Poetry 2.4.0 is installed at `~/.local/bin/poetry` (not in PATH by default). Always prefix commands with `PATH="/usr/local/opt/python@3.12/bin:$PATH"` or add that to shell profile.
@@ -38,6 +62,27 @@ When runtime execution is needed, use the Jupyter MCP server connected to the li
 Use Jupyter MCP for running cells, inspecting outputs, and debugging execution errors.
 
 Do not use Jupyter MCP as a reason to edit raw `.ipynb` JSON. Source edits still belong in the paired `.py:percent` file.
+
+### When MCP can't see the notebook (0 cells, or Jupyter shows "Bad request / File Load Error")
+
+This is a Jupytext mtime conflict: `.ipynb` and `.py` got out of sync (one is newer than the other beyond Jupytext's 1-second margin), and jupyter-collaboration refuses to load the notebook into a YDoc room.
+
+**Resolve by aligning `.py` with the `.ipynb`**, not the other way around. The `.ipynb` is what Jupyter is actively using (with executed outputs, kernel state visible to the user). Treat it as the live state to preserve:
+
+```bash
+poetry run jupytext --sync path/to/notebook.ipynb
+```
+
+Passing the `.ipynb` argument forces Jupytext to use it as the source and update `.py`. Do **not** sync in the reverse direction here — it risks rewriting `.ipynb` from a stale `.py` and overwriting cell outputs the user just produced.
+
+### Preserve cell outputs
+
+Cell outputs (executed results, plots, error tracebacks) are expensive to regenerate and often the whole point of running a notebook. Default to operations that keep them:
+
+- **Adding/editing cells**: prefer Jupyter MCP tools (`insert_cell`, `edit_cell_source`, `overwrite_cell_source`) — they edit the live YDoc and outputs of untouched cells survive.
+- **When editing the paired `.py` and syncing `.py → .ipynb`**: Jupytext only replaces cell sources, existing outputs in `.ipynb` are kept. Still, back up `.ipynb` to `/tmp` before a sync if the run was expensive, and verify outputs survived afterwards.
+- **Never `Write` a `.ipynb` wholesale** — that nukes outputs unconditionally.
+- **`jupytext --sync` direction matters**: if `.ipynb` is newer (user just ran cells), syncing `.py → .ipynb` would only update unchanged cells' sources and leave outputs alone; but if `.py` is newer and the user has unsaved live state, prefer to sync `.ipynb → .py` instead (see previous section).
 
 ## code-review-graph usage
 

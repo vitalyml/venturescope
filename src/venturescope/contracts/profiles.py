@@ -82,6 +82,17 @@ class FieldAcquisition(BaseModel):
     reference_path: str | None = None
     output_unit: str | None = None
     allow_direct: bool = False
+    show_market_benchmark: bool = False
+    """U+ref flag — user-decided field where a market benchmark is still useful.
+
+    When ``True``, ``ask_user_node`` runs a one-shot structured search via the
+    search subagent before asking the user, and renders the result as a
+    "≈ X UNIT from <source> — tap to confirm" prefill alongside the question.
+    Only meaningful for fields that take user input (``source_preference``
+    starting with USER); for web-first fields the search-then-ask flow already
+    surfaces the same evidence. Replaces the hardcoded
+    ``_U_PLUS_REF_FIELDS`` set so each profile can declare its own U+ref subset
+    in JSON rather than in Python."""
 
     @model_validator(mode="after")
     def validate_recipe(self) -> FieldAcquisition:

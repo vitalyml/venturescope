@@ -324,7 +324,8 @@ def _collect_inputs(
 
     churn_rate_monthly = _resolve_churn(customer_dynamics, errors=errors)
     if churn_rate_monthly is not None:
-        _validate_fraction(churn_rate_monthly, errors)
+        _validate_percent(churn_rate_monthly, errors)
+        churn_rate_monthly = _percent_to_fraction(churn_rate_monthly)
 
     # Organic flat adds per month (optional; 0 = pure paid acquisition).
     organic_new_subscribers = _optional_float(
@@ -376,7 +377,8 @@ def _collect_inputs(
             "No tax-rate default was inserted."
         )
     else:
-        _validate_fraction(effective_tax_rate, errors)
+        _validate_percent(effective_tax_rate, errors)
+        effective_tax_rate = _percent_to_fraction(effective_tax_rate)
 
     target_runway_months = _optional_float(
         "core.target_runway_months",
@@ -605,6 +607,24 @@ def _validate_non_negative(input_value: _InputValue, errors: list[str]) -> None:
 def _validate_fraction(input_value: _InputValue, errors: list[str]) -> None:
     if not 0.0 <= input_value.value <= 1.0:
         errors.append(f"{input_value.path} must be between 0 and 1.")
+
+
+def _validate_percent(input_value: _InputValue, errors: list[str]) -> None:
+    if not 0.0 <= input_value.value <= 100.0:
+        errors.append(f"{input_value.path} must be between 0 and 100 (percent).")
+
+
+def _percent_to_fraction(input_value: _InputValue) -> _InputValue:
+    """Convert a percent input (0-100) to its decimal-fraction equivalent (0-1).
+
+    Search and user input for rates (churn, tax) almost always arrive as
+    percentages — web sources quote ``5%`` not ``0.05``. The schema stores
+    them as percent (0-100) so the planner doesn't have to pre-convert and
+    can't silently lose a factor of 100. Internal calculator math uses the
+    fraction throughout; this helper converts at the input boundary so the
+    rest of the engine stays untouched.
+    """
+    return replace(input_value, value=input_value.value / 100.0)
 
 
 def _single_currency(values: list[_InputValue | None], *, errors: list[str]) -> str | None:

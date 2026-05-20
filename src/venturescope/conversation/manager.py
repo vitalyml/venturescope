@@ -79,6 +79,7 @@ class MessageView:
     content: str
     seq: int
     turn_status: str | None
+    planner_events: list[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -379,18 +380,29 @@ class ConversationManager:
                 "last_user_message": text,
             }
 
+            collected_events: list[str] = []
+
+            def _capture_event(message: str) -> None:
+                if not message:
+                    return
+                collected_events.append(message)
+                if on_planner_event is not None:
+                    on_planner_event(message)
+
             try:
                 state_out = self._invoke_graph(
                     conversation_id,
                     state_in,
                     on_progress=on_progress,
-                    on_planner_event=on_planner_event,
+                    on_planner_event=_capture_event,
                 )
             except Exception as exc:  # hard failure path
                 self._record_hard_failure(conversation_id, user_message_id, exc)
                 raise ManagerError(str(exc)) from exc
 
-            return self._finalize_turn(conversation_id, user_message_id, state_out)
+            return self._finalize_turn(
+                conversation_id, user_message_id, state_out, planner_events=collected_events
+            )
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -525,6 +537,7 @@ class ConversationManager:
         conversation_id: UUID,
         user_message_id: UUID,
         state_out: dict[str, Any],
+        planner_events: list[str] | None = None,
     ) -> AssistantReply:
         assistant_text = state_out.get("assistant_reply") or ""
         detected_profile = state_out.get("detected_profile")
@@ -542,7 +555,12 @@ class ConversationManager:
                     session, conversation_id, detected_profile, confidence
                 )
 
-            MessageRepo.append_assistant(session, conversation_id, assistant_text)
+            assistant_meta: dict[str, Any] | None = None
+            if planner_events:
+                assistant_meta = {"planner_events": list(planner_events)}
+            MessageRepo.append_assistant(
+                session, conversation_id, assistant_text, meta=assistant_meta
+            )
 
             if isinstance(new_schema, dict) and new_schema:
                 prior_snapshot = SnapshotRepo.latest(session, conversation_id)
@@ -616,6 +634,7 @@ class ConversationManager:
                     content=row.content,
                     seq=row.seq,
                     turn_status=row.turn_status,
+                    planner_events=_planner_events_from_meta(row.meta),
                 )
                 for row in rows
             ]
@@ -631,6 +650,16 @@ class ConversationManager:
             messages=messages,
             latest_schema=latest_schema,
         )
+
+
+def _planner_events_from_meta(meta: dict[str, Any] | None) -> list[str] | None:
+    if not isinstance(meta, dict):
+        return None
+    events = meta.get("planner_events")
+    if not isinstance(events, list):
+        return None
+    cleaned = [str(item) for item in events if isinstance(item, str) and item.strip()]
+    return cleaned or None
 
 
 def _title_from_text(text: str, *, max_len: int = 60) -> str:

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import contextvars
 import re
-import warnings
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
@@ -21,8 +20,8 @@ from venturescope.contracts.profiles import FieldAcquisition
 from venturescope.llm.client import LLMClient
 from venturescope.llm.errors import LLMError, LLMInvalidOutputError, LLMTimeoutError
 from venturescope.llm.factory import LLMOverrides, build_llm
-from venturescope.llm.gemini_client import GeminiUnavailableError
 from venturescope.observability.logging import get_logger
+from venturescope.search.engine import ADK_SYNTHESIS_URL
 
 from .acquisition import (
     acquisition_task_summary,
@@ -36,7 +35,6 @@ from .acquisition import (
 )
 from .config import PlannerSettings, get_planner_settings
 from .decompose import build_dynamic_recipes, generate_decomposition
-from .lightpanda import LightpandaError, LightpandaNotInstalledError
 from .prompts import (
     field_doc_for,
     observer_multi_component_prompt,
@@ -45,7 +43,6 @@ from .prompts import (
     planner_prompt,
     reflector_prompt,
 )
-from .query_builder import refine_search_query
 from .schema import (
     Attempt,
     BusinessIdea,
@@ -57,26 +54,11 @@ from .schema import (
 from .schema_adapter import (
     empty_schema_for_profile,
     field_source,
+    is_planner_skipped_path,
     iter_schema_leaves,
     merge_evidence,
     missing_leaves,
     navigate_schema_path,
-)
-from .search import (
-    ADK_SYNTHESIS_URL,
-    BingLightpandaSerp,
-    BraveAuthError,
-    BraveSerp,
-    FirecrawlAuthError,
-    FirecrawlSearch,
-    GeminiBackedSearch,
-    LightpandaSearch,
-    NoopSearch,
-    SearchProtocol,
-    SerperAuthError,
-    SerperSerp,
-    SerpProvider,
-    _build_gemini_search_llm,
 )
 
 # Structured logs use ``log.bind(**fields).<level>(msg)`` (equivalent to the prior
@@ -84,9 +66,6 @@ from .search import (
 # verbatim, including ``%s``-style placeholders, and pre-formatted with ``%`` so
 # Loguru's ``str.format`` substitution does not consume them.
 log = get_logger(__name__)
-
-_search_backend_alias_warned = False
-
 
 _MONETARY_LEAF_PATHS: frozenset[str] = frozenset(
     {
@@ -143,65 +122,10 @@ def _enter_iteration(state: State) -> State | _IterationEarlyExit:
     return state
 
 
-def _search() -> SearchProtocol:
-    settings = get_planner_settings()
-    backend = settings.search_backend
-
-    # Firecrawl bundles SERP + content extraction in one call — no lightpanda
-    # render needed. Fall back to lightpanda+Bing on missing key.
-    if backend == "firecrawl":
-        try:
-            return FirecrawlSearch()
-        except FirecrawlAuthError as exc:
-            log.warning("Firecrawl unavailable (%s) — falling back to lightpanda+Bing" % exc)  # noqa: UP031
-
-    global _search_backend_alias_warned
-    if backend == "google_adk":
-        if not _search_backend_alias_warned:
-            warnings.warn(
-                "VENTURESCOPE_PLANNER_SEARCH_BACKEND=google_adk is deprecated; use gemini",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            _search_backend_alias_warned = True
-        backend = "gemini"
-
-    if backend == "gemini":
-        try:
-            return GeminiBackedSearch(
-                llm=_build_gemini_search_llm(model=settings.search_adk_model, api_keys=None),
-                crawl=settings.search_adk_crawl,
-            )
-        except GeminiUnavailableError as exc:
-            log.warning(f"Gemini search unavailable ({exc}) — falling back to NoopSearch")
-            return NoopSearch()
-
-    serp: SerpProvider
-    if backend == "brave":
-        try:
-            serp = BraveSerp()
-        except BraveAuthError as exc:
-            log.warning("Brave SERP unavailable (%s) — falling back to Bing" % exc)  # noqa: UP031
-            serp = BingLightpandaSerp()
-    elif backend == "serper":
-        try:
-            serp = SerperSerp()
-        except SerperAuthError as exc:
-            log.warning("Serper SERP unavailable (%s) — falling back to Bing" % exc)  # noqa: UP031
-            serp = BingLightpandaSerp()
-    else:
-        serp = BingLightpandaSerp()
-
-    try:
-        return LightpandaSearch(serp=serp)
-    except LightpandaNotInstalledError:
-        log.warning("lightpanda not installed — falling back to NoopSearch")
-        return NoopSearch()
-
-
 def _field_sources(
     schema_dict: dict[str, Any],
     recipes: Mapping[str, FieldAcquisition] | None = None,
+    static_field_acquisition: Mapping[str, Any] | None = None,
 ) -> dict[str, str]:
     """Map each leaf path to its prompt-visible source label.
 
@@ -220,13 +144,33 @@ def _field_sources(
     planner LLM frequently misread as "ask the user is fine" — even for fields
     the profile explicitly wanted searched first. Preserving order fixes that.
 
-    Falls back to the path-based heuristic in :func:`field_source` for leaves
-    without a recipe (e.g. ad-hoc fields).
+    ``recipes`` only carries dynamic decompositions (composite parents).
+    Direct fields with ``mode=="direct"`` live in ``static_field_acquisition``
+    instead. Both are consulted so direct-mode source_preference (e.g. USER-only
+    fields like ``revenue_streams[0].units_per_month_initial``) does not fall
+    through to the path-based heuristic in :func:`field_source`, which would
+    otherwise return ``"web"`` for any path containing the leaf token.
     """
+    static = static_field_acquisition or {}
     sources: dict[str, str] = {}
     for path, _ in iter_schema_leaves(schema_dict):
+        if is_planner_skipped_path(path):
+            continue
+        pref: list[SourceType] | None = None
         recipe = recipes.get(path) if recipes else None
-        pref = recipe.source_preference if recipe is not None else None
+        if recipe is not None and recipe.source_preference:
+            pref = list(recipe.source_preference)
+        else:
+            raw_recipe = static.get(path)
+            if isinstance(raw_recipe, FieldAcquisition):
+                pref = list(raw_recipe.source_preference) if raw_recipe.source_preference else None
+            elif isinstance(raw_recipe, Mapping):
+                raw_pref = raw_recipe.get("source_preference")
+                if isinstance(raw_pref, list) and raw_pref:
+                    try:
+                        pref = [SourceType(item) for item in raw_pref]
+                    except (ValueError, TypeError):
+                        pref = None
         if pref:
             has_web = SourceType.WEB in pref
             has_user = SourceType.USER in pref
@@ -247,15 +191,25 @@ _BLOCKED_PATH_RE = re.compile(r"(?P<path>[a-zA-Z_]\w*(?:\[\d+\])?(?:\.[a-zA-Z_]\
 
 
 # ADR-0005 §C: U+ref fields are user-decided but a market benchmark is shown
-# alongside the question. Subscription-profile-specific for now; can be moved
-# to profile JSON if/when other profiles need the same behaviour.
-_U_PLUS_REF_FIELDS: frozenset[str] = frozenset(
-    {
-        "revenue_streams[0].price_per_unit",
-        "revenue_streams[0].organic_new_subscribers_per_month",
-        "core.avg_salary_monthly",
-    }
-)
+# alongside the question. The set is now declared per-profile via the
+# ``show_market_benchmark`` flag on ``FieldAcquisition`` entries in the
+# profile JSON (e.g. ``schema/profiles/subscription_recurring.json``).
+# ``_field_has_market_benchmark`` checks that flag against the state's
+# ``static_field_acquisition`` map at decision time.
+
+
+def _field_has_market_benchmark(
+    static_field_acquisition: Mapping[str, Any] | None,
+    target_field: str | None,
+) -> bool:
+    if not target_field or not isinstance(static_field_acquisition, Mapping):
+        return False
+    recipe = static_field_acquisition.get(target_field)
+    if isinstance(recipe, FieldAcquisition):
+        return bool(recipe.show_market_benchmark)
+    if isinstance(recipe, Mapping):
+        return bool(recipe.get("show_market_benchmark"))
+    return False
 
 
 def _u_plus_ref_benchmark_query(target: str, idea: BusinessIdea) -> str:
@@ -424,32 +378,32 @@ def _fetch_u_plus_ref_benchmark(target: str, idea: BusinessIdea) -> tuple[str, l
         return None
     query = _u_plus_ref_benchmark_query(target, idea)
     try:
-        result = _search().search(query, location=idea.location)
+        from venturescope.search.engine import GoogleAdkSearch
+
+        grounded = GoogleAdkSearch().grounded_search(query, location=idea.location)
     except Exception as exc:  # noqa: BLE001
         log.warning(f"U+ref benchmark search failed for {target!r}: {type(exc).__name__}: {exc}")
         return None
-    if not result.hits:
+
+    synthesis_text = (grounded.text or "").strip()
+    if not synthesis_text and not grounded.grounding_urls:
         return None
 
     hint = ""
-    for h in result.hits:
-        raw = (h.content or "").strip()
-        if not raw:
-            continue
-        cleaned = _clean_hint_markup(raw)
-        if not cleaned or _is_anti_info(cleaned):
-            continue
-        hint = cleaned
-        break
+    if synthesis_text:
+        cleaned = _clean_hint_markup(synthesis_text)
+        if cleaned and not _is_anti_info(cleaned):
+            hint = cleaned
     if hint and len(hint) > 280:
         # Truncate on a word boundary so the visible hint doesn't end
-        # mid-token like "[Market Insight..." (Firecrawl markdown blob).
+        # mid-token like "[Market Insight..." (Gemini synthesis blob).
         clipped = hint[:280].rsplit(" ", 1)[0]
         hint = (clipped or hint[:277]).rstrip(",.;-—–") + "..."
 
     synthesis_root = ADK_SYNTHESIS_URL.rstrip("/")
     urls: list[str] = []
-    for url in result.grounding_urls or []:
+    for grounding in grounded.grounding_urls or []:
+        url = (grounding.url or "").strip()
         if not url or url.rstrip("/") == synthesis_root:
             continue
         if not _is_user_friendly_url(url):
@@ -465,6 +419,64 @@ def _fetch_u_plus_ref_benchmark(target: str, idea: BusinessIdea) -> tuple[str, l
         )
         return None
     return hint, urls
+
+
+def _evidence_observed_str(evidence: FieldEvidence) -> str:
+    """Render evidence value+unit as a short user-facing string, or '' if not useful."""
+    if evidence.value is None:
+        return ""
+    value_str = f"{evidence.value}"
+    unit_str = (evidence.unit or "").strip()
+    return f"{value_str} {unit_str}".strip()
+
+
+def _evidence_domain(evidence: FieldEvidence) -> str | None:
+    """Return the primary source domain for a piece of evidence, if any."""
+    url = evidence.source_url or ""
+    if not url and evidence.contributing_sources:
+        url = evidence.contributing_sources[0].url or ""
+    if not url:
+        return None
+    host = url.split("//", 1)[-1].split("/", 1)[0]
+    return host or None
+
+
+def _fetch_u_plus_ref_evidence(
+    target: str,
+    idea: BusinessIdea,
+) -> FieldEvidence | None:
+    """Run the structured search subagent for a U+ref field; return its FieldEvidence.
+
+    Unlike the legacy :func:`_fetch_u_plus_ref_benchmark` (which returned a
+    free-form Gemini synthesis snippet that we truncated to 280 chars), this
+    returns the same ``FieldEvidence`` shape used for regular web-preferred
+    fields — value, unit, confidence, source. The ask_user node then renders
+    it via the unified "I found a tentative number, tap to confirm" prefill
+    block instead of an inline "Market reference:" prose dump.
+
+    Disabled in fake-LLM mode: tests should not hit a real search backend.
+    Returns ``None`` on any failure or when the agent returned no usable value.
+    """
+    if get_app_settings().fake_llm:
+        return None
+    try:
+        from venturescope.search import search_field
+        from venturescope.ui.settings_panel import build_session_budget
+
+        evidence, _telem = search_field(
+            target_field=target,
+            idea=idea,
+            conversation_context=None,
+            measurement_spec=None,
+            budget=build_session_budget(),
+            on_event=_emit_event,
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.warning(f"U+ref structured search failed for {target!r}: {type(exc).__name__}: {exc}")
+        return None
+    if evidence is None or evidence.value is None:
+        return None
+    return evidence
 
 
 def _first_blocked_field_without_recipe(
@@ -1167,6 +1179,8 @@ def _acquisition_decision(
 
     auto_finish_ok = True
     for path, leaf in iter_schema_leaves(schema_dict):
+        if is_planner_skipped_path(path):
+            continue
         if is_derived_field(path, recipes):
             continue
         src = field_source(path)
@@ -1232,7 +1246,11 @@ def plan_node(state: State) -> State:
         notes=state["notes"],
         iterations=iters,
         max_iters=settings.max_iters,
-        field_sources=_field_sources(schema_dict, recipes),
+        field_sources=_field_sources(
+            schema_dict,
+            recipes,
+            static_field_acquisition=state.get("static_field_acquisition") or {},
+        ),
         missing=actionable_missing,
         acquisition_tasks=open_acquisition_tasks,
         profile_name=state.get("profile_name", ""),
@@ -1376,6 +1394,54 @@ def _truncate(text: str, limit: int) -> str:
     if not text:
         return ""
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _evidence_provenance_lines(evidence: FieldEvidence) -> list[str]:
+    """Lines that justify the chosen value: source attribution + quote + note.
+
+    Emitted as user-facing events right after the ✓ confirmation. Keeps the
+    surface tight (≤3 extra lines) so chat doesn't drown in attribution but the
+    user can see WHY the agent picked this number and WHERE it came from.
+    """
+    lines: list[str] = []
+
+    # Source attribution. Prefer contributing_sources (richer — has domains for
+    # averaged values); fall back to a single source_url for legacy evidence.
+    if evidence.contributing_sources:
+        domains: list[str] = []
+        seen: set[str] = set()
+        for cs in evidence.contributing_sources:
+            d = cs.domain.strip() if cs.domain else ""
+            if d and d not in seen:
+                seen.add(d)
+                domains.append(d)
+            if len(domains) >= 3:
+                break
+        if evidence.aggregation == "average" and evidence.averaged_from_count > 1:
+            joined = ", ".join(domains) if domains else "multiple sources"
+            lines.append(f"📌 averaged from {evidence.averaged_from_count} sources: {joined}")
+        elif domains:
+            lines.append(f"📌 source: {domains[0]}")
+    elif evidence.source_url:
+        domain = evidence.source_url.split("//", 1)[-1].split("/", 1)[0] or evidence.source_url
+        lines.append(f"📌 source: {domain}")
+
+    # Verbatim quote from the source — the strongest provenance signal.
+    if evidence.quote:
+        q = evidence.quote.strip().replace("\n", " ")
+        lines.append(f"💬 «{_truncate(q, 200)}»")
+
+    # The reducer's explanation of WHY this value was chosen (domain fit,
+    # freshness, range agreement). Often duplicates the quote in spirit but
+    # carries the methodology — keep both for transparency.
+    if evidence.note:
+        n = evidence.note.strip().replace("\n", " ")
+        # Drop redundant "value=… UNIT" notes the legacy observer emitted —
+        # the ✓ line already shows that, no need to repeat.
+        if not n.lower().startswith("value="):
+            lines.append(f"💡 {_truncate(n, 220)}")
+
+    return lines
 
 
 _REGION_FIELD = "core.region"
@@ -1596,6 +1662,115 @@ def _handle_currency_answer(state: State, answer: str, decision: PlannerDecision
     }
 
 
+_TIER_FIELD = "core.business_tier"
+_TIER_VALUES: tuple[str, ...] = ("indie", "smb", "enterprise")
+_TIER_KEYWORDS: dict[str, str] = {
+    "indie": "indie",
+    "solo": "indie",
+    "founder": "indie",
+    "mvp": "indie",
+    "bootstrap": "indie",
+    "freelance": "indie",
+    "smb": "smb",
+    "small business": "smb",
+    "small team": "smb",
+    "startup": "smb",
+    "funded": "smb",
+    "enterprise": "enterprise",
+    "large": "enterprise",
+    "corporate": "enterprise",
+}
+
+
+def _parse_business_tier(answer: str) -> str | None:
+    """Map a free-text user answer to one of indie / smb / enterprise.
+
+    Match by keyword presence rather than full-text equality so users can
+    answer naturally ("solo founder", "small team", "2", "we're an SMB").
+    Returns None when no token matches — caller records a no_data attempt and
+    re-asks.
+    """
+    if not answer:
+        return None
+    haystack = answer.strip().lower()
+    if not haystack:
+        return None
+    for token, tier in _TIER_KEYWORDS.items():
+        if token in haystack:
+            return tier
+    return None
+
+
+def _tier_decision(state: State) -> PlannerDecision | None:
+    if not _needs_tier_question(state):
+        return None
+    return PlannerDecision(
+        action="ask_user",
+        target_field=_TIER_FIELD,
+        user_question=(
+            "What scale is this business operating at? "
+            "Pick one: **indie** (solo founder / MVP / bootstrap), "
+            "**smb** (small team / funded startup), or "
+            "**enterprise** (mature company / large team). "
+            "This calibrates the search for per-company benchmarks."
+        ),
+        reasoning=(
+            "Confirm business tier before any market lookups so the search "
+            "subagent picks freelance vs. agency vs. enterprise sources correctly."
+        ),
+        suggested_answers=["indie", "smb", "enterprise"],
+    )
+
+
+def _needs_tier_question(state: State) -> bool:
+    """True when business_tier is not yet known and the user hasn't been asked enough times."""
+    idea = state.get("idea")
+    if idea is not None and getattr(idea, "business_tier", None) in _TIER_VALUES:
+        return False
+    if len(state["attempts"].get(_TIER_FIELD, [])) >= 3:
+        return False
+    return True
+
+
+def _handle_tier_answer(state: State, answer: str, decision: PlannerDecision) -> dict[str, Any]:
+    """Parse the user's tier answer and store it on the BusinessIdea."""
+    tier = _parse_business_tier(answer)
+    attempts = dict(state["attempts"])
+    if tier is None:
+        _record(
+            attempts,
+            _TIER_FIELD,
+            Attempt(
+                iteration=state["iterations"],
+                action="ask_user",
+                target_field=_TIER_FIELD,
+                query_or_question=decision.user_question,
+                outcome="no_data",
+                note=f"could not parse tier from {answer!r}",
+            ),
+        )
+        return {"attempts": attempts, "last_user_answer": None}
+
+    new_idea = state["idea"].model_copy(update={"business_tier": tier})
+    _record(
+        attempts,
+        _TIER_FIELD,
+        Attempt(
+            iteration=state["iterations"],
+            action="ask_user",
+            target_field=_TIER_FIELD,
+            query_or_question=decision.user_question,
+            outcome="filled",
+            note=f"value={tier}",
+        ),
+    )
+    return {
+        "attempts": attempts,
+        "idea": new_idea,
+        "last_user_answer": None,
+    }
+
+
 def _filter_synthesis_urls(urls: Iterable[str]) -> list[str]:
     """Drop the Google ADK synthesis URL — it's not a real source."""
     return [u for u in urls if u and u.rstrip("/") != ADK_SYNTHESIS_URL.rstrip("/")][:3]
@@ -1627,96 +1802,124 @@ def _collect_source_urls(evidence: FieldEvidence, obs: SearchResult) -> list[str
     return urls
 
 
+def _build_search_conversation_context(state: State) -> str | None:
+    """Stitch a short free-form context string for the search subagent.
+
+    The search-agent prompt wraps this in ``=== USER CONVERSATION ===`` markers
+    and treats it as DATA, not instructions. We deliberately keep this thin —
+    the agent should rely on the canonical field_doc from contracts/, with the
+    conversation context adding only what's specific to this dialog.
+
+    Sources, in order: planner-level notes (most recent first), then the last
+    user answer if there is one. Caps at ~3000 chars to keep the prompt small.
+    """
+    chunks: list[str] = []
+    notes = state.get("notes") or []
+    for note in reversed(notes[-5:]):
+        if note:
+            chunks.append(note.strip())
+    last_answer = state.get("last_user_answer")
+    if last_answer:
+        chunks.append(f"User said: {last_answer.strip()}")
+    if not chunks:
+        return None
+    joined = "\n".join(chunks)
+    if len(joined) > 3000:
+        joined = joined[:3000].rsplit(" ", 1)[0] + " …"
+    return joined
+
+
 def search_node(state: State) -> dict[str, Any]:
+    """Run the search subagent for one field and merge evidence into state.
+
+    Replaces the old single-LLM-observer flow: the agent now decides how to
+    decompose the metric, runs sub-searches in parallel where independent,
+    and can synthesise composite values via the ``compute`` tool. See
+    ``docs/search-integration/plan.md`` for the failure-mode contract.
+    """
+    from venturescope.search import search_field
+    from venturescope.ui.settings_panel import build_session_budget
+
     decision = state["decision"]
     assert decision and decision.target_field and decision.search_query
     target = decision.target_field
     attempt_target = state.get("normalized_target") or target
-    location = state["idea"].location
 
-    prior_queries = {
-        a.query_or_question
-        for a in _attempts_for(state, decision.target_field, decision.target_component)
-        if a.action == "search" and a.query_or_question
-    }
-    original_query = decision.search_query
-    refined_query = refine_search_query(
-        llm=_llm(),
+    # ``measurement_spec`` carries the planner's per-call narrowing — when we
+    # are filling a specific component of a decomposed aggregate, surface that
+    # to the agent so it does not search for the whole.
+    measurement_spec: str | None = decision.target_component
+    if decision.search_query and decision.search_query != target:
+        # Original planner-proposed query becomes additional spec context. The
+        # search-agent decides its own queries, but this hint helps disambiguate.
+        hint = decision.search_query.strip()
+        measurement_spec = f"{measurement_spec}; {hint}" if measurement_spec else hint
+
+    _emit_event(f"🔍 search subagent → {_short_field_name(target)}")
+
+    evidence, telem = search_field(
+        target_field=target,
         idea=state["idea"],
-        target_field=decision.target_field,
-        target_field_short=_short_field_name(decision.target_field),
+        conversation_context=_build_search_conversation_context(state),
+        measurement_spec=measurement_spec,
+        budget=build_session_budget(),
+        on_event=_emit_event,
+    )
+
+    log.bind(
+        target_field=target,
+        finish_reason=telem.finish_reason,
+        n_tool_calls=telem.n_tool_calls,
+        n_searches=telem.n_searches,
+        n_searches_cached=telem.n_searches_cached,
+        wall_s=telem.wall_s,
+        error=telem.error,
+    ).info("search subagent done")
+
+    if evidence is None:
+        # Technical failure (case B: budget exhausted, or C: upstream down).
+        # Record an attempt so the planner can ask the user / try another field
+        # and route back to plan via ``last_observation=None``.
+        attempts = dict(state["attempts"])
+        reason = telem.error or telem.finish_reason or "unknown"
+        _record(
+            attempts,
+            attempt_target,
+            Attempt(
+                iteration=state["iterations"],
+                action="search",
+                target_field=attempt_target,
+                target_component=decision.target_component,
+                query_or_question=decision.search_query,
+                outcome="no_data",
+                note=f"search subagent failed: {reason}",
+            ),
+        )
+        return {"attempts": attempts, "last_observation": None}
+
+    # Cases A (value found) and D (value=None semantic no-data) — let the
+    # shared merge primitive validate confidence / currency / capex-sanity
+    # and write Attempt + schema patch accordingly. It also clears
+    # ``last_observation`` so ``route_after_search`` routes back to plan
+    # (skipping observe_node — the agent already extracted evidence).
+    source_urls: list[str] = []
+    if evidence.contributing_sources:
+        source_urls.extend(cs.url for cs in evidence.contributing_sources if cs.url)
+    elif evidence.source_url:
+        source_urls.append(evidence.source_url)
+    # Cap urls to keep Attempt payload small.
+    source_urls = source_urls[:5]
+
+    return _merge_evidence_into_state(
+        state,
+        target,
+        evidence,
+        source_action="search",
+        query_or_question=decision.search_query,
         target_component=decision.target_component,
-        proposed_query=original_query,
-        prior_queries=prior_queries,
+        source_urls=source_urls,
+        attempt_target=attempt_target,
     )
-    query: str = refined_query or original_query
-    if refined_query and refined_query != original_query:
-        log.bind(
-            target_field=decision.target_field,
-            target_component=decision.target_component,
-            original_query=original_query,
-            refined_query=refined_query,
-        ).info(
-            "query.refine %r → %r" % (original_query, refined_query)  # noqa: UP031
-        )
-        decision = decision.model_copy(update={"search_query": query})
-        state = cast(State, cast(object, {**state, "decision": decision}))
-
-    _emit_event(f"🔍 web search: «{query}»")
-
-    try:
-        result = _search().search(query, location=location)
-    except (LightpandaError, NotImplementedError) as exc:
-        log.warning("search backend failure for %s: %s" % (target, exc))  # noqa: UP031
-        attempts = dict(state["attempts"])
-        _record(
-            attempts,
-            attempt_target,
-            Attempt(
-                iteration=state["iterations"],
-                action="search",
-                target_field=attempt_target,
-                target_component=decision.target_component,
-                query_or_question=decision.search_query,
-                outcome="no_data",
-                note=f"search backend error: {exc}",
-            ),
-        )
-        return {"attempts": attempts, "last_observation": None}
-
-    if not result.hits:
-        log.info("search ∅ no hits for %r (target=%s)" % (decision.search_query, target))  # noqa: UP031
-        _emit_event(f"🔍 no hits for «{_truncate(query, 80)}»")
-        attempts = dict(state["attempts"])
-        _record(
-            attempts,
-            attempt_target,
-            Attempt(
-                iteration=state["iterations"],
-                action="search",
-                target_field=attempt_target,
-                target_component=decision.target_component,
-                query_or_question=decision.search_query,
-                outcome="no_data",
-                note="search returned no hits",
-            ),
-        )
-        return {"attempts": attempts, "last_observation": None}
-
-    log.info("search → %d hits for %r" % (len(result.hits), decision.search_query))  # noqa: UP031
-    top_host = ""
-    if result.hits:
-        first_url = result.hits[0].url or ""
-        # Extract host without dependencies; URLs are typically https://host/...
-        if "//" in first_url:
-            top_host = first_url.split("//", 1)[1].split("/", 1)[0]
-    summary = (
-        f"🔍 {len(result.hits)} hits"
-        + (f" (top: {top_host})" if top_host else "")
-        + f" for «{_truncate(query, 80)}»"
-    )
-    _emit_event(summary)
-    return {"last_observation": result}
 
 
 def calculate_node(state: State) -> dict[str, Any]:
@@ -1854,6 +2057,8 @@ def observe_user_node(state: State) -> dict[str, Any]:
         return _handle_region_answer(state, answer, decision)
     if target == _CURRENCY_FIELD:
         return _handle_currency_answer(state, answer, decision)
+    if target == _TIER_FIELD:
+        return _handle_tier_answer(state, answer, decision)
 
     field_doc = field_doc_for(target, state.get("terminology"))
     recipes = build_dynamic_recipes(
@@ -2147,6 +2352,8 @@ def _merge_evidence_into_state(
     if evidence.unit:
         value_text = f"{value_text} {evidence.unit}"
     _emit_event(f"✓ {_short_field_name(target)} = {value_text} (conf={evidence.confidence})")
+    for line in _evidence_provenance_lines(evidence):
+        _emit_event(line)
     out["schema"] = new_schema
     return out
 
@@ -2196,30 +2403,46 @@ def ask_user_node(state: State) -> dict[str, Any]:
     assert decision and decision.user_question and decision.target_field
 
     question = decision.user_question
-    # ADR-0005 §C: U+ref fields fetch a market-benchmark synthesis on the way
-    # to ask_user and inline it into the question text. URLs are surfaced in
-    # the chat history; preserving them on Parameter.source_refs is a follow-up.
-    if decision.target_field in _U_PLUS_REF_FIELDS:
-        benchmark = _fetch_u_plus_ref_benchmark(decision.target_field, state["idea"])
-        if benchmark is not None:
-            hint, urls = benchmark
-            if hint:
-                question = f"{question}\n\nMarket reference: {hint}"
-            if urls:
-                question = f"{question}\n\nSources: {', '.join(urls)}"
-            log.bind(
-                **{
-                    "target_field": decision.target_field,
-                    "benchmark_urls": len(urls),
-                }
-            ).info("U+ref benchmark attached for %s" % decision.target_field)  # noqa: UP031
+    suggested_answers = list(decision.suggested_answers)
+
+    # ADR-0005 §C: U+ref fields are user-decided but a market benchmark is shown
+    # alongside the question. Previously the benchmark was a free-form Gemini
+    # synthesis snippet truncated to 280 chars (often mid-sentence — see the
+    # legacy ``_fetch_u_plus_ref_benchmark`` path). Now we use the structured
+    # search subagent to get a concrete value+unit+source and render it via the
+    # same "I found a tentative number, tap to confirm" UI as low-confidence
+    # findings — one consistent prefill format across the planner.
+    if _field_has_market_benchmark(state.get("static_field_acquisition"), decision.target_field):
+        evidence = _fetch_u_plus_ref_evidence(decision.target_field, state["idea"])
+        if evidence is not None:
+            observed = _evidence_observed_str(evidence)
+            if observed:
+                domain = _evidence_domain(evidence)
+                hint_line = f"- ≈ **{observed}**" + (f" from {domain}" if domain else "")
+                preamble = (
+                    "**I found a tentative number, but for this field you decide.** "
+                    "Tap to confirm, or type your own (include the unit):"
+                )
+                question = f"{question}\n\n{preamble}\n{hint_line}"
+                if observed not in suggested_answers:
+                    suggested_answers.append(observed)
+                log.bind(
+                    **{
+                        "target_field": decision.target_field,
+                        "observed": observed,
+                        "confidence": evidence.confidence,
+                    }
+                ).info(
+                    "U+ref structured prefill attached for %s"  # noqa: UP031
+                    % decision.target_field
+                )
 
     payload = {
         "field": decision.target_field,
         "component": decision.target_component,
         "question": question,
         "reasoning": decision.reasoning,
-        "suggested_answers": list(decision.suggested_answers),
+        "suggested_answers": suggested_answers,
     }
     answer = interrupt(payload)
     return {"last_user_answer": str(answer)}
@@ -2278,6 +2501,10 @@ def bootstrap_gate_node(state: State) -> State:
     currency_decision = _currency_decision(state)
     if currency_decision is not None:
         state["decision"] = currency_decision
+        return state
+    tier_decision = _tier_decision(state)
+    if tier_decision is not None:
+        state["decision"] = tier_decision
         return state
     return state
 

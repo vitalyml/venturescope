@@ -242,6 +242,14 @@ def test_planner_finalizes_conversation(
 ) -> None:
     # Disable calculator to isolate conversation lifecycle from calculator logic.
     monkeypatch.setattr(planner_agent, "_profile_has_calculator", lambda _: False)
+    # price_per_unit is now WEB-preferred (search first, then ask). This test
+    # scripts the ask_user path directly to exercise conversation finalization;
+    # bypass the redirect so the scripted decision survives.
+    monkeypatch.setattr(
+        planner_agent,
+        "_redirect_premature_ask_for_web_field",
+        lambda _state, _recipes, decision: decision,
+    )
     install_fake_llm(
         FakeLLMClient(
             structured_responses=[
@@ -271,6 +279,10 @@ def test_planner_finalizes_conversation(
         assert currency_turn.turn_status == "complete"
         assert not currency_turn.finalized
 
+        tier_turn = manager.handle_user_message(conversation_id, "indie", "fin-tier")
+        assert tier_turn.turn_status == "complete"
+        assert not tier_turn.finalized
+
         second = manager.handle_user_message(conversation_id, "$99 per month", "fin-1")
         assert second.turn_status == "complete"
         assert second.finalized
@@ -293,8 +305,17 @@ def test_planner_finalizes_conversation(
 
 
 def test_planner_soft_retry_prefixes_notice(
-    install_fake_llm: Any, scrubber: list[uuid.UUID]
+    install_fake_llm: Any,
+    scrubber: list[uuid.UUID],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # price_per_unit is now WEB-preferred — bypass redirect so scripted ask_user
+    # survives; this test exercises the soft-retry message format, not redirect.
+    monkeypatch.setattr(
+        planner_agent,
+        "_redirect_premature_ask_for_web_field",
+        lambda _state, _recipes, decision: decision,
+    )
     install_fake_llm(
         FakeLLMClient(
             structured_responses=[
@@ -310,9 +331,10 @@ def test_planner_soft_retry_prefixes_notice(
         scrubber.append(conversation_id)
 
         manager.handle_user_message(conversation_id, "I run a SaaS", "soft-0")
-        # Planner asks region, then currency, before any field question.
+        # Planner asks region, currency, then business tier before any field question.
         manager.handle_user_message(conversation_id, "United States", "soft-reg")
         manager.handle_user_message(conversation_id, "USD", "soft-cur")
+        manager.handle_user_message(conversation_id, "indie", "soft-tier")
         soft = manager.handle_user_message(conversation_id, "uhh I don't really know", "soft-1")
 
         assert soft.turn_status == "complete"
@@ -465,7 +487,7 @@ def test_handle_user_message_scope_resets_after_failure(
         assert observed == [str(conversation_id)]
         assert current_conversation_id() == "unknown"
     finally:
-        pool.close()
+        pool.close()  # type: ignore[attr-defined]
 
 
 def test_no_raw_content_in_logs(

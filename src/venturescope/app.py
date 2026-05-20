@@ -1032,6 +1032,20 @@ def _render_sidebar(manager: ConversationManager) -> None:
             st.stop()
         st.rerun()
 
+    view = st.radio(
+        "Sidebar view",
+        options=("💬 Conversations", "⚙️ Settings"),
+        key="sidebar_view",
+        horizontal=True,
+        label_visibility="collapsed",
+    )
+
+    if view == "⚙️ Settings":
+        from venturescope.ui import render_settings_panel
+
+        render_settings_panel()
+        return
+
     try:
         convs = manager.list_conversations()
     except Exception:
@@ -1191,6 +1205,12 @@ def main() -> None:
             for msg in history.messages:
                 with st.chat_message(msg.role):
                     st.write(msg.content)
+                    if msg.role == "assistant" and msg.planner_events:
+                        with st.expander(
+                            f"Agent actions ({len(msg.planner_events)})", expanded=False
+                        ):
+                            for event in msg.planner_events:
+                                st.markdown(f"- {event}")
 
             st.markdown(
                 f'<div data-testid="history-loaded" data-conversation-id="{conv_id}"></div>',

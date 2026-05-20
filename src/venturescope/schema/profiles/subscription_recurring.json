@@ -77,13 +77,30 @@
     },
     "customer_dynamics.monthly_churn_rate": {
       "mode": "direct",
-      "output_unit": "fraction",
+      "output_unit": "percent",
       "source_preference": ["WEB", "USER"]
     },
     "core.effective_tax_rate": {
       "mode": "direct",
-      "output_unit": "fraction",
+      "output_unit": "percent",
       "source_preference": ["WEB", "USER"]
+    },
+    "revenue_streams[0].price_per_unit": {
+      "mode": "direct",
+      "output_unit": "money/subscriber/month",
+      "source_preference": ["WEB", "USER"]
+    },
+    "revenue_streams[0].organic_new_subscribers_per_month": {
+      "mode": "direct",
+      "output_unit": "subscribers/month",
+      "source_preference": ["USER"],
+      "show_market_benchmark": true
+    },
+    "core.avg_salary_monthly": {
+      "mode": "direct",
+      "output_unit": "money/month",
+      "source_preference": ["USER"],
+      "show_market_benchmark": true
     }
   },
   "routing": {

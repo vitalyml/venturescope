@@ -9,6 +9,7 @@ from uuid import uuid4
 import pytest
 from langgraph.checkpoint.memory import MemorySaver
 
+import venturescope.search as _venturescope_search
 from venturescope import config as app_config
 from venturescope.llm.fake_client import FakeLLMClient
 from venturescope.planner import (
@@ -19,7 +20,7 @@ from venturescope.planner import (
 from venturescope.planner import agent as planner_agent
 from venturescope.planner.config import get_planner_settings
 from venturescope.planner.schema import FieldEvidence, PlannerDecision, PlannerState
-from venturescope.planner.search import NoopSearch
+from venturescope.search.schema import SearchTelemetry
 
 from . import _capture_snapshots as capture
 
@@ -51,7 +52,11 @@ REQUIRED_ITER_DELTA_KEYS = frozenset(
 )
 
 _ORIGINAL_LLM = planner_agent._llm
-_ORIGINAL_SEARCH = planner_agent._search
+_ORIGINAL_SEARCH_FIELD = _venturescope_search.search_field
+
+
+def _no_data_search_field(**_kwargs: Any) -> tuple[Any, SearchTelemetry]:
+    return (None, SearchTelemetry(finish_reason="upstream_failure", error="stubbed"))
 
 
 @pytest.fixture(autouse=True)
@@ -64,7 +69,7 @@ def _reset_planner_caches(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 def _reset_caches() -> None:
     planner_agent._llm = _ORIGINAL_LLM  # type: ignore[assignment]
-    planner_agent._search = _ORIGINAL_SEARCH  # type: ignore[assignment]
+    _venturescope_search.search_field = _ORIGINAL_SEARCH_FIELD  # type: ignore[assignment]
     if hasattr(planner_agent._llm, "cache_clear"):
         planner_agent._llm.cache_clear()
     get_planner_settings.cache_clear()
@@ -76,7 +81,7 @@ def _install_fake_llm(client: FakeLLMClient) -> None:
     if hasattr(planner_agent._llm, "cache_clear"):
         planner_agent._llm.cache_clear()
     planner_agent._llm = lambda: client  # type: ignore[assignment]
-    planner_agent._search = lambda: NoopSearch()  # type: ignore[assignment]
+    _venturescope_search.search_field = _no_data_search_field  # type: ignore[assignment]
 
 
 def _build_graph() -> Any:

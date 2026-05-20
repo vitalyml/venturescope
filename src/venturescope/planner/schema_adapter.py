@@ -32,6 +32,20 @@ _PATH_SEGMENT_RE = re.compile(r"^(?P<name>[a-zA-Z_]\w*)(?:\[(?P<index>\d+)\])?$"
 
 _PLANNER_SKIP_RE = re.compile(r"^revenue_streams\[\d+\]\.name$")
 
+
+def is_planner_skipped_path(path: str) -> bool:
+    """Paths the planner must NEVER ask about or surface to the LLM.
+
+    Currently just the human-readable ``revenue_streams[i].name`` label — the
+    calculator does not consume it and asking the user "what would you like to
+    call your subscription offering?" is pure UX noise. Centralised here so
+    both ``missing_leaves`` (the list of fields needing acquisition) and
+    ``_field_sources`` (the source-label table shown to the planner LLM)
+    filter consistently.
+    """
+    return bool(_PLANNER_SKIP_RE.match(path))
+
+
 _WEB_LEAF_TOKENS: tuple[str, ...] = (
     "price_per_unit",
     "units_per_month_initial",
@@ -80,7 +94,7 @@ def missing_leaves(schema_dict: dict[str, Any]) -> list[str]:
     return [
         path
         for path, leaf in iter_schema_leaves(schema_dict)
-        if (leaf is None or leaf.get("value") is None) and not _PLANNER_SKIP_RE.match(path)
+        if (leaf is None or leaf.get("value") is None) and not is_planner_skipped_path(path)
     ]
 
 
@@ -265,6 +279,7 @@ __all__ = [
     "empty_schema_for_profile",
     "field_source",
     "is_monetary_path",
+    "is_planner_skipped_path",
     "iter_schema_leaves",
     "merge_evidence",
     "missing_leaves",

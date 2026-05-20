@@ -17,6 +17,11 @@ from venturescope.contracts.computed_subscription import (
 )
 from venturescope.contracts.core import CoreSchema
 from venturescope.contracts.customer_dynamics import CustomerDynamics
+from venturescope.contracts.field_docs import (
+    PROFILE_FIELD_DOCS,
+    ContributingSource,
+    field_doc_for,
+)
 from venturescope.contracts.ownership import SchemaActor
 from venturescope.contracts.parameters import (
     AtomicParameter,
@@ -63,6 +68,7 @@ __all__ = [
     "CalculatorRunStatus",
     "ComponentValueKind",
     "ComputedMetrics",
+    "ContributingSource",
     "CoreSchema",
     "CustomerDynamics",
     "FieldAcquisition",
@@ -70,6 +76,7 @@ __all__ = [
     "FieldPatch",
     "FieldPolicy",
     "AtomicParameter",
+    "PROFILE_FIELD_DOCS",
     "Parameter",
     "ParameterAggregation",
     "ParameterComponent",
@@ -94,6 +101,7 @@ __all__ = [
     "build_uncertainty_range",
     "combine_confidences",
     "confidence_to_relative_width",
+    "field_doc_for",
     "load_all_profile_specs",
     "load_profile_spec",
 ]

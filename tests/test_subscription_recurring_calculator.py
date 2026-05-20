@@ -644,7 +644,7 @@ def _document() -> BusinessDocument:
     stream.organic_new_subscribers_per_month = _number(10.0, unit="subscribers/month")
 
     assert document.customer_dynamics is not None
-    document.customer_dynamics.monthly_churn_rate = _rate(0.05)
+    document.customer_dynamics.monthly_churn_rate = _rate(5.0)
     document.customer_dynamics.acquisition_cost_per_customer = _money(
         100.0,
         unit="money/subscriber",
@@ -668,7 +668,7 @@ def _document() -> BusinessDocument:
     )
     document.core.founding_capital = _money(10_000.0, unit="money")
     document.core.capex_initial = _money(0.0, unit="money", components=False)
-    document.core.effective_tax_rate = _rate(0.20)
+    document.core.effective_tax_rate = _rate(20.0)
     return document
 
 
@@ -715,7 +715,8 @@ def _money(
 
 
 def _rate(value: float) -> Parameter[float]:
-    return _number(value, unit="fraction")
+    """Build a Parameter for a percent rate (0-100). Calculator divides by 100 internally."""
+    return _number(value, unit="percent")
 
 
 def _number(

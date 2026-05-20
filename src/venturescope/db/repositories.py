@@ -5,11 +5,12 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, delete, func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
-from venturescope.db.models import Conversation, Message, SchemaSnapshot
+from venturescope.db.models import Conversation, Message, SchemaSnapshot, SearchCache
 
 
 class ConversationRepo:
@@ -245,8 +246,76 @@ class SnapshotRepo:
         return session.scalars(stmt).first()
 
 
+class SearchCacheRepo:
+    """Persistent cache for ``search_sub_metric`` lookups.
+
+    All methods are static and session-scoped. Cache hits and negative cache
+    entries (``evidence_json IS NULL``) are both honored on read; the
+    ``max_age_days`` filter enforces TTL at read time so stale rows are
+    ignored even before ``purge_older_than`` deletes them.
+    """
+
+    @staticmethod
+    def get(
+        session: Session,
+        cache_key: str,
+        *,
+        max_age_days: int = 30,
+    ) -> SearchCache | None:
+        threshold = func.now() - func.make_interval(0, 0, 0, max_age_days)
+        stmt: Select[tuple[SearchCache]] = (
+            select(SearchCache)
+            .where(SearchCache.cache_key == cache_key)
+            .where(SearchCache.created_at >= threshold)
+        )
+        return session.scalars(stmt).first()
+
+    @staticmethod
+    def put(
+        session: Session,
+        cache_key: str,
+        *,
+        query: str,
+        measurement_spec: str | None,
+        location: str,
+        currency: str,
+        evidence_json: dict[str, Any] | None,
+    ) -> None:
+        stmt = pg_insert(SearchCache).values(
+            cache_key=cache_key,
+            query=query,
+            measurement_spec=measurement_spec,
+            location=location,
+            currency=currency,
+            evidence_json=evidence_json,
+        )
+        # Refresh stored payload AND created_at on conflict so the new write
+        # extends the TTL window — last writer wins on identical keys.
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[SearchCache.cache_key],
+            set_={
+                "query": stmt.excluded.query,
+                "measurement_spec": stmt.excluded.measurement_spec,
+                "location": stmt.excluded.location,
+                "currency": stmt.excluded.currency,
+                "evidence_json": stmt.excluded.evidence_json,
+                "created_at": func.now(),
+            },
+        )
+        session.execute(stmt)
+        session.flush()
+
+    @staticmethod
+    def purge_older_than(session: Session, *, days: int = 30) -> int:
+        threshold = func.now() - func.make_interval(0, 0, 0, days)
+        stmt = delete(SearchCache).where(SearchCache.created_at < threshold)
+        result = session.execute(stmt)
+        return int(getattr(result, "rowcount", 0) or 0)
+
+
 __all__ = [
     "ConversationRepo",
     "MessageRepo",
+    "SearchCacheRepo",
     "SnapshotRepo",
 ]

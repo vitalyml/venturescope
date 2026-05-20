@@ -138,6 +138,48 @@ class Message(Base):
         )
 
 
+class SearchCache(Base):
+    """Postgres-backed cache for ``search_sub_metric`` tool calls.
+
+    The search subagent (see ``venturescope.search``) issues many web lookups
+    per field; without caching, transient process restarts and similar
+    queries across conversations would re-pay the full ADK + map-reduce cost.
+
+    ``cache_key`` is ``sha256(query|measurement_spec|location|currency)``
+    hexdigest. The agent's outer-loop *plan* is not cached — only individual
+    sub-lookups, so two conversations that arrive at the same sub-query
+    share results regardless of how the agent decomposed the metric.
+
+    ``evidence_json = NULL`` is a *negative* cache entry (we looked, found
+    nothing). It is honored on read so the agent does not re-attempt
+    hopeless queries within the TTL window.
+    """
+
+    __tablename__ = "search_cache"
+    __table_args__ = (
+        Index("ix_search_cache_created_at", "created_at"),
+        {"schema": "public"},
+    )
+
+    cache_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    query: Mapped[str] = mapped_column(Text, nullable=False)
+    measurement_spec: Mapped[str | None] = mapped_column(Text, nullable=True)
+    location: Mapped[str] = mapped_column(String(128), nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    evidence_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"SearchCache(cache_key={self.cache_key!r}, query={self.query!r}, "
+            f"hit={'yes' if self.evidence_json is not None else 'negative'})"
+        )
+
+
 class SchemaSnapshot(Base):
     __tablename__ = "schema_snapshots"
     __table_args__ = (

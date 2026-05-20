@@ -27,6 +27,7 @@ matplotlib = "^3.10.9"
 scipy = "^1.17.1"
 seaborn = "^0.13.2"
 google-adk = "^1.33.0"
+simpleeval = "^1.0.7"
 
 [tool.poetry.group.dev.dependencies]
 ruff = "^0.11.5"
@@ -63,6 +64,9 @@ exclude = ["src/examples/", "notebooks/"]
 
 [tool.pytest.ini_options]
 addopts = "--ignore=tests/e2e"
+markers = [
+    "slow: live integration tests (live LLMs / network); skipped by default, gated by env vars",
+]
 
 [build-system]
 requires = ["poetry-core>=1.9.0"]

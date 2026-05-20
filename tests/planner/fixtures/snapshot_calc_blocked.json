@@ -3,7 +3,7 @@
     "🧠 planning step 1",
     "↪ variable_cost_per_unit is web-preferred — forcing search first",
     "→ search for «variable cost per subscriber for A subscription SaaS for design agencies in USA…»",
-    "🔍 web search: «variable cost per subscriber for A subscription SaaS for design agencies in USA priced in USD»",
+    "🔍 search subagent → variable_cost_per_unit",
     "🧠 planning step 2",
     "✅ finishing turn"
   ],

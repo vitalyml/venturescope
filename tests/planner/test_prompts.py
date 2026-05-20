@@ -99,6 +99,28 @@ def test_u_plus_ref_benchmark_skipped_in_fake_mode(
     assert result is None
 
 
+def _patch_adk(monkeypatch: pytest.MonkeyPatch, *, text: str, urls: list[str]) -> None:
+    """Make ``GoogleAdkSearch()`` return a fake GroundedResult.
+
+    The benchmark fetch imports ``GoogleAdkSearch`` lazily inside the function
+    body, so patching it on its source module suffices.
+    """
+    from venturescope.llm.client import GroundedResult, GroundingUrl
+
+    class _FakeAdk:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        def grounded_search(self, query: str, *, location: str | None = None) -> GroundedResult:
+            _ = query, location
+            return GroundedResult(
+                text=text,
+                grounding_urls=[GroundingUrl(url=u, title=u) for u in urls],
+            )
+
+    monkeypatch.setattr("venturescope.search.engine.GoogleAdkSearch", _FakeAdk)
+
+
 def test_u_plus_ref_benchmark_returns_hint_and_urls(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -110,27 +132,16 @@ def test_u_plus_ref_benchmark_returns_hint_and_urls(
     _config.get_settings.cache_clear()
 
     from venturescope.planner import agent as agent_mod
-    from venturescope.planner.schema import SearchHit, SearchResult
 
-    class _FakeSearch:
-        def search(self, query: str, *, location: str | None = None) -> SearchResult:
-            return SearchResult(
-                query=query,
-                hits=[
-                    SearchHit(
-                        title="ADK synthesis",
-                        url="https://gemini.google.com/",
-                        content="Subscription prices in Serbia range €30–€90 per month.",
-                    )
-                ],
-                grounding_urls=[
-                    "https://gemini.google.com/",  # synthesis placeholder — must be dropped
-                    "https://example.com/saas-pricing-cee",
-                    "https://industry.example.com/serbia-subscription",
-                ],
-            )
-
-    monkeypatch.setattr(agent_mod, "_search", lambda: _FakeSearch())
+    _patch_adk(
+        monkeypatch,
+        text="Subscription prices in Serbia range €30–€90 per month.",
+        urls=[
+            "https://gemini.google.com/",  # synthesis placeholder — must be dropped
+            "https://example.com/saas-pricing-cee",
+            "https://industry.example.com/serbia-subscription",
+        ],
+    )
 
     result = agent_mod._fetch_u_plus_ref_benchmark("revenue_streams[0].price_per_unit", _idea())
     assert result is not None
@@ -143,14 +154,15 @@ def test_u_plus_ref_benchmark_returns_hint_and_urls(
     ]
 
 
-def test_u_plus_ref_benchmark_skips_anti_info_hints(
+def test_u_plus_ref_benchmark_skips_anti_info_synthesis(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Hits whose content is anti-info ("specific data is not available...",
-    "I am unable to extract...", paywall notices) must be skipped — the next
-    usable hit wins. This is the fix for the production bug where the user
-    saw "Market reference: While specific data... is not available..." in
-    the chat instead of a real benchmark.
+    """If the grounded synthesis is anti-info ("specific data is not available...",
+    "I am unable to extract..."), the hint must be empty even if URLs exist.
+
+    Replaces the old per-hit anti-info skip: with the Gemini-grounded engine
+    there is only ONE synthesis text per call, so we either accept it or drop
+    the hint entirely.
     """
     monkeypatch.delenv("VENTURESCOPE_FAKE_LLM", raising=False)
     monkeypatch.setenv("OPENAI_API_KEY", "test")
@@ -159,44 +171,22 @@ def test_u_plus_ref_benchmark_skips_anti_info_hints(
     _config.get_settings.cache_clear()
 
     from venturescope.planner import agent as agent_mod
-    from venturescope.planner.schema import SearchHit, SearchResult
 
-    class _FakeSearch:
-        def search(self, query: str, *, location: str | None = None) -> SearchResult:
-            return SearchResult(
-                query=query,
-                hits=[
-                    SearchHit(
-                        title="bad",
-                        url="https://example.com/a",
-                        content=(
-                            "While specific data on the typical monthly subscription "
-                            "rate is not available, general market trends..."
-                        ),
-                    ),
-                    SearchHit(
-                        title="paywall",
-                        url="https://example.com/b",
-                        content="The page is behind a paywall.",
-                    ),
-                    SearchHit(
-                        title="real",
-                        url="https://example.com/c",
-                        content=(
-                            "Office coffee plans in Belgrade typically cost €25 per seat per month."
-                        ),
-                    ),
-                ],
-                grounding_urls=["https://example.com/c"],
-            )
-
-    monkeypatch.setattr(agent_mod, "_search", lambda: _FakeSearch())
+    _patch_adk(
+        monkeypatch,
+        text=(
+            "While specific data on the typical monthly subscription "
+            "rate is not available, general market trends..."
+        ),
+        urls=["https://example.com/c"],
+    )
 
     result = agent_mod._fetch_u_plus_ref_benchmark("revenue_streams[0].price_per_unit", _idea())
+    # Anti-info synthesis → hint dropped, but real URL still surfaces.
     assert result is not None
-    hint, _urls = result
-    assert "€25" in hint
-    assert "not available" not in hint.lower()
+    hint, urls = result
+    assert hint == ""
+    assert urls == ["https://example.com/c"]
 
 
 def test_u_plus_ref_benchmark_filters_opaque_grounding_urls(
@@ -213,27 +203,16 @@ def test_u_plus_ref_benchmark_filters_opaque_grounding_urls(
     _config.get_settings.cache_clear()
 
     from venturescope.planner import agent as agent_mod
-    from venturescope.planner.schema import SearchHit, SearchResult
 
-    class _FakeSearch:
-        def search(self, query: str, *, location: str | None = None) -> SearchResult:
-            return SearchResult(
-                query=query,
-                hits=[
-                    SearchHit(
-                        title="real",
-                        url="https://example.com/source",
-                        content="Office coffee plans in Belgrade typically cost €25 per seat.",
-                    )
-                ],
-                grounding_urls=[
-                    "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZ123",
-                    "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZ456",
-                    "https://example.com/real-source",
-                ],
-            )
-
-    monkeypatch.setattr(agent_mod, "_search", lambda: _FakeSearch())
+    _patch_adk(
+        monkeypatch,
+        text="Office coffee plans in Belgrade typically cost €25 per seat.",
+        urls=[
+            "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZ123",
+            "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZ456",
+            "https://example.com/real-source",
+        ],
+    )
 
     result = agent_mod._fetch_u_plus_ref_benchmark("revenue_streams[0].price_per_unit", _idea())
     assert result is not None
@@ -258,8 +237,8 @@ def test_u_plus_ref_benchmark_strips_masked_paywall_and_nav_chrome(
     _config.get_settings.cache_clear()
 
     from venturescope.planner import agent as agent_mod
-    from venturescope.planner.schema import SearchHit, SearchResult
 
+    # Gemini synthesis blob with paywall masks + nav chrome + markdown links.
     masked = (
         "Skip to main content\n\n"
         "In ****, Serbia's coffee market is projected to generate a "
@@ -268,27 +247,15 @@ def test_u_plus_ref_benchmark_strips_masked_paywall_and_nav_chrome(
         "--- [Skip to main content](https://www.statista.com/x#main-content)\n\n"
         "1. [Market Insights](https://www.statista.com/x)"
     )
-    clean = "Office coffee plans in Belgrade typically cost €25 per seat per month."
 
-    class _FakeSearch:
-        def search(self, query: str, *, location: str | None = None) -> SearchResult:
-            return SearchResult(
-                query=query,
-                hits=[
-                    SearchHit(title="statista", url="https://example.com/a", content=masked),
-                    SearchHit(title="real", url="https://example.com/b", content=clean),
-                ],
-                grounding_urls=["https://example.com/b"],
-            )
-
-    monkeypatch.setattr(agent_mod, "_search", lambda: _FakeSearch())
+    _patch_adk(monkeypatch, text=masked, urls=["https://example.com/b"])
 
     result = agent_mod._fetch_u_plus_ref_benchmark("revenue_streams[0].price_per_unit", _idea())
+    # Real URL keeps the result non-None even if the hint is dropped.
     assert result is not None
     hint, _urls = result
-    # Masked-paywall hit must be skipped → real hit used.
-    assert "€25" in hint
-    # No raw markdown / nav chrome leaks through.
+    # The whole synthesis is anti-info (masked numbers + paywall chrome) — drop the hint.
+    # No raw markdown / nav chrome may leak through into a non-empty hint either.
     assert "Skip to main content" not in hint
     assert "[Market Insights]" not in hint
     assert "---" not in hint
@@ -345,9 +312,9 @@ def test_has_masked_payload_detects_multiple_mask_runs() -> None:
 def test_u_plus_ref_benchmark_returns_none_when_no_hint_and_no_urls(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """If every hit is anti-info AND every grounding URL is opaque, return None
-    so ask_user_node falls back to a plain question (no "Market reference:" or
-    "Sources:" appended at all)."""
+    """If the synthesis is anti-info AND every grounding URL is opaque, return
+    None so ask_user_node falls back to a plain question (no "Market reference:"
+    or "Sources:" appended at all)."""
     monkeypatch.delenv("VENTURESCOPE_FAKE_LLM", raising=False)
     monkeypatch.setenv("OPENAI_API_KEY", "test")
     from venturescope import config as _config
@@ -355,25 +322,12 @@ def test_u_plus_ref_benchmark_returns_none_when_no_hint_and_no_urls(
     _config.get_settings.cache_clear()
 
     from venturescope.planner import agent as agent_mod
-    from venturescope.planner.schema import SearchHit, SearchResult
 
-    class _FakeSearch:
-        def search(self, query: str, *, location: str | None = None) -> SearchResult:
-            return SearchResult(
-                query=query,
-                hits=[
-                    SearchHit(
-                        title="bad",
-                        url="https://vertexaisearch.cloud.google.com/grounding-api-redirect/x",
-                        content="I am unable to extract the requested information.",
-                    )
-                ],
-                grounding_urls=[
-                    "https://vertexaisearch.cloud.google.com/grounding-api-redirect/x",
-                ],
-            )
-
-    monkeypatch.setattr(agent_mod, "_search", lambda: _FakeSearch())
+    _patch_adk(
+        monkeypatch,
+        text="I am unable to extract the requested information.",
+        urls=["https://vertexaisearch.cloud.google.com/grounding-api-redirect/x"],
+    )
 
     result = agent_mod._fetch_u_plus_ref_benchmark("revenue_streams[0].price_per_unit", _idea())
     assert result is None

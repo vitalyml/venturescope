@@ -74,9 +74,14 @@ def _empty_state(idea: BusinessIdea | None = None) -> State:
     from venturescope.contracts.profiles import load_profile_spec
 
     profile_spec = load_profile_spec("subscription_recurring")
+    # Sentinel decompositions are only meaningful for component-aggregating
+    # modes (component_sum, percent_of_reference_plus_sum). Direct-mode entries
+    # don't need a "main" component — adding one would route ask_user through
+    # the component path and break tests that expect direct-aggregate handling.
     sentinel_decomps: dict[str, list[dict[str, Any]]] = {
         path: [{"key": "main", "label": path.split(".")[-1], "web_query": None}]
-        for path in profile_spec.field_acquisition
+        for path, recipe in profile_spec.field_acquisition.items()
+        if recipe.mode != "direct"
     }
     effective_idea = idea or _idea()
     schema = empty_schema_for_profile({"name": "subscription_recurring"})
@@ -289,9 +294,15 @@ def test_plan_node_after_blocked_search_fallback_asks_component_question() -> No
 def test_search_node_records_no_data_when_search_is_unconfigured(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from venturescope.planner.search import NoopSearch
+    """When ``search_field`` returns ``None`` evidence (technical failure),
+    ``search_node`` records an ``outcome="no_data"`` attempt and routes
+    back to plan via ``last_observation=None``."""
+    from venturescope.search.schema import SearchTelemetry
 
-    monkeypatch.setattr(planner_agent, "_search", lambda: NoopSearch())
+    def _stub_search_field(**_kwargs: object) -> tuple[None, SearchTelemetry]:
+        return None, SearchTelemetry(finish_reason="upstream_failure", error="stubbed")
+
+    monkeypatch.setattr("venturescope.search.search_field", _stub_search_field)
 
     state = _state_with_profile("subscription_recurring")
     target = "revenue_streams[0].variable_cost_per_unit"
