@@ -124,6 +124,7 @@ def _enter_iteration(state: State) -> State | _IterationEarlyExit:
 def _field_sources(
     schema_dict: dict[str, Any],
     recipes: Mapping[str, FieldAcquisition] | None = None,
+    static_field_acquisition: Mapping[str, Any] | None = None,
 ) -> dict[str, str]:
     """Map each leaf path to its prompt-visible source label.
 
@@ -142,13 +143,31 @@ def _field_sources(
     planner LLM frequently misread as "ask the user is fine" — even for fields
     the profile explicitly wanted searched first. Preserving order fixes that.
 
-    Falls back to the path-based heuristic in :func:`field_source` for leaves
-    without a recipe (e.g. ad-hoc fields).
+    ``recipes`` only carries dynamic decompositions (composite parents).
+    Direct fields with ``mode=="direct"`` live in ``static_field_acquisition``
+    instead. Both are consulted so direct-mode source_preference (e.g. USER-only
+    fields like ``revenue_streams[0].units_per_month_initial``) does not fall
+    through to the path-based heuristic in :func:`field_source`, which would
+    otherwise return ``"web"`` for any path containing the leaf token.
     """
+    static = static_field_acquisition or {}
     sources: dict[str, str] = {}
     for path, _ in iter_schema_leaves(schema_dict):
+        pref: list[SourceType] | None = None
         recipe = recipes.get(path) if recipes else None
-        pref = recipe.source_preference if recipe is not None else None
+        if recipe is not None and recipe.source_preference:
+            pref = list(recipe.source_preference)
+        else:
+            raw_recipe = static.get(path)
+            if isinstance(raw_recipe, FieldAcquisition):
+                pref = list(raw_recipe.source_preference) if raw_recipe.source_preference else None
+            elif isinstance(raw_recipe, Mapping):
+                raw_pref = raw_recipe.get("source_preference")
+                if isinstance(raw_pref, list) and raw_pref:
+                    try:
+                        pref = [SourceType(item) for item in raw_pref]
+                    except (ValueError, TypeError):
+                        pref = None
         if pref:
             has_web = SourceType.WEB in pref
             has_user = SourceType.USER in pref
@@ -1154,7 +1173,11 @@ def plan_node(state: State) -> State:
         notes=state["notes"],
         iterations=iters,
         max_iters=settings.max_iters,
-        field_sources=_field_sources(schema_dict, recipes),
+        field_sources=_field_sources(
+            schema_dict,
+            recipes,
+            static_field_acquisition=state.get("static_field_acquisition") or {},
+        ),
         missing=actionable_missing,
         acquisition_tasks=open_acquisition_tasks,
         profile_name=state.get("profile_name", ""),
@@ -1298,6 +1321,54 @@ def _truncate(text: str, limit: int) -> str:
     if not text:
         return ""
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _evidence_provenance_lines(evidence: FieldEvidence) -> list[str]:
+    """Lines that justify the chosen value: source attribution + quote + note.
+
+    Emitted as user-facing events right after the ✓ confirmation. Keeps the
+    surface tight (≤3 extra lines) so chat doesn't drown in attribution but the
+    user can see WHY the agent picked this number and WHERE it came from.
+    """
+    lines: list[str] = []
+
+    # Source attribution. Prefer contributing_sources (richer — has domains for
+    # averaged values); fall back to a single source_url for legacy evidence.
+    if evidence.contributing_sources:
+        domains: list[str] = []
+        seen: set[str] = set()
+        for cs in evidence.contributing_sources:
+            d = cs.domain.strip() if cs.domain else ""
+            if d and d not in seen:
+                seen.add(d)
+                domains.append(d)
+            if len(domains) >= 3:
+                break
+        if evidence.aggregation == "average" and evidence.averaged_from_count > 1:
+            joined = ", ".join(domains) if domains else "multiple sources"
+            lines.append(f"📌 averaged from {evidence.averaged_from_count} sources: {joined}")
+        elif domains:
+            lines.append(f"📌 source: {domains[0]}")
+    elif evidence.source_url:
+        domain = evidence.source_url.split("//", 1)[-1].split("/", 1)[0] or evidence.source_url
+        lines.append(f"📌 source: {domain}")
+
+    # Verbatim quote from the source — the strongest provenance signal.
+    if evidence.quote:
+        q = evidence.quote.strip().replace("\n", " ")
+        lines.append(f"💬 «{_truncate(q, 200)}»")
+
+    # The reducer's explanation of WHY this value was chosen (domain fit,
+    # freshness, range agreement). Often duplicates the quote in spirit but
+    # carries the methodology — keep both for transparency.
+    if evidence.note:
+        n = evidence.note.strip().replace("\n", " ")
+        # Drop redundant "value=… UNIT" notes the legacy observer emitted —
+        # the ✓ line already shows that, no need to repeat.
+        if not n.lower().startswith("value="):
+            lines.append(f"💡 {_truncate(n, 220)}")
+
+    return lines
 
 
 _REGION_FIELD = "core.region"
@@ -2097,6 +2168,8 @@ def _merge_evidence_into_state(
     if evidence.unit:
         value_text = f"{value_text} {evidence.unit}"
     _emit_event(f"✓ {_short_field_name(target)} = {value_text} (conf={evidence.confidence})")
+    for line in _evidence_provenance_lines(evidence):
+        _emit_event(line)
     out["schema"] = new_schema
     return out
 
