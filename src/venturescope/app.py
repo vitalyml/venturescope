@@ -226,10 +226,11 @@ def _inject_styles() -> None:
             background: color-mix(in srgb, currentColor 10%, transparent);
         }
         .vs-conv-row.is-active {
-            background: color-mix(in srgb, currentColor 14%, transparent);
+            background: color-mix(in srgb, currentColor 18%, transparent);
+            box-shadow: inset 3px 0 0 0 var(--primary-color, currentColor);
         }
         .vs-conv-row.is-active:hover {
-            background: color-mix(in srgb, currentColor 20%, transparent);
+            background: color-mix(in srgb, currentColor 24%, transparent);
         }
         .vs-conv-link {
             flex: 1 1 auto;
@@ -245,7 +246,7 @@ def _inject_styles() -> None:
             white-space: nowrap;
         }
         .vs-conv-row.is-active .vs-conv-link {
-            font-weight: 500;
+            font-weight: 600;
         }
         .vs-conv-del {
             flex: 0 0 auto;
@@ -1138,15 +1139,12 @@ def main() -> None:
 
     _handle_pending_actions(manager)
 
-    with st.sidebar:
-        _render_sidebar(manager)
-
-    # Main Area
-    st.title("VentureScope")
-
-    # URL is the source of truth for the active conversation: clicking an
-    # <a href="?conv=<uuid>"> in the sidebar should switch context. If the URL
-    # carries a valid conv id that differs from session_state, adopt it and
+    # Resolve the active conversation BEFORE rendering the sidebar, so the
+    # sidebar can highlight the current row. The URL is the source of truth:
+    # clicking an <a href="?conv=<uuid>"> reloads the page (which resets
+    # session_state), so we must adopt the URL conv id here — otherwise the
+    # sidebar would read an empty session_state and highlight nothing. If the
+    # URL carries a valid conv id that differs from session_state, adopt it and
     # clear per-turn scratch state. Otherwise fall back to session_state, then
     # to the latest conversation, then to creating a new one.
     from_url = _read_conv_from_query()
@@ -1165,6 +1163,12 @@ def main() -> None:
     conv_id = st.session_state["conversation_id"]
     if st.query_params.get("conv") != str(conv_id):
         st.query_params["conv"] = str(conv_id)
+
+    with st.sidebar:
+        _render_sidebar(manager)
+
+    # Main Area
+    st.title("VentureScope")
 
     try:
         history = manager.load_history(conv_id)
