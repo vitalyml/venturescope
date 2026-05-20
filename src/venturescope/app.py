@@ -1235,6 +1235,14 @@ def main() -> None:
                     st.session_state[id_key] = uuid4().hex
                 client_msg_id = st.session_state[id_key]
 
+                # Optimistically echo the user's just-sent message so it appears
+                # immediately, before processing. The history rendered above was
+                # loaded at the top of this rerun and predates this message being
+                # persisted, so there is no duplication; on the next rerun the
+                # persisted copy from history replaces this optimistic bubble.
+                with st.chat_message("user"):
+                    st.write(pending_prompt)
+
                 with st.chat_message("assistant"):
                     progress_status = st.status("Starting…", expanded=True, state="running")
                     with progress_status:
