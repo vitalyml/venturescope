@@ -583,7 +583,6 @@ def render_input_editor(
     )
 
     params, warnings = _params_from_rows(edited)
-    st.session_state[_PARAMS_KEY] = dict(params)
     for message in warnings:
         st.warning(message)
 
