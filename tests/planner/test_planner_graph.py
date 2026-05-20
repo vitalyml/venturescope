@@ -51,6 +51,7 @@ def _state(iterations: int = 0, status: str = "running") -> State:
                     location="USA",
                     currency="USD",
                     today=date(2026, 5, 4),
+                    business_tier="indie",
                 ),
                 "schema": {},
                 "profile_name": "generic",
@@ -233,6 +234,7 @@ def test_bootstrap_gate_both_satisfied_routes_onward(
 ) -> None:
     monkeypatch.setattr(planner_agent, "_region_decision", lambda state: None)
     monkeypatch.setattr(planner_agent, "_currency_decision", lambda state: None)
+    monkeypatch.setattr(planner_agent, "_tier_decision", lambda state: None)
 
     state = _state()
     out = bootstrap_gate_node(state)
@@ -268,8 +270,13 @@ def test_bootstrap_gate_reentry_after_user_answer(
         call_log.append("currency")
         return None
 
+    def _tier_stub(state: State) -> PlannerDecision | None:
+        call_log.append("tier")
+        return None
+
     monkeypatch.setattr(planner_agent, "_region_decision", _region_stub)
     monkeypatch.setattr(planner_agent, "_currency_decision", _currency_stub)
+    monkeypatch.setattr(planner_agent, "_tier_decision", _tier_stub)
 
     state = _state()
     state["schema"] = {"core": {"region": {"value": "USA"}}}
@@ -279,7 +286,7 @@ def test_bootstrap_gate_reentry_after_user_answer(
 
     assert out.get("decision") is None
     assert bootstrap_route(out) == "prepare_context"
-    assert call_log == ["region", "currency"]
+    assert call_log == ["region", "currency", "tier"]
 
 
 def test_bootstrap_route_is_pure() -> None:
@@ -447,7 +454,7 @@ def test_acquisition_gate_blocked_calc_applies_early_return(
 
     assert out is state
     for key, value in delta.items():
-        assert out[key] == value
+        assert out[key] == value  # type: ignore[literal-required]
     policy_decision = policy_out["decision"]
     assert policy_decision is not None
     assert policy_decision.action == "ask_user"

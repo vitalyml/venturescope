@@ -307,6 +307,15 @@ Monthly vs annual: if target field ends with "_monthly" and source gives an
 annual figure, divide by 12; set raw_value = annual/12; note the conversion.
 
 Definition match (CAC: signups ≠ paying customers; salary: net ≠ gross ≠ loaded).
+SCOPE: per-company budgets (any "_monthly" OPEX, CAPEX, CAC, price_per_unit)
+must come from sources describing ONE company. Industry / market / country
+totals ("total digital advertising market in <country>", "sector revenue",
+"all companies combined") are NOT per-company values — mark such hits as
+relevance="off_topic" and explain in note.
+TIER: provider-tier matters too (freelance / indie ≠ agency / enterprise);
+quotes can differ 10-100× across tiers. The target business's tier is in the
+"Business context" section. If the source describes a different tier, demote
+to relevance="supporting" and note the tier mismatch.
 If there is a mismatch — use relevance="supporting" or explain in note.
 
 Return one SourceExtractionRaw."""
@@ -489,6 +498,7 @@ def _build_reduce_prompt(
     target_currency: str,
     idea_description: str,
     idea_location: str,
+    idea_business_tier: str | None,
     kept: list[SourceExtractionConverted],
     dropped: list[SourceExtractionRaw],
 ) -> tuple[str, str]:
@@ -502,6 +512,26 @@ raw_date=null is not a penalty.
 Domain fit (HARD): before rules below, check if each source's industry matches the
 business below. Off-industry sources (e.g. photography blog cited for furniture
 wages) are capped at relevance="supporting" regardless of their map label.
+
+Scope fit (HARD): for per-company target fields (any "_monthly" OPEX, CAPEX, CAC,
+price_per_unit), reject sources that report market-wide / industry-total /
+country-aggregate numbers. Quotes like "total digital advertising market in
+<country>", "sector revenue", "all companies combined", or any country-/sector-
+level figure are NOT per-company values. Mark such items as relevance="off_topic"
+in your decision and never pick them as primary. Prefer sources that quote a
+single-company budget, price page, or per-firm benchmark.
+
+Tier fit (HARD): provider-tier matters — freelance/indie quotes are 10-100×
+cheaper than agency/enterprise quotes for the same scope. The target business's
+tier is in the "Business context" section. If a source's quote tier (agency,
+enterprise, managed service vs. freelance, marketplace, indie) does not match
+the business tier, cap it at relevance="supporting" and prefer same-tier
+sources as primary. When business tier is unknown, prefer the lower / freelance
+end and note the assumption.
+
+Lean bias: among same-tier, same-domain, same-scope sources, prefer the LOWER
+plausible value. When averaging, take the bottom-of-range when a range is
+given. Do not pad results for safety.
 
 Selection rules:
 1. primary > supporting (after domain-fit override).
@@ -542,12 +572,14 @@ Selection rules:
     }
     spec_hint = f"\nMeasurement scope: {measurement_spec}" if measurement_spec else ""
     ctx = ""
-    if idea_description or idea_location:
+    if idea_description or idea_location or idea_business_tier:
         ctx = "\n=== Business context ===\n"
         if idea_description:
             ctx += f"Idea: {idea_description}\n"
         if idea_location:
             ctx += f"Location: {idea_location}\n"
+        if idea_business_tier:
+            ctx += f"Business tier: {idea_business_tier}\n"
 
     user = f"""=== Target field ===
 {field_doc}{spec_hint}
@@ -568,6 +600,7 @@ def _reduce(
     target_currency: str,
     idea_description: str,
     idea_location: str,
+    idea_business_tier: str | None,
     kept: list[SourceExtractionConverted],
     dropped: list[SourceExtractionRaw],
 ) -> _ReducedEvidence | None:
@@ -577,6 +610,7 @@ def _reduce(
         target_currency=target_currency,
         idea_description=idea_description,
         idea_location=idea_location,
+        idea_business_tier=idea_business_tier,
         kept=kept,
         dropped=dropped,
     )
@@ -791,6 +825,7 @@ def execute_sub_search(
         target_currency=idea.currency,
         idea_description=idea.description,
         idea_location=idea.location,
+        idea_business_tier=idea.business_tier,
         kept=kept,
         dropped=dropped,
     )

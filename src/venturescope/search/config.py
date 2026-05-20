@@ -20,7 +20,7 @@ from pydantic import BaseModel, field_validator
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
-DEFAULT_AGENT_MODEL = "gpt-5.4"
+DEFAULT_AGENT_MODEL = "gpt-4o"
 DEFAULT_WEAK_MODEL = "gpt-4o-mini"
 DEFAULT_ADK_MODEL = "gemini-2.5-flash"
 DEFAULT_MAX_TOOL_CALLS = 9

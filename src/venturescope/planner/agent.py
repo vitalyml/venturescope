@@ -54,6 +54,7 @@ from .schema import (
 from .schema_adapter import (
     empty_schema_for_profile,
     field_source,
+    is_planner_skipped_path,
     iter_schema_leaves,
     merge_evidence,
     missing_leaves,
@@ -153,6 +154,8 @@ def _field_sources(
     static = static_field_acquisition or {}
     sources: dict[str, str] = {}
     for path, _ in iter_schema_leaves(schema_dict):
+        if is_planner_skipped_path(path):
+            continue
         pref: list[SourceType] | None = None
         recipe = recipes.get(path) if recipes else None
         if recipe is not None and recipe.source_preference:
@@ -188,15 +191,25 @@ _BLOCKED_PATH_RE = re.compile(r"(?P<path>[a-zA-Z_]\w*(?:\[\d+\])?(?:\.[a-zA-Z_]\
 
 
 # ADR-0005 §C: U+ref fields are user-decided but a market benchmark is shown
-# alongside the question. Subscription-profile-specific for now; can be moved
-# to profile JSON if/when other profiles need the same behaviour.
-_U_PLUS_REF_FIELDS: frozenset[str] = frozenset(
-    {
-        "revenue_streams[0].price_per_unit",
-        "revenue_streams[0].organic_new_subscribers_per_month",
-        "core.avg_salary_monthly",
-    }
-)
+# alongside the question. The set is now declared per-profile via the
+# ``show_market_benchmark`` flag on ``FieldAcquisition`` entries in the
+# profile JSON (e.g. ``schema/profiles/subscription_recurring.json``).
+# ``_field_has_market_benchmark`` checks that flag against the state's
+# ``static_field_acquisition`` map at decision time.
+
+
+def _field_has_market_benchmark(
+    static_field_acquisition: Mapping[str, Any] | None,
+    target_field: str | None,
+) -> bool:
+    if not target_field or not isinstance(static_field_acquisition, Mapping):
+        return False
+    recipe = static_field_acquisition.get(target_field)
+    if isinstance(recipe, FieldAcquisition):
+        return bool(recipe.show_market_benchmark)
+    if isinstance(recipe, Mapping):
+        return bool(recipe.get("show_market_benchmark"))
+    return False
 
 
 def _u_plus_ref_benchmark_query(target: str, idea: BusinessIdea) -> str:
@@ -406,6 +419,64 @@ def _fetch_u_plus_ref_benchmark(target: str, idea: BusinessIdea) -> tuple[str, l
         )
         return None
     return hint, urls
+
+
+def _evidence_observed_str(evidence: FieldEvidence) -> str:
+    """Render evidence value+unit as a short user-facing string, or '' if not useful."""
+    if evidence.value is None:
+        return ""
+    value_str = f"{evidence.value}"
+    unit_str = (evidence.unit or "").strip()
+    return f"{value_str} {unit_str}".strip()
+
+
+def _evidence_domain(evidence: FieldEvidence) -> str | None:
+    """Return the primary source domain for a piece of evidence, if any."""
+    url = evidence.source_url or ""
+    if not url and evidence.contributing_sources:
+        url = evidence.contributing_sources[0].url or ""
+    if not url:
+        return None
+    host = url.split("//", 1)[-1].split("/", 1)[0]
+    return host or None
+
+
+def _fetch_u_plus_ref_evidence(
+    target: str,
+    idea: BusinessIdea,
+) -> FieldEvidence | None:
+    """Run the structured search subagent for a U+ref field; return its FieldEvidence.
+
+    Unlike the legacy :func:`_fetch_u_plus_ref_benchmark` (which returned a
+    free-form Gemini synthesis snippet that we truncated to 280 chars), this
+    returns the same ``FieldEvidence`` shape used for regular web-preferred
+    fields — value, unit, confidence, source. The ask_user node then renders
+    it via the unified "I found a tentative number, tap to confirm" prefill
+    block instead of an inline "Market reference:" prose dump.
+
+    Disabled in fake-LLM mode: tests should not hit a real search backend.
+    Returns ``None`` on any failure or when the agent returned no usable value.
+    """
+    if get_app_settings().fake_llm:
+        return None
+    try:
+        from venturescope.search import search_field
+        from venturescope.ui.settings_panel import build_session_budget
+
+        evidence, _telem = search_field(
+            target_field=target,
+            idea=idea,
+            conversation_context=None,
+            measurement_spec=None,
+            budget=build_session_budget(),
+            on_event=_emit_event,
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.warning(f"U+ref structured search failed for {target!r}: {type(exc).__name__}: {exc}")
+        return None
+    if evidence is None or evidence.value is None:
+        return None
+    return evidence
 
 
 def _first_blocked_field_without_recipe(
@@ -1108,6 +1179,8 @@ def _acquisition_decision(
 
     auto_finish_ok = True
     for path, leaf in iter_schema_leaves(schema_dict):
+        if is_planner_skipped_path(path):
+            continue
         if is_derived_field(path, recipes):
             continue
         src = field_source(path)
@@ -1589,6 +1662,115 @@ def _handle_currency_answer(state: State, answer: str, decision: PlannerDecision
     }
 
 
+_TIER_FIELD = "core.business_tier"
+_TIER_VALUES: tuple[str, ...] = ("indie", "smb", "enterprise")
+_TIER_KEYWORDS: dict[str, str] = {
+    "indie": "indie",
+    "solo": "indie",
+    "founder": "indie",
+    "mvp": "indie",
+    "bootstrap": "indie",
+    "freelance": "indie",
+    "smb": "smb",
+    "small business": "smb",
+    "small team": "smb",
+    "startup": "smb",
+    "funded": "smb",
+    "enterprise": "enterprise",
+    "large": "enterprise",
+    "corporate": "enterprise",
+}
+
+
+def _parse_business_tier(answer: str) -> str | None:
+    """Map a free-text user answer to one of indie / smb / enterprise.
+
+    Match by keyword presence rather than full-text equality so users can
+    answer naturally ("solo founder", "small team", "2", "we're an SMB").
+    Returns None when no token matches — caller records a no_data attempt and
+    re-asks.
+    """
+    if not answer:
+        return None
+    haystack = answer.strip().lower()
+    if not haystack:
+        return None
+    for token, tier in _TIER_KEYWORDS.items():
+        if token in haystack:
+            return tier
+    return None
+
+
+def _tier_decision(state: State) -> PlannerDecision | None:
+    if not _needs_tier_question(state):
+        return None
+    return PlannerDecision(
+        action="ask_user",
+        target_field=_TIER_FIELD,
+        user_question=(
+            "What scale is this business operating at? "
+            "Pick one: **indie** (solo founder / MVP / bootstrap), "
+            "**smb** (small team / funded startup), or "
+            "**enterprise** (mature company / large team). "
+            "This calibrates the search for per-company benchmarks."
+        ),
+        reasoning=(
+            "Confirm business tier before any market lookups so the search "
+            "subagent picks freelance vs. agency vs. enterprise sources correctly."
+        ),
+        suggested_answers=["indie", "smb", "enterprise"],
+    )
+
+
+def _needs_tier_question(state: State) -> bool:
+    """True when business_tier is not yet known and the user hasn't been asked enough times."""
+    idea = state.get("idea")
+    if idea is not None and getattr(idea, "business_tier", None) in _TIER_VALUES:
+        return False
+    if len(state["attempts"].get(_TIER_FIELD, [])) >= 3:
+        return False
+    return True
+
+
+def _handle_tier_answer(state: State, answer: str, decision: PlannerDecision) -> dict[str, Any]:
+    """Parse the user's tier answer and store it on the BusinessIdea."""
+    tier = _parse_business_tier(answer)
+    attempts = dict(state["attempts"])
+    if tier is None:
+        _record(
+            attempts,
+            _TIER_FIELD,
+            Attempt(
+                iteration=state["iterations"],
+                action="ask_user",
+                target_field=_TIER_FIELD,
+                query_or_question=decision.user_question,
+                outcome="no_data",
+                note=f"could not parse tier from {answer!r}",
+            ),
+        )
+        return {"attempts": attempts, "last_user_answer": None}
+
+    new_idea = state["idea"].model_copy(update={"business_tier": tier})
+    _record(
+        attempts,
+        _TIER_FIELD,
+        Attempt(
+            iteration=state["iterations"],
+            action="ask_user",
+            target_field=_TIER_FIELD,
+            query_or_question=decision.user_question,
+            outcome="filled",
+            note=f"value={tier}",
+        ),
+    )
+    return {
+        "attempts": attempts,
+        "idea": new_idea,
+        "last_user_answer": None,
+    }
+
+
 def _filter_synthesis_urls(urls: Iterable[str]) -> list[str]:
     """Drop the Google ADK synthesis URL — it's not a real source."""
     return [u for u in urls if u and u.rstrip("/") != ADK_SYNTHESIS_URL.rstrip("/")][:3]
@@ -1875,6 +2057,8 @@ def observe_user_node(state: State) -> dict[str, Any]:
         return _handle_region_answer(state, answer, decision)
     if target == _CURRENCY_FIELD:
         return _handle_currency_answer(state, answer, decision)
+    if target == _TIER_FIELD:
+        return _handle_tier_answer(state, answer, decision)
 
     field_doc = field_doc_for(target, state.get("terminology"))
     recipes = build_dynamic_recipes(
@@ -2219,30 +2403,46 @@ def ask_user_node(state: State) -> dict[str, Any]:
     assert decision and decision.user_question and decision.target_field
 
     question = decision.user_question
-    # ADR-0005 §C: U+ref fields fetch a market-benchmark synthesis on the way
-    # to ask_user and inline it into the question text. URLs are surfaced in
-    # the chat history; preserving them on Parameter.source_refs is a follow-up.
-    if decision.target_field in _U_PLUS_REF_FIELDS:
-        benchmark = _fetch_u_plus_ref_benchmark(decision.target_field, state["idea"])
-        if benchmark is not None:
-            hint, urls = benchmark
-            if hint:
-                question = f"{question}\n\nMarket reference: {hint}"
-            if urls:
-                question = f"{question}\n\nSources: {', '.join(urls)}"
-            log.bind(
-                **{
-                    "target_field": decision.target_field,
-                    "benchmark_urls": len(urls),
-                }
-            ).info("U+ref benchmark attached for %s" % decision.target_field)  # noqa: UP031
+    suggested_answers = list(decision.suggested_answers)
+
+    # ADR-0005 §C: U+ref fields are user-decided but a market benchmark is shown
+    # alongside the question. Previously the benchmark was a free-form Gemini
+    # synthesis snippet truncated to 280 chars (often mid-sentence — see the
+    # legacy ``_fetch_u_plus_ref_benchmark`` path). Now we use the structured
+    # search subagent to get a concrete value+unit+source and render it via the
+    # same "I found a tentative number, tap to confirm" UI as low-confidence
+    # findings — one consistent prefill format across the planner.
+    if _field_has_market_benchmark(state.get("static_field_acquisition"), decision.target_field):
+        evidence = _fetch_u_plus_ref_evidence(decision.target_field, state["idea"])
+        if evidence is not None:
+            observed = _evidence_observed_str(evidence)
+            if observed:
+                domain = _evidence_domain(evidence)
+                hint_line = f"- ≈ **{observed}**" + (f" from {domain}" if domain else "")
+                preamble = (
+                    "**I found a tentative number, but for this field you decide.** "
+                    "Tap to confirm, or type your own (include the unit):"
+                )
+                question = f"{question}\n\n{preamble}\n{hint_line}"
+                if observed not in suggested_answers:
+                    suggested_answers.append(observed)
+                log.bind(
+                    **{
+                        "target_field": decision.target_field,
+                        "observed": observed,
+                        "confidence": evidence.confidence,
+                    }
+                ).info(
+                    "U+ref structured prefill attached for %s"  # noqa: UP031
+                    % decision.target_field
+                )
 
     payload = {
         "field": decision.target_field,
         "component": decision.target_component,
         "question": question,
         "reasoning": decision.reasoning,
-        "suggested_answers": list(decision.suggested_answers),
+        "suggested_answers": suggested_answers,
     }
     answer = interrupt(payload)
     return {"last_user_answer": str(answer)}
@@ -2301,6 +2501,10 @@ def bootstrap_gate_node(state: State) -> State:
     currency_decision = _currency_decision(state)
     if currency_decision is not None:
         state["decision"] = currency_decision
+        return state
+    tier_decision = _tier_decision(state)
+    if tier_decision is not None:
+        state["decision"] = tier_decision
         return state
     return state
 

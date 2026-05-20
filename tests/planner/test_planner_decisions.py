@@ -74,9 +74,14 @@ def _empty_state(idea: BusinessIdea | None = None) -> State:
     from venturescope.contracts.profiles import load_profile_spec
 
     profile_spec = load_profile_spec("subscription_recurring")
+    # Sentinel decompositions are only meaningful for component-aggregating
+    # modes (component_sum, percent_of_reference_plus_sum). Direct-mode entries
+    # don't need a "main" component — adding one would route ask_user through
+    # the component path and break tests that expect direct-aggregate handling.
     sentinel_decomps: dict[str, list[dict[str, Any]]] = {
         path: [{"key": "main", "label": path.split(".")[-1], "web_query": None}]
-        for path in profile_spec.field_acquisition
+        for path, recipe in profile_spec.field_acquisition.items()
+        if recipe.mode != "direct"
     }
     effective_idea = idea or _idea()
     schema = empty_schema_for_profile({"name": "subscription_recurring"})

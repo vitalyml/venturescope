@@ -217,6 +217,17 @@ def build_graph(
             findings_block = _format_search_findings(result.recent_search_findings)
             if findings_block:
                 reply = f"{findings_block}\n\n{reply}"
+            low_conf_block, low_conf_suggestions = _low_confidence_prefill(
+                result.recent_search_findings
+            )
+            if low_conf_block:
+                reply = f"{low_conf_block}\n\n{reply}"
+            if low_conf_suggestions:
+                # Merge planner-emitted suggestions with low-conf observed values.
+                merged = list(updates["suggested_answers"]) + [
+                    s for s in low_conf_suggestions if s not in updates["suggested_answers"]
+                ]
+                updates["suggested_answers"] = merged
             updates["assistant_reply"] = reply
 
         return updates
@@ -458,11 +469,18 @@ _SEARCH_OUTCOME_LABELS: dict[str, str] = {
 
 
 def _format_search_findings(findings: list[SearchFinding]) -> str:
-    """Render a compact 'I looked up' block to prepend to a planner question."""
+    """Render a compact 'I looked up' block to prepend to a planner question.
+
+    Skips ``low_confidence`` findings — those are surfaced by
+    :func:`_low_confidence_prefill` as a separate "tap to confirm" block so
+    they don't duplicate here.
+    """
     if not findings:
         return ""
-    lines = ["**I looked up these sources before asking:**"]
+    rendered: list[str] = []
     for finding in findings:
+        if finding.outcome == "low_confidence":
+            continue
         outcome_label = _SEARCH_OUTCOME_LABELS.get(finding.outcome, finding.outcome)
         bullet = f'- "{finding.query}" → {outcome_label}'
         cleaned_note = _clean_finding_note(finding.note)
@@ -472,13 +490,74 @@ def _format_search_findings(findings: list[SearchFinding]) -> str:
             short_links = [f"[{_short_url_label(u)}]({u})" for u in finding.source_urls[:3] if u]
             if short_links:
                 bullet += f" ({', '.join(short_links)})"
-        lines.append(bullet)
-    return "\n".join(lines)
+        rendered.append(bullet)
+    if not rendered:
+        return ""
+    return "**I looked up these sources before asking:**\n" + "\n".join(rendered)
+
+
+def _observed_value_from_low_conf_note(note: str | None) -> str | None:
+    """Extract the observed value string from a low-confidence Attempt note.
+
+    Notes for rejected low-confidence evidence are formatted by
+    ``_merge_evidence_into_state`` as ``"low confidence; observed value=<v> <u>"``.
+    Returns the ``<v> <u>`` slice (e.g. ``"4.25 %"``) or ``None`` if the note
+    is in any other shape or the value is empty.
+    """
+    if not note:
+        return None
+    lower = note.lower()
+    if "low confidence" not in lower:
+        return None
+    for part in (p.strip() for p in note.split(";")):
+        if part.lower().startswith("observed value="):
+            value = part.split("=", 1)[1].strip()
+            return value or None
+    return None
+
+
+def _low_confidence_prefill(
+    findings: list[SearchFinding],
+) -> tuple[str, list[str]]:
+    """Build a 'tentative number found' preamble + button suggestions.
+
+    For each ``low_confidence`` finding that carries an observed value, return
+    one line of prose and one suggested-answer string. Empty result when no
+    finding qualifies — caller falls back to the generic question without any
+    pre-fill UI affordance.
+    """
+    lines: list[str] = []
+    suggestions: list[str] = []
+    seen: set[str] = set()
+    for finding in findings:
+        if finding.outcome != "low_confidence":
+            continue
+        observed = _observed_value_from_low_conf_note(finding.note)
+        if not observed or observed in seen:
+            continue
+        seen.add(observed)
+        source_hint = ""
+        if finding.source_urls:
+            domain = _short_url_label(finding.source_urls[0])
+            source_hint = f" from {domain}"
+        lines.append(f"- ≈ **{observed}**{source_hint}")
+        suggestions.append(observed)
+    if not lines:
+        return "", []
+    preamble = (
+        "**I found a tentative number, but confidence is low.** "
+        "Tap to confirm, or type your own estimate (include the unit):"
+    )
+    return preamble + "\n" + "\n".join(lines), suggestions
 
 
 def _clean_finding_note(note: str | None) -> str:
     """Drop the `observed value=0 …` suffix — observer emits 0 as a 'no data'
-    sentinel, so reporting it as an observation is misleading. Other parts of
+    sentinel, so reporting it as an observation is misleading. Also drop
+    `search subagent failed: …` segments, which carry raw upstream errors
+    (e.g. OpenAI policy-flag JSON) that are useless and alarming when shown to
+    the user — the failure is already signalled by the outcome label, and the
+    raw cause is kept in logs and Agent actions for debugging. Other parts of
     the note (rejected_reason etc.) are kept intact."""
     if not note:
         return ""
@@ -494,6 +573,8 @@ def _clean_finding_note(note: str | None) -> str:
                 num = None  # unknown format — keep as-is
             if num == 0.0:
                 continue
+        if lowered.startswith("search subagent failed"):
+            continue
         keep.append(part)
     return "; ".join(keep)
 

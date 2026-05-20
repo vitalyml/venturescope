@@ -119,7 +119,7 @@ class TestHappyPath:
                 target_field="core.opex_rent_utilities_monthly",
                 idea=idea,
                 settings=settings_no_cache_no_retries,
-                adk=_DummyAdk(),
+                adk=_DummyAdk(),  # type: ignore[arg-type]
                 strong_llm=strong,
                 weak_llm=strong,
                 session_factory=None,
@@ -160,7 +160,7 @@ class TestBudgetExhaustion:
                 target_field="core.team_size",
                 idea=idea,
                 settings=settings,
-                adk=_DummyAdk(),
+                adk=_DummyAdk(),  # type: ignore[arg-type]
                 strong_llm=strong,
                 weak_llm=strong,
                 session_factory=None,
@@ -208,7 +208,7 @@ class TestSemanticNoData:
                 target_field="core.opex_other_monthly",
                 idea=idea,
                 settings=settings_no_cache_no_retries,
-                adk=_DummyAdk(),
+                adk=_DummyAdk(),  # type: ignore[arg-type]
                 strong_llm=strong,
                 weak_llm=strong,
                 session_factory=None,
@@ -236,7 +236,7 @@ class TestUpstreamFailure:
             target_field="core.team_size",
             idea=idea,
             settings=settings_no_cache_no_retries,
-            adk=_DummyAdk(),
+            adk=_DummyAdk(),  # type: ignore[arg-type]
             strong_llm=strong,
             weak_llm=strong,
             session_factory=None,
@@ -284,17 +284,23 @@ class TestParallelSearchesInOneTurn:
             ),
         ]
         strong = FakeLLMClient(tool_turn_responses=turns)
-        sub_evidence = FieldEvidence(value=10000.0, unit="USD", confidence="medium", note="ok")
+        # Compute uses a=10000 and b=50. The runtime validator requires each
+        # variable to match a prior search_sub_metric result, so the two mocked
+        # searches return distinct values that ground both variables.
+        sub_evidences: list[tuple[FieldEvidence, dict[str, Any]]] = [
+            (FieldEvidence(value=10000.0, unit="USD", confidence="medium", note="ok"), {}),
+            (FieldEvidence(value=50.0, unit="customers", confidence="medium", note="ok"), {}),
+        ]
 
         with patch(
             "venturescope.search.agent.execute_sub_search",
-            return_value=(sub_evidence, {"cache_hit": False}),
+            side_effect=sub_evidences,
         ):
             evidence, telem = search_field(
                 target_field="customer_dynamics.acquisition_cost_per_customer",
                 idea=idea,
                 settings=settings_no_cache_no_retries,
-                adk=_DummyAdk(),
+                adk=_DummyAdk(),  # type: ignore[arg-type]
                 strong_llm=strong,
                 weak_llm=strong,
                 session_factory=None,
@@ -347,7 +353,7 @@ class TestComputeToolRejectsBadFormula:
             target_field="core.team_size",
             idea=idea,
             settings=settings_no_cache_no_retries,
-            adk=_DummyAdk(),
+            adk=_DummyAdk(),  # type: ignore[arg-type]
             strong_llm=strong,
             weak_llm=strong,
             session_factory=None,

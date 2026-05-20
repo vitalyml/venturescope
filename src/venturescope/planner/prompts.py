@@ -7,10 +7,24 @@ from venturescope.contracts.field_docs import PROFILE_FIELD_DOCS, field_doc_for
 
 from .schema import Attempt, BusinessIdea, SearchResult
 
+_TIER_DESCRIPTIONS: dict[str, str] = {
+    "indie": (
+        "indie (solo founder / MVP / bootstrapped — freelance providers, small per-unit costs)"
+    ),
+    "smb": "smb (small team / funded startup — mixed freelance and agency providers)",
+    "enterprise": ("enterprise (mature company / large team — agency and enterprise providers)"),
+}
+
 
 def _idea_block(idea: BusinessIdea) -> str:
     constraints = "; ".join(idea.constraints) if idea.constraints else "(none stated)"
     capex_cap = f"{idea.capex_budget_cap}" if idea.capex_budget_cap is not None else "(unspecified)"
+    tier_raw = getattr(idea, "business_tier", None)
+    tier_line = (
+        _TIER_DESCRIPTIONS.get(tier_raw, "(unknown — pick conservative per-company sources)")
+        if isinstance(tier_raw, str)
+        else "(unknown — pick conservative per-company sources)"
+    )
     return (
         f"Today: {idea.today.isoformat()}\n"
         f"Idea: {idea.description}\n"
@@ -18,6 +32,7 @@ def _idea_block(idea: BusinessIdea) -> str:
         f"Currency: {idea.currency} "
         f"(ISO 4217 — all monetary fields MUST be in this currency)\n"
         f"Target audience: {idea.target_audience or '(unspecified)'}\n"
+        f"Business tier: {tier_line}\n"
         f"Capex budget cap: {capex_cap} {idea.currency}\n"
         f"Time horizon: {idea.time_horizon_months} months\n"
         f"Constraints: {constraints}\n"
@@ -225,6 +240,20 @@ def observer_prompt(
 BEFORE picking a value, verify the source uses the SAME definition as the target field meaning. \
 Sources often report similar-sounding but different metrics:
 
+- SCOPE MISMATCH (most damaging, check first): industry / market / country totals are NOT \
+per-company budgets. If the source describes "total digital advertising market in <country>", \
+"sector revenue", "industry spend", "all companies combined", "country-wide", or any aggregate \
+across multiple businesses — it is NOT a value for ONE company. REJECT such sources for \
+per-company target fields (any OPEX, CAPEX, CAC, price). Search again with a narrower query \
+("average per-company", "small business", "single-company benchmark") or return value=0 with \
+confidence="low".
+- TIER MISMATCH: per-company budgets vary 10-100× across provider tiers. The business's \
+declared tier is shown in the "Business tier" line of the context block. An "agency quote", \
+"enterprise pricing", or "managed service" tier is NOT comparable to "freelance", "indie", \
+or "MVP" tier. If the source describes a provider tier different from the business tier, \
+flag the mismatch in the note and prefer same-tier sources (freelance marketplaces for indie, \
+agency proposals for enterprise). When the business tier is unknown, prefer the conservative \
+end (lower-tier / freelance / per-unit pricing) and note the assumption.
 - "per customer/user": signup/registration ≠ trial user ≠ paying customer. \
 These differ by 3–30× (typical signup→paid conversion rate).
 - "salary": net take-home ≠ gross-before-tax ≠ fully-loaded employer cost \
@@ -257,8 +286,12 @@ can be estimated.
 - Freshness: prefer the result with the most recent published_date. If multiple results give \
 different values, prefer the most recent and most authoritative source.
 - Range: if a range is given, use the midpoint.
-- PERCENT COMPONENTS: if Field meaning includes value_kind=percent, store percentage values \
-as 0-100, not decimal fractions. For example, "1%" becomes 1.0 and "30%" becomes 30.0.
+- RATE / TAX FIELDS: any field whose path contains "_rate", "_fraction", or "_tax_rate" is \
+stored as a percentage 0-100. Source "5%" → store 5, NOT 0.05. Source already in fraction form \
+("0.05" with no % sign) must be multiplied by 100 before storing: 0.05 → 5. The calculator \
+divides by 100 internally.
+- PERCENT COMPONENTS: same percent convention applies to component-level percent values: \
+"1%" becomes 1.0 and "30%" becomes 30.0.
 - Unit: include a unit string like "{idea.currency}/month", "{idea.currency}", "units/month", \
 or whatever fits the field.
 - Source: copy the source URL and published_date verbatim if present.
@@ -342,13 +375,12 @@ unit to "{idea.currency}" or "{idea.currency}/month" — never the foreign code.
 record the original number, the source currency, and the rate used \
 (e.g. "converted from 100 USD at ≈1 USD ≈ 90 RUB"). Only return value=0 / confidence="low" \
 when the user gave no number you can parse at all.
-- FRACTION FIELDS — any field whose path contains "_rate", "_fraction", or "_tax_rate" \
-(e.g. churn_rate, effective_tax_rate) must be stored as a decimal fraction between 0 and 1. \
-If the user gives "3" meaning 3%, store 0.03. If the user gives "97" meaning 97%, store 0.97. \
-If the user already gives a value between 0 and 1 (e.g. "0.97"), keep it as-is.
-- PERCENT COMPONENTS — if Field meaning includes value_kind=percent, store percentage values \
-as 0-100, not decimal fractions. This overrides fraction-field handling for acquisition \
-components: "1%" becomes 1.0 and "30%" becomes 30.0.
+- RATE / TAX FIELDS — any field whose path contains "_rate", "_fraction", or "_tax_rate" \
+(e.g. churn_rate, effective_tax_rate) is stored as a percentage 0-100. If the user gives "3" \
+meaning 3%, store 3. If the user gives "0.04" they meant 4% — store 4. If the user gives "97" \
+or "97%", store 97. The calculator divides by 100 internally; do NOT pre-convert to a fraction.
+- PERCENT COMPONENTS — same percent convention applies to component-level percent values: \
+"1%" becomes 1.0 and "30%" becomes 30.0.
 - If the target field is textual or categorical, return a short normalized string value copied \
 from the user's answer. For such fields, leave unit=None.
 - ZERO IS A VALID ANSWER — if the user writes "0", "$0", "zero", "none", "N/A", \

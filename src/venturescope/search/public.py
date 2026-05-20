@@ -106,6 +106,7 @@ def search_field(
     field_doc = field_doc_for(target_field)
 
     return run_search_agent(
+        target_field=target_field,
         field_doc=field_doc,
         measurement_spec=measurement_spec,
         idea=idea,

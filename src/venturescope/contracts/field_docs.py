@@ -62,8 +62,11 @@ PROFILE_FIELD_DOCS: dict[str, str] = {
         "Realistic monthly sales volume in units at launch."
     ),
     "revenue_streams[0].variable_cost_per_unit": (
-        "Fully-loaded variable cost per unit sold: bill of materials + assembly/packaging "
-        "+ payment processing + freight + duties (where applicable). NOT BOM alone."
+        "Fully-loaded variable cost incurred per unit sold — the cost that grows with "
+        "each additional unit and is subtracted from price to yield gross margin per "
+        "unit. The breakdown depends entirely on the business described in the context; "
+        "do NOT use a generic component list — derive applicable cost categories from "
+        "the actual product type."
     ),
     "customer_dynamics.acquisition_cost_per_customer": (
         "Cost to acquire one PAYING customer (full CAC across paid + organic channels, "
@@ -71,8 +74,9 @@ PROFILE_FIELD_DOCS: dict[str, str] = {
         "NOT registration CPA, NOT signup CPA, NOT lead cost."
     ),
     "customer_dynamics.monthly_churn_rate": (
-        "Monthly fraction of PAYING customers lost (customer churn, not revenue churn). "
-        "Monthly rate, not annual. Store as percent: 5 means 5%, not 0.05."
+        "Monthly share of PAYING customers lost (customer churn, not revenue churn). "
+        'Monthly rate, not annual. Store as a percentage 0-100: "5%" means 5, NOT 0.05. '
+        "The calculator divides by 100 internally; do NOT pre-convert."
     ),
 }
 

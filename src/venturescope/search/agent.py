@@ -128,8 +128,23 @@ TOOLS: list[ToolParam] = [
 # ─── System prompt ───────────────────────────────────────────────────────────
 
 
-def _build_system(*, max_tool_calls: int, location: str, currency: str) -> str:
+_TIER_LINE_FMT: dict[str, str] = {
+    "indie": ("indie (solo founder / MVP / bootstrap — prefer freelance and marketplace pricing)"),
+    "smb": ("smb (small team / funded startup — mixed freelance + agency, lean toward freelance)"),
+    "enterprise": (
+        "enterprise (mature company / large team — agency and enterprise providers expected)"
+    ),
+}
+
+
+def _build_system(
+    *, max_tool_calls: int, location: str, currency: str, business_tier: str | None
+) -> str:
     max_searches = max_tool_calls - 2  # reserve for compute + finish
+    tier_line = _TIER_LINE_FMT.get(
+        business_tier or "",
+        "unknown — default to conservative per-company / freelance sources",
+    )
     return f"""You are a market research analyst computing a single business metric.
 
 You have three tools:
@@ -184,6 +199,23 @@ Similar traps to watch for: LTV (gross margin LTV vs. revenue LTV — pick one),
 fully-loaded salary (don't add benefits if "fully-loaded" already includes them),
 unit economics components (don't both subtract and divide by the same cost).
 
+=== LEAN COST BIAS ===
+
+When estimating any company-cost field (OPEX, CAPEX, CAC, COGS, variable_cost_per_unit),
+default to the LEANEST plausible interpretation that still lets the business operate.
+Pick the minimum, not the average. Deviate from lean only when a specific source
+strongly supports a higher figure for THIS business. Never pad estimates for safety.
+
+=== COMPUTE VARIABLES MUST BE GROUNDED ===
+
+Every value in `compute.variables` MUST equal a value returned by a prior
+`search_sub_metric` call in this same turn. NEVER invent a value, NEVER plug a
+round-number estimate, NEVER pull a number from your background knowledge. If
+you need a sub-component value, search for it FIRST. If the search returns null
+or you cannot afford the search, drop that term from the formula entirely. The
+runtime rejects compute calls with ungrounded variables — you will see the
+denial as a tool result and have to retry.
+
 === RULES ===
 
 - compute formula: only + - * / () and variable names. NEVER embed raw numbers in the
@@ -213,7 +245,8 @@ unit economics components (don't both subtract and divide by the same cost).
 === CONTEXT ===
 
 - Location: {location}
-- Currency: {currency}"""
+- Currency: {currency}
+- Business tier: {tier_line}"""
 
 
 _CONTEXT_BLOCK_FMT = (
@@ -277,6 +310,59 @@ def _complete_with_tools_retry(
 # ─── Tool execution dispatch ─────────────────────────────────────────────────
 
 
+def _short_domain(url: str | None) -> str:
+    if not url:
+        return "no source"
+    s = url.split("//", 1)[-1]
+    return s.split("/", 1)[0] or url
+
+
+def _truncate(text: str | None, limit: int) -> str:
+    if not text:
+        return ""
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _format_value_unit(value: Any, unit: Any) -> str:
+    if value is None:
+        return "no data"
+    unit_str = str(unit).strip() if unit else ""
+    return f"{value} {unit_str}".strip()
+
+
+def _format_sub_search_event(args: dict[str, Any], obs: dict[str, Any]) -> str:
+    """Render one sub-search observation as a single chat-friendly line.
+
+    Format: ``🔍 sub-search · <value> <unit> · <domain> · «<note or query>»``.
+    The note carries the strongest justification (verbatim quote / definition
+    match) when present; when absent we fall back to the agent's own query so
+    the user can still see what was searched, instead of a bare value.
+    """
+    value_unit = _format_value_unit(obs.get("value"), obs.get("unit"))
+    domain = _short_domain(obs.get("source"))
+    note = _truncate(obs.get("note"), 140)
+    if not note:
+        query = args.get("query") if isinstance(args, dict) else None
+        note = _truncate(query, 140)
+    parts = [f"🔍 sub-search · {value_unit}", domain]
+    if note:
+        parts.append(f"«{note}»")
+    return " · ".join(parts)
+
+
+def _format_compute_event(obs: dict[str, Any]) -> str:
+    formula = _truncate(obs.get("formula"), 100)
+    if formula:
+        return f"🧮 compute · {obs.get('result')} = {formula}"
+    return f"🧮 compute · {obs.get('result')}"
+
+
+def _format_finish_event(obs: dict[str, Any]) -> str:
+    value_unit = _format_value_unit(obs.get("value"), obs.get("unit"))
+    return f"✅ finish · {value_unit}"
+
+
 def _execute_search(
     args: dict[str, Any],
     *,
@@ -318,10 +404,105 @@ def _execute_search(
     }
 
 
-def _execute_compute(args: dict[str, Any]) -> dict[str, Any]:
+def _collect_prior_search_values(observations: list[dict[str, Any]]) -> list[float]:
+    """Return every numeric ``value`` returned by a prior ``search_sub_metric``.
+
+    Drops observations whose ``value`` is null (no data) or non-numeric.
+    Used by :func:`_execute_compute` to enforce that compute variables are
+    grounded in real search results — the agent must not fabricate values
+    into the ``variables`` dict.
+    """
+    values: list[float] = []
+    for obs_entry in observations:
+        if obs_entry.get("tool") != "search_sub_metric":
+            continue
+        inner = obs_entry.get("obs", {})
+        raw = inner.get("value")
+        if raw is None:
+            continue
+        try:
+            values.append(float(raw))
+        except (TypeError, ValueError):
+            continue
+    return values
+
+
+def _value_matches_prior(value: float, prior_values: list[float]) -> int | None:
+    """Find a prior value that matches ``value`` within float tolerance.
+
+    Returns the index of the first match (so the caller can pop it and prevent
+    one search result from grounding multiple compute variables). ``None`` when
+    no prior value matches.
+    """
+    for idx, prior in enumerate(prior_values):
+        scale = max(abs(value), abs(prior), 1.0)
+        if abs(value - prior) <= 0.01 * scale:
+            return idx
+    return None
+
+
+_MONTHLY_DIV12_RE = re.compile(r"/\s*12(?:\.0+)?\b")
+
+
+def _execute_compute(
+    args: dict[str, Any],
+    *,
+    prior_observations: list[dict[str, Any]] | None = None,
+    target_field: str | None = None,
+) -> dict[str, Any]:
     formula = args["formula"]
     variables_raw = args.get("variables", {}) or {}
     variables = {str(k): float(v) for k, v in variables_raw.items()}
+
+    # Runtime guard 1: every variable must equal the value of a prior
+    # ``search_sub_metric`` result in this turn. Blocks the failure mode where
+    # the LLM fabricates round numbers (e.g. ``backend=100000, admin=100000``)
+    # straight into ``variables`` without searching for them. Each prior value
+    # can ground at most one variable to prevent reuse.
+    if prior_observations is not None:
+        remaining = _collect_prior_search_values(prior_observations)
+        ungrounded: list[str] = []
+        for name, val in variables.items():
+            match_idx = _value_matches_prior(val, remaining)
+            if match_idx is None:
+                ungrounded.append(f"{name}={val:g}")
+            else:
+                remaining.pop(match_idx)
+        if ungrounded:
+            available = ", ".join(
+                f"{v:g}" for v in _collect_prior_search_values(prior_observations)
+            )
+            return {
+                "error": (
+                    "Ungrounded variable(s) in compute: "
+                    + "; ".join(ungrounded)
+                    + ". Every value must equal a prior search_sub_metric result. "
+                    + f"Available search values this turn: [{available or 'none'}]. "
+                    + "Run a search for each missing component, or drop it from the formula."
+                ),
+                "formula": formula,
+                "variables": variables,
+            }
+
+    # Runtime guard 2: when the target field is monthly, reject ``/ 12``
+    # in the formula. The per-source map step has already converted any
+    # annual figure to monthly before the value reached the agent — the
+    # agent dividing again would double-convert (root cause of the
+    # ``avg_salary_monthly = 84.44 EUR`` failure seen in production, where
+    # ``1013/12`` was applied to a value that was already monthly).
+    if target_field and target_field.endswith("_monthly") and _MONTHLY_DIV12_RE.search(formula):
+        return {
+            "error": (
+                f"Formula contains '/ 12' but the target field '{target_field}' is "
+                "already monthly. The per-source map step has already converted any "
+                "annual figure to monthly. Dropping the '/ 12' would double-convert. "
+                "Trust the search result as already-monthly and rewrite the formula "
+                "without dividing by 12."
+            ),
+            "formula": formula,
+            "variables": variables,
+        }
+
     result = evaluate_formula(formula, variables)
     return {"result": result, "formula": formula, "variables": variables}
 
@@ -384,6 +565,7 @@ def run_search_agent(
     strong_llm: LLMClient,
     session_factory: SessionFactory | None,
     on_event: EventCallback | None = None,
+    target_field: str | None = None,
 ) -> tuple[FieldEvidence | None, SearchTelemetry]:
     """Run the agent loop end-to-end. See module docstring for failure modes."""
     max_tool_calls, max_parallel, _adk_model = _resolve_budget(settings, budget)
@@ -398,6 +580,7 @@ def run_search_agent(
         max_tool_calls=max_tool_calls,
         location=idea.location,
         currency=idea.currency,
+        business_tier=idea.business_tier,
     )
     user_text = _build_user_prompt(
         field_doc=field_doc,
@@ -481,8 +664,16 @@ def run_search_agent(
                         )
                         telem.n_searches += 1
                     elif tc.name == "compute":
-                        obs = _execute_compute(args)
-                        telem.n_compute += 1
+                        obs = _execute_compute(
+                            args,
+                            prior_observations=telem.observations,
+                            target_field=target_field,
+                        )
+                        # ``n_compute`` counts SUCCESSFUL computes only. A rejected
+                        # call (bad formula raised below OR ungrounded variables
+                        # surfaced as obs["error"]) does not bump the counter.
+                        if "error" not in obs:
+                            telem.n_compute += 1
                     elif tc.name == "finish":
                         obs = _execute_finish(args)
                     else:
@@ -504,12 +695,11 @@ def run_search_agent(
 
             # Emit progress events for the UI.
             if tc.name == "search_sub_metric":
-                q = obs.get("value")
-                emit(on_event, f"🔍 sub-search → {obs.get('source') or 'no source'} → {q}")
+                emit(on_event, _format_sub_search_event(tc.parsed_arguments(), obs))
             elif tc.name == "compute":
-                emit(on_event, f"🧮 compute → {obs.get('result')}")
+                emit(on_event, _format_compute_event(obs))
             elif tc.name == "finish":
-                emit(on_event, f"✅ finish value={obs.get('value')} {obs.get('unit', '')}")
+                emit(on_event, _format_finish_event(obs))
 
             telem.observations.append({"tool": tc.name, "args": tc.parsed_arguments(), "obs": obs})
 

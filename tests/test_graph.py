@@ -327,9 +327,20 @@ def test_off_topic_reply_to_open_router_question_reasks_without_advancing_router
     assert len(router.calls) == 1
 
 
-def test_router_multi_turn_dialog_then_planner_asks(install_fake_llm: Any) -> None:
+def test_router_multi_turn_dialog_then_planner_asks(
+    install_fake_llm: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """After the router resolves on the second turn, planner asks its first field."""
     target = "revenue_streams[0].price_per_unit"
+    # price_per_unit is WEB-preferred; scripted ask_user would be redirected to
+    # search by _redirect_premature_ask_for_web_field. This test exercises
+    # router→planner handoff, not the redirect — bypass it.
+    monkeypatch.setattr(
+        planner_agent,
+        "_redirect_premature_ask_for_web_field",
+        lambda _state, _recipes, decision: decision,
+    )
     install_fake_llm(
         FakeLLMClient(
             structured_responses=[
@@ -396,13 +407,35 @@ def test_router_multi_turn_dialog_then_planner_asks(install_fake_llm: Any) -> No
         },
         thread_id=thread_id,
     )
-    assert fourth["assistant_reply"] == "What is your monthly subscription price?"
+    reply_lower = fourth["assistant_reply"].lower()
+    assert "tier" in reply_lower or "scale" in reply_lower
     _assert_english(fourth["assistant_reply"])
 
+    fifth = run_turn(
+        graph,
+        {
+            "conversation_id": conversation_id,
+            "last_user_message": "indie",
+        },
+        thread_id=thread_id,
+    )
+    assert fifth["assistant_reply"] == "What is your monthly subscription price?"
+    _assert_english(fifth["assistant_reply"])
 
-def test_first_turn_routes_then_planner_asks_field(install_fake_llm: Any) -> None:
+
+def test_first_turn_routes_then_planner_asks_field(
+    install_fake_llm: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A fixed router resolves on turn 1; planner emits its first ask_user."""
     target = "revenue_streams[0].price_per_unit"
+    # price_per_unit is WEB-preferred; scripted ask_user would be redirected to
+    # search. Bypass — this test is about the router→planner handoff.
+    monkeypatch.setattr(
+        planner_agent,
+        "_redirect_premature_ask_for_web_field",
+        lambda _state, _recipes, decision: decision,
+    )
     install_fake_llm(
         FakeLLMClient(
             structured_responses=[
@@ -443,6 +476,13 @@ def test_first_turn_routes_then_planner_asks_field(install_fake_llm: Any) -> Non
     state_out = run_turn(
         graph,
         {"conversation_id": conversation_id, "last_user_message": "USD"},
+        thread_id=str(conversation_id),
+    )
+    assert state_out["planner_target_field"] == "core.business_tier"
+
+    state_out = run_turn(
+        graph,
+        {"conversation_id": conversation_id, "last_user_message": "indie"},
         thread_id=str(conversation_id),
     )
     assert state_out["assistant_reply"] == "What is your monthly subscription price?"
@@ -486,9 +526,16 @@ def test_soft_extraction_retry_prefixes_notice(install_fake_llm: Any) -> None:
     )
     assert region_done["planner_target_field"] == "core.currency"
 
-    second = run_turn(
+    currency_done = run_turn(
         graph,
         {"conversation_id": conversation_id, "last_user_message": "USD"},
+        thread_id=thread_id,
+    )
+    assert currency_done["planner_target_field"] == "core.business_tier"
+
+    second = run_turn(
+        graph,
+        {"conversation_id": conversation_id, "last_user_message": "indie"},
         thread_id=thread_id,
     )
     assert second["assistant_reply"] == "What is your monthly subscription price?"
@@ -546,9 +593,16 @@ def test_finalizes_when_planner_decides_finish(install_fake_llm: Any) -> None:
     )
     assert region_done["planner_target_field"] == "core.currency"
 
-    second = run_turn(
+    currency_done = run_turn(
         graph,
         {"conversation_id": conversation_id, "last_user_message": "USD"},
+        thread_id=thread_id,
+    )
+    assert currency_done["planner_target_field"] == "core.business_tier"
+
+    second = run_turn(
+        graph,
+        {"conversation_id": conversation_id, "last_user_message": "indie"},
         thread_id=thread_id,
     )
     assert second["assistant_reply"] == "Price per month?"

@@ -117,8 +117,7 @@ INPUT_SPECS: list[InputSpec] = [
         label="Monthly churn",
         unit="% / month",
         confidence=0.70,
-        valid_range=(0.05, 0.15),
-        scale=100.0,
+        valid_range=(5.0, 15.0),
         description="Share of subscribers cancelling per month.",
     ),
     # ── Monthly OPEX (single scalar per group) ──────────────────────
@@ -206,8 +205,7 @@ INPUT_SPECS: list[InputSpec] = [
         label="Effective tax rate",
         unit="%",
         confidence=0.80,
-        valid_range=(0.15, 0.27),
-        scale=100.0,
+        valid_range=(15.0, 27.0),
         description="Tax applied only on positive monthly gross profit.",
     ),
 ]
@@ -298,8 +296,8 @@ def _scalar_param(
 
 
 _UNIT_BY_KEY: dict[str, str] = {
-    "monthly_churn_rate": "fraction",
-    "effective_tax_rate": "fraction",
+    "monthly_churn_rate": "percent",
+    "effective_tax_rate": "percent",
     "launch_horizon_months": "month",
     "target_runway_months": "month",
     "units_per_month_initial": "active subscribers",

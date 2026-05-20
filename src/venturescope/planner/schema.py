@@ -12,6 +12,7 @@ FieldSource = Literal["web", "user", "either"]
 Action = Literal["search", "reflect", "ask_user", "calculate", "finish"]
 Confidence = Literal["low", "medium", "high"]
 Status = Literal["running", "awaiting_user", "done", "aborted"]
+BusinessTier = Literal["indie", "smb", "enterprise"]
 
 
 class BusinessIdea(BaseModel):
@@ -26,6 +27,14 @@ class BusinessIdea(BaseModel):
     constraints: list[str] = Field(default_factory=list)
     today: date
     language: str = "en"
+    business_tier: BusinessTier | None = None
+    """User-declared tier of the business: indie (solo / MVP / bootstrap),
+    smb (small business / small team / funded startup), or enterprise (mature
+    company / large team). Drives provider-tier scope in search prompts so the
+    subagent doesn't quote enterprise-agency pricing for an MVP, or freelance
+    pricing for an enterprise. Asked as a gating question right after region
+    and currency. ``None`` means tier is unknown — prompts should fall back to
+    a neutral instruction rather than guessing."""
 
 
 class FieldEvidence(BaseModel):
