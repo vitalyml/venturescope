@@ -1205,6 +1205,12 @@ def main() -> None:
             for msg in history.messages:
                 with st.chat_message(msg.role):
                     st.write(msg.content)
+                    if msg.role == "assistant" and msg.planner_events:
+                        with st.expander(
+                            f"Agent actions ({len(msg.planner_events)})", expanded=False
+                        ):
+                            for event in msg.planner_events:
+                                st.markdown(f"- {event}")
 
             st.markdown(
                 f'<div data-testid="history-loaded" data-conversation-id="{conv_id}"></div>',
