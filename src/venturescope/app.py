@@ -7,6 +7,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import streamlit as st
+import streamlit.components.v1 as components
 from sqlalchemy import text
 
 from venturescope.config import get_settings
@@ -24,6 +25,7 @@ from venturescope.observability.logging import configure_logging
 from venturescope.planner import build_planner_graph
 
 _CHAT_INPUT_FOCUS_FLAG = "restore_chat_input_focus"
+_CHAT_INPUT_FOCUS_NONCE = "chat_input_focus_nonce"
 _CHAT_INPUT_SELECTOR = 'textarea[aria-label="Your message"]:not([disabled])'
 
 _TURN_NODE_LABELS: dict[str, str] = {
@@ -226,10 +228,11 @@ def _inject_styles() -> None:
             background: color-mix(in srgb, currentColor 10%, transparent);
         }
         .vs-conv-row.is-active {
-            background: color-mix(in srgb, currentColor 14%, transparent);
+            background: color-mix(in srgb, currentColor 18%, transparent);
+            box-shadow: inset 3px 0 0 0 var(--primary-color, currentColor);
         }
         .vs-conv-row.is-active:hover {
-            background: color-mix(in srgb, currentColor 20%, transparent);
+            background: color-mix(in srgb, currentColor 24%, transparent);
         }
         .vs-conv-link {
             flex: 1 1 auto;
@@ -245,7 +248,7 @@ def _inject_styles() -> None:
             white-space: nowrap;
         }
         .vs-conv-row.is-active .vs-conv-link {
-            font-weight: 500;
+            font-weight: 600;
         }
         .vs-conv-del {
             flex: 0 0 auto;
@@ -861,20 +864,32 @@ def _maybe_restore_chat_input_focus() -> None:
     if not st.session_state.pop(_CHAT_INPUT_FOCUS_FLAG, False):
         return
 
-    st.html(
+    # Bump a nonce so each focus request is a distinct component render.
+    # The previous st.html injection ran inline in the main DOM and was
+    # deduped across reruns when the markup was identical, so .focus() rarely
+    # fired. A components.html iframe re-mounts (and re-executes its <script>)
+    # only when its body changes, hence the nonce.
+    nonce = st.session_state.get(_CHAT_INPUT_FOCUS_NONCE, 0) + 1
+    st.session_state[_CHAT_INPUT_FOCUS_NONCE] = nonce
+
+    # The script runs inside the component iframe; the chat textarea lives in
+    # the parent Streamlit document, so we focus it via window.parent.document.
+    components.html(
         f"""
         <script>
+        // focus-nonce: {nonce}
         const selector = {_CHAT_INPUT_SELECTOR!r};
         const focusChatInput = () => {{
-            const root = window.parent?.document ?? document;
-            const input = root.querySelector(selector);
+            const doc = window.parent?.document;
+            if (!doc) return false;
+            const input = doc.querySelector(selector);
             if (!input) return false;
             input.focus();
             const valueLength = input.value?.length ?? 0;
             if (typeof input.setSelectionRange === "function") {{
                 input.setSelectionRange(valueLength, valueLength);
             }}
-            return root.activeElement === input;
+            return doc.activeElement === input;
         }};
 
         if (!focusChatInput()) {{
@@ -885,10 +900,10 @@ def _maybe_restore_chat_input_focus() -> None:
                     window.clearInterval(timer);
                 }}
             }}, 100);
-        }};
+        }}
         </script>
         """,
-        unsafe_allow_javascript=True,
+        height=0,
     )
 
 
@@ -1030,6 +1045,9 @@ def _render_sidebar(manager: ConversationManager) -> None:
         except Exception:
             st.error("Failed to start conversation")
             st.stop()
+        # _set_active_conversation clears the focus flag; re-arm it so the
+        # fresh conversation lands with the cursor in the chat input.
+        _request_chat_input_focus()
         st.rerun()
 
     view = st.radio(
@@ -1138,15 +1156,12 @@ def main() -> None:
 
     _handle_pending_actions(manager)
 
-    with st.sidebar:
-        _render_sidebar(manager)
-
-    # Main Area
-    st.title("VentureScope")
-
-    # URL is the source of truth for the active conversation: clicking an
-    # <a href="?conv=<uuid>"> in the sidebar should switch context. If the URL
-    # carries a valid conv id that differs from session_state, adopt it and
+    # Resolve the active conversation BEFORE rendering the sidebar, so the
+    # sidebar can highlight the current row. The URL is the source of truth:
+    # clicking an <a href="?conv=<uuid>"> reloads the page (which resets
+    # session_state), so we must adopt the URL conv id here — otherwise the
+    # sidebar would read an empty session_state and highlight nothing. If the
+    # URL carries a valid conv id that differs from session_state, adopt it and
     # clear per-turn scratch state. Otherwise fall back to session_state, then
     # to the latest conversation, then to creating a new one.
     from_url = _read_conv_from_query()
@@ -1165,6 +1180,12 @@ def main() -> None:
     conv_id = st.session_state["conversation_id"]
     if st.query_params.get("conv") != str(conv_id):
         st.query_params["conv"] = str(conv_id)
+
+    with st.sidebar:
+        _render_sidebar(manager)
+
+    # Main Area
+    st.title("VentureScope")
 
     try:
         history = manager.load_history(conv_id)
@@ -1230,6 +1251,14 @@ def main() -> None:
                 if id_key not in st.session_state:
                     st.session_state[id_key] = uuid4().hex
                 client_msg_id = st.session_state[id_key]
+
+                # Optimistically echo the user's just-sent message so it appears
+                # immediately, before processing. The history rendered above was
+                # loaded at the top of this rerun and predates this message being
+                # persisted, so there is no duplication; on the next rerun the
+                # persisted copy from history replaces this optimistic bubble.
+                with st.chat_message("user"):
+                    st.write(pending_prompt)
 
                 with st.chat_message("assistant"):
                     progress_status = st.status("Starting…", expanded=True, state="running")
