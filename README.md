@@ -1,66 +1,153 @@
 # VentureScope
 
-Minimal project template.
+> [!TIP]
+> Live demo: **[venturecalculator.online](https://venturecalculator.online/)**
 
-## Structure
+> [!IMPORTANT]
+> Current product scope: VentureScope currently supports **only the subscription / recurring business model** end to end. The router recognizes multiple revenue profiles, but the implemented calculator and calculator UI are currently limited to `subscription_recurring`.
 
-```text
-src/venturescope/
-  app.py               # Streamlit UI entry point
-  config.py            # Settings from env / .env
-  conversation/        # LangGraph graph, manager, checkpointer
-  db/                  # SQLAlchemy models, repos, engine
-  extraction/          # Structured LLM extraction + deep-merge
-  llm/                 # LLM client abstraction (OpenAI + fake)
-  router/              # Profile classifier, dialog controller
-  schema/              # BusinessSchema Pydantic models + profile JSON
+VentureScope is an application for explainable startup financial modeling. It turns a rough business idea into a structured `BusinessDocument` and a runnable financial model through guided conversation, profile-aware planning, search-backed evidence gathering, and deterministic calculators.
 
-src/examples/
-  llm/                 # Runnable LLM client usage examples
+The current app exposes two user surfaces in one process:
 
-tests/
-  e2e/                 # Playwright smoke tests (live Streamlit + Postgres)
+- **Chat** for collecting and refining business inputs
+- **Calculator** for running the current subscription/recurring model from the latest saved business document
 
-alembic/               # public-schema migrations
-docs/
-  adr/                 # Architecture decision records
-infra/
-  compose/             # Docker Compose files (dev + prod)
-  deploy/              # Production deploy script
+## Idea
+
+VentureScope is built around a simple workflow:
+
+1. A user describes a business idea in plain English.
+2. The router classifies the revenue model or asks clarifying questions until it can.
+3. The planner fills the business document field by field using user answers, web-backed evidence, and deterministic calculator outputs.
+4. The latest persisted business document can be inspected and reused in the calculator tab for projections, charts, and Monte Carlo analysis.
+
+The goal is not just to produce numbers, but to make the path from idea to projection inspectable and explainable.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    U[User] --> UI["Streamlit UI<br/>src/venturescope/app.py"]
+    UI --> CM["ConversationManager<br/>src/venturescope/conversation/manager.py"]
+    CM --> G["Outer LangGraph<br/>route_if_needed → planner_step → persist"]
+
+    G --> R["Router<br/>src/venturescope/router/"]
+    G --> P["Planner subgraph<br/>src/venturescope/planner/"]
+
+    P --> S["Search subagent<br/>src/venturescope/search/"]
+    P --> C["BusinessDocument contracts<br/>src/venturescope/contracts/"]
+    P --> Calc["Deterministic calculators<br/>src/venturescope/calculators/"]
+
+    subgraph PG[PostgreSQL]
+        Public["public schema<br/>conversations, messages,<br/>schema snapshots, search cache"]
+        Lang["langgraph schema<br/>checkpointed workflow state"]
+    end
+
+    CM --> Public
+    G --> Lang
+    S --> Public
 ```
 
-## Local Run
+Key architectural points:
+
+- The Streamlit app provides sidebar conversation history, a settings view for search runtime knobs, a chat workflow, and a calculator tab once a conversation has user data.
+- `ConversationManager` is the boundary between SQL persistence and LangGraph runtime state.
+- The outer conversation graph is intentionally linear: `route_if_needed -> planner_step -> persist`.
+- The router is an internal agentic subsystem that classifies a business into a revenue profile or returns an unresolved result with reasoning.
+- The planner is a nested LangGraph subgraph that acquires one field at a time, validates evidence, asks focused follow-up questions, and can trigger calculator work.
+- `src/venturescope/contracts/` is the canonical business-document layer. `src/venturescope/schema/` remains the compatibility layer plus profile JSON definitions.
+- PostgreSQL is split into two ownership domains: durable product data in `public`, runtime checkpoints in `langgraph`.
+
+## Main components
+
+| Path | Role |
+| --- | --- |
+| `src/venturescope/app.py` | Streamlit runtime entry point and top-level UI composition |
+| `src/venturescope/conversation/` | Turn orchestration, checkpointer setup, outer LangGraph workflow |
+| `src/venturescope/router/` | Agentic revenue-model classification dialog and calibration tools |
+| `src/venturescope/planner/` | Nested planner subgraph for field acquisition, validation, and user interrupts |
+| `src/venturescope/search/` | Search subagent for web-backed field evidence with a Postgres cache |
+| `src/venturescope/contracts/` | Canonical `BusinessDocument`, field docs, and patch ownership rules |
+| `src/venturescope/schema/` | Compatibility exports and profile JSON definitions |
+| `src/venturescope/calculators/` | Deterministic financial calculators, currently centered on subscription/recurring modeling |
+| `src/venturescope/ui/` | Calculator UI, charts, and the sidebar search settings panel |
+| `src/venturescope/db/` | SQLAlchemy models, repositories, engine, and Alembic-managed persistence |
+| `src/venturescope/llm/` | OpenAI/Gemini-backed LLM abstractions, fake clients, and logging decorators |
+| `src/venturescope/observability/` | Logging configuration and runtime observability |
+| `src/venturescope/extraction/` | Legacy extraction and merge utilities still used by tests and schema flows |
+| `tests/` | Unit, integration, and Playwright end-to-end coverage |
+
+## How to run locally
+
+### Prerequisites
+
+- Python 3.12
+- Poetry
+- Docker with Docker Compose
+- `OPENAI_API_KEY` for normal LLM-backed runs
+- `GOOGLE_API_KEY` if you want live grounded web search when the search subagent is used
+
+All Python commands in this repository are expected to run through Poetry.
+
+### Setup
+
+1. Install dependencies:
+
+   ```bash
+   make install
+   ```
+
+2. Create a local environment file and fill in the keys you need:
+
+   ```bash
+   cp .env.example .env
+   ```
+
+3. Start Postgres and apply migrations:
+
+   ```bash
+   make db-up
+   make migrate
+   ```
+
+4. Start the app:
+
+   ```bash
+   make run
+   ```
+
+`make run` starts the dev database first and then launches Streamlit with `src/venturescope/app.py`. Open the URL shown in the terminal, usually `http://localhost:8501`.
+
+### Useful local modes
+
+- For a normal run, set `OPENAI_API_KEY` in `.env`.
+- For deterministic local or test-style runs, enable fake mode with `VENTURESCOPE_FAKE_LLM=1` and `VENTURESCOPE_FAKE_ROUTER_CLIENT=1`.
+
+## Common development commands
 
 ```bash
-poetry install
-poetry run streamlit run src/venturescope/app.py
+make help         # list available make targets
+make lint         # ruff check ., ruff format --check ., mypy src
+make test         # pytest -q (tests/e2e is excluded by default)
+make browsers     # install Chromium for Playwright
+make e2e          # run Playwright smoke tests against the live app + Postgres
+make db-down      # stop the dev Postgres container
+make db-reset     # wipe the dev Postgres volume
+make c4-render    # render docs/c4 PlantUML diagrams
+make lock         # regenerate poetry.lock
 ```
 
-Router check app:
+Router-specific utilities:
 
 ```bash
-poetry run venturescope-router
+poetry run venturescope-router       # manual router-check UI
+poetry run venturescope-router-eval  # router calibration dataset
 ```
 
-## Checks
+## Key project docs
 
-```bash
-poetry run pre-commit run --all-files
-poetry run pytest
-```
+- `docs/c4/README.md` — C4 architecture diagrams and rendering notes. Don't forget to `make c4-render` to see diagrams. 
+- `src/venturescope/contracts/IMPLEMENTATION.md` — canonical business-document implementation guide
 
-Pre-commit hooks run automatically on `git commit`. They cover basic file checks,
-Ruff lint fixes, and Ruff formatting.
-
-
-## Jupyter Notebooks
-
-For Jupyter MCP Server:
-
-```bash
-PATH="/usr/local/opt/python@3.12/bin:$PATH" poetry run jupyter lab \
-  --IdentityProvider.token=MY_TOKEN \
-  --ServerApp.allow_origin='*' \
-  --no-browser \
-  --port=8888
-```
+If you are changing the business document, profiles, planner flow, or conversation persistence, start with those documents before editing code.

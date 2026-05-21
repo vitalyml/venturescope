@@ -6,49 +6,69 @@ title VentureScope - component view
 LAYOUT_TOP_DOWN()
 
 Person(founder, "Founder / analyst", "Uses the browser UI.")
-System_Ext(llm, "LLM and search providers", "External model/search systems used outside fake mode.")
-SystemDb_Ext(postgres, "PostgreSQL", "PostgreSQL 16", "Public tables plus langgraph checkpoint tables.")
+System_Ext(openai, "OpenAI-compatible model APIs", "Router, planner, and search-agent model calls in real mode.")
+System_Ext(gemini, "Google Gemini grounding", "Grounded search used by the search subagent.")
+System_Ext(web, "Public websites", "Fetched and extracted during search-backed evidence collection.")
+SystemDb_Ext(postgres, "PostgreSQL", "PostgreSQL 16", "Public tables, search cache rows, and langgraph checkpoint tables.")
 
 Container_Boundary(app_boundary, "Streamlit application") {
-  Component(ui, "Streamlit UI", "app.py", "Renders chat history, sidebar conversation list, live progress, suggested answers, and the calculator tab.")
+  Component(chat_ui, "Chat UI", "app.py", "Renders sidebar history, chat messages, live progress, router-leaning panel, and planner question-plan side panel.")
+  Component(settings_ui, "Sidebar settings panel", "ui/settings_panel.py", "Exposes session-scoped search runtime overrides such as tool budget, parallelism, top-K, and ADK model.")
+  Component(calculator_ui, "Calculator UI", "ui/panel.py + ui/calculator.py + ui/charts.py", "Renders the subscription calculator surface, inputs, charts, and Monte Carlo output from the latest BusinessDocument snapshot.")
   Component(manager, "ConversationManager", "conversation/manager.py", "Idempotent turn facade that persists user messages, runs the outer graph, persists replies/snapshots, and exposes read-side APIs.")
-  Component(repos, "Public repositories", "db/repositories.py", "Session-scoped persistence helpers for conversations, ordered messages, and schema snapshots in the public schema.")
+  Component(repos, "Public repositories", "db/repositories.py", "Session-scoped persistence helpers for conversations, ordered messages, schema snapshots, and search_cache rows in the public schema.")
 
   Component(outer_graph, "Outer conversation graph", "conversation/graph.py", "Runs route_if_needed -> planner_step -> persist using checkpointed ConversationState.")
-  Component(checkpointer, "Checkpointer adapter", "conversation/checkpointer.py", "Builds PostgresSaver-backed LangGraph persistence with schema-targeted connections.")
+  Component(checkpointer, "Checkpointer adapter", "conversation/checkpointer.py", "Builds PostgresSaver-backed LangGraph persistence for both outer and planner threads.")
   Component(router_adapter, "Conversation router adapter", "conversation/router_adapter.py", "Bridges the outer graph to the router dialog, adds profile confirmation, and supports fixed-profile routing.")
-  Component(planner_wrapper, "Planner wrapper", "planner/__init__.py", "Maps outer turns to planner bootstrap/resume and converts planner interrupts into outer-step results.")
 
-  Component(router_dialog, "Router dialog + scoring", "router/dialog.py + router/classifier.py", "Owns RouterSession progression, score normalization, evidence gates, and resolved/unresolved routing results.")
-  Component(planner_graph, "Planner subgraph", "planner/agent.py", "Runs iterative planning, optional search, targeted user questions, reflection, and calculator-triggering behavior.")
-  Component(contracts, "BusinessDocument contracts + profiles", "contracts/* + schema/profiles", "Defines the canonical business document, patching rules, and profile metadata used across planner, calculator, UI, and persistence.")
-  Component(calculator, "Deterministic calculator + calculator tab", "calculators/* + ui/*", "Runs financial calculations from the latest BusinessDocument and renders charts/metrics in the UI.")
+  Component(router_dialog, "Router dialog + scoring", "router/dialog.py + router/classifier.py", "Owns RouterSession progression, classify-tool score normalization, evidence gates, and resolved/unresolved routing results.")
+  Component(planner_graph, "Planner subgraph", "planner/agent.py + planner/__init__.py", "Runs iterative planning, targeted user questions, reflection, top-level search calls, and calculator triggering.")
+  Component(search_subagent, "Search subagent", "search/public.py + search/agent.py + search/subsearch.py", "Runs grounded search, page fetch/extraction, map-reduce value synthesis, compute-tool calls, and Postgres-backed caching.")
+  Component(llm_layer, "LLM client layer", "llm/factory.py + llm/*", "Builds logged OpenAI clients for router/planner/search and the Gemini grounding client used by search.")
+  Component(contracts, "BusinessDocument contracts", "contracts/", "Defines the canonical business document, patching rules, and provenance primitives shared across the app.")
+  Component(profiles, "Profile definitions", "schema/profiles/ + router/profiles.py", "Provides profile JSON metadata, router labels, and field-acquisition terminology.")
+  Component(calculator, "Deterministic subscription calculator", "calculators/subscription_recurring.py", "Computes subscription_recurring metrics and Monte Carlo results for the supported model.")
   Component(logging, "Observability logging", "observability/logging.py", "Configures console/file logging and stdlib interception for app/runtime diagnostics.")
 }
 
-Rel(founder, ui, "Uses", "Browser")
-Rel(ui, manager, "Starts conversations, loads history, reads suggestions, submits turns, and seeds calculator inputs")
-Rel(ui, calculator, "Renders calculator panel from the latest business document")
+Rel(founder, chat_ui, "Uses", "Browser")
+Rel(founder, settings_ui, "Tweaks search behavior", "Browser")
+Rel(founder, calculator_ui, "Reviews projections and charts", "Browser")
+
+Rel(chat_ui, manager, "Starts conversations, loads history, reads suggestions, submits turns, and reads router/question-plan state")
+Rel(settings_ui, planner_graph, "Provides SearchBudget overrides via session state")
+Rel(calculator_ui, manager, "Loads the latest business document snapshot")
+Rel(calculator_ui, calculator, "Runs subscription calculations from edited inputs")
 
 Rel(manager, repos, "Reads and writes product data")
 Rel(manager, outer_graph, "Invokes run_turn(thread_id=conversation_id) and reads checkpointed state")
 
 Rel(outer_graph, checkpointer, "Reads and writes ConversationState via the compiled graph")
 Rel(outer_graph, router_adapter, "Advances routing before planner-driven field collection starts")
-Rel(outer_graph, planner_wrapper, "Bootstraps or resumes one planner step after profile detection")
+Rel(outer_graph, planner_graph, "Bootstraps or resumes one planner step after profile detection")
 
 Rel(router_adapter, router_dialog, "Starts or continues the router dialog in agentic mode")
-Rel(planner_wrapper, planner_graph, "Invokes planner thread with initial state or Command(resume=user_message)")
+Rel(router_dialog, profiles, "Loads router profile definitions and labels")
+Rel(router_dialog, llm_layer, "Uses logged OpenAI-compatible clients")
 
-Rel(router_dialog, contracts, "Uses profile definitions and routing outputs")
-Rel(planner_graph, contracts, "Reads profile metadata and updates the BusinessDocument")
-Rel(planner_graph, calculator, "Runs deterministic calculations when the profile supports them")
-Rel(calculator, contracts, "Consumes BusinessDocument inputs and computed outputs")
+Rel(planner_graph, contracts, "Reads and updates the BusinessDocument")
+Rel(planner_graph, profiles, "Reads profile metadata and field-acquisition policy")
+Rel(planner_graph, search_subagent, "Invokes for web-preferred fields")
+Rel(planner_graph, calculator, "Runs deterministic calculations for subscription_recurring")
+Rel(planner_graph, llm_layer, "Uses planner model clients")
 
-Rel(router_dialog, llm, "Calls model APIs in real mode", "HTTPS")
-Rel(planner_graph, llm, "Calls planner model/search APIs in real mode", "HTTPS")
-Rel(logging, llm, "Logs model/runtime integration events indirectly")
+Rel(search_subagent, repos, "Reads and writes search_cache rows")
+Rel(search_subagent, llm_layer, "Uses strong/weak model clients")
+Rel(search_subagent, contracts, "Uses field documentation and returns FieldEvidence")
 
-Rel(repos, postgres, "Reads and writes public schema tables", "SQLAlchemy")
+Rel(calculator, contracts, "Consumes BusinessDocument inputs and writes computed outputs")
+
+Rel(llm_layer, openai, "Calls model APIs in real mode", "HTTPS")
+Rel(search_subagent, gemini, "Runs grounded search", "HTTPS")
+Rel(search_subagent, web, "Fetches pages for extraction", "HTTPS")
+Rel(logging, llm_layer, "Logs model/runtime integration events indirectly")
+
+Rel(repos, postgres, "Reads and writes public schema tables and search_cache", "SQLAlchemy")
 Rel(checkpointer, postgres, "Reads and writes langgraph checkpoint tables for outer and planner threads", "psycopg / PostgresSaver")
 @enduml

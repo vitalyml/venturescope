@@ -5,15 +5,19 @@ title VentureScope - container view
 
 LAYOUT_LEFT_RIGHT()
 
-Person(founder, "Founder / analyst", "Uses the chat and calculator UI in a browser.")
-System_Ext(llm, "LLM and search providers", "OpenAI-compatible model APIs plus optional planner search providers.")
-SystemDb_Ext(postgres, "PostgreSQL database", "PostgreSQL 16", "Stores public application tables and langgraph checkpoint tables in separate schemas of the same database.")
+Person(founder, "Founder / analyst", "Uses chat, calculator, and sidebar settings in a browser.")
+System_Ext(openai, "OpenAI-compatible model APIs", "Router, planner, and search-agent model calls.")
+System_Ext(gemini, "Google Gemini grounding", "Grounded search used by the search subagent.")
+System_Ext(web, "Public websites", "Fetched after grounded search for evidence extraction.")
+SystemDb_Ext(postgres, "PostgreSQL database", "PostgreSQL 16", "Stores public application tables and search cache plus langgraph checkpoint tables in separate schemas of the same database.")
 
 System_Boundary(venturescope_boundary, "VentureScope") {
-  Container(app, "Streamlit application", "Python 3.12, Streamlit, LangGraph", "Runs the chat UI, calculator tab, ConversationManager, outer conversation graph, nested planner graph, router integration, contracts, and persistence/logging integrations in one process.")
+  Container(app, "Streamlit application", "Python 3.12, Streamlit, LangGraph", "Runs the chat UI, sidebar settings panel, calculator tab, ConversationManager, outer conversation graph, nested planner graph, top-level search subagent, contracts, and persistence/logging integrations in one process.")
 }
 
 Rel(founder, app, "Uses", "Browser")
-Rel(app, llm, "Uses for router/planner model work and optional planner search", "HTTPS")
-Rel(app, postgres, "Reads and writes public rows and langgraph checkpoints", "SQLAlchemy + psycopg / PostgresSaver")
+Rel(app, openai, "Uses for router/planner work and search-agent strong/weak model calls", "HTTPS")
+Rel(app, gemini, "Uses for grounded search", "HTTPS")
+Rel(app, web, "Fetches pages during evidence collection", "HTTPS")
+Rel(app, postgres, "Reads and writes public rows, search cache, and langgraph checkpoints", "SQLAlchemy + psycopg / PostgresSaver")
 @enduml

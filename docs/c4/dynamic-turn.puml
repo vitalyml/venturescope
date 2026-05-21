@@ -2,14 +2,18 @@
 title VentureScope - dynamic view for one chat turn
 
 actor Founder
-participant "Streamlit UI" as UI
+participant "Streamlit chat UI" as UI
 participant "ConversationManager" as Manager
 participant "Public repositories" as Repos
 participant "Outer graph" as Outer
-participant "Router dialog" as Router
+participant "Router adapter / dialog" as Router
 participant "Planner subgraph" as Planner
+participant "Search subagent" as Search
+participant "Subscription calculator" as Calc
+participant "LLM client layer" as LLM
+participant "Gemini grounding" as Gemini
+participant "Public websites" as Web
 participant "Checkpointer" as CP
-participant "LLM/search providers" as Model
 database "PostgreSQL" as DB
 
 Founder -> UI : Submit message or click suggested answer
@@ -22,14 +26,33 @@ Outer -> CP : Read outer ConversationState
 
 alt profile not locked yet
   Outer -> Router : Advance routing / confirmation
-  Router -> Model : Router agent work and evidence checks
+  Router -> LLM : Router agent work and classify-tool scoring
   Router --> Outer : Router question, unresolved reply, or resolved profile
 end
 
 alt profile resolved
   Outer -> Planner : Bootstrap or resume planner thread
-  Planner -> Model : Planner model/search calls when needed
-  Planner -> CP : Persist planner-local state on conversation_id:planner
+  Planner -> CP : Read or persist planner-local state on conversation_id:planner
+  Planner -> LLM : Planner decision / reflection work
+
+  alt web evidence needed for a field
+    Planner -> Search : search_field(target_field, idea, budget)
+    Search -> Repos : Lookup search_cache by sha256 key
+    alt cache miss
+      Search -> LLM : Strong/weak model calls for agent + map-reduce steps
+      Search -> Gemini : Grounded search
+      Search -> Web : Fetch and extract top-K pages
+      Search -> Repos : Store positive or negative search_cache entry
+    end
+    Search --> Planner : FieldEvidence + SearchTelemetry
+  end
+
+  alt calculator triggered
+    Planner -> Calc : calculate_subscription_recurring(schema)
+    Calc --> Planner : computed.subscription_recurring metrics
+  end
+
+  Planner -> CP : Persist updated planner thread state
   Planner --> Outer : Question, updated schema, or finalized/aborted status
 end
 
@@ -37,8 +60,8 @@ Outer -> CP : Persist updated outer state
 Manager -> Repos : Append assistant reply
 Manager -> Repos : Create snapshot if schema changed
 Manager -> Repos : Mark user turn complete or failed
-Repos -> DB : Write public rows
+Repos -> DB : Write public rows including schema snapshots and search_cache
 CP -> DB : Write outer and planner checkpoint rows
 Manager --> UI : Assistant reply + updated state
-UI --> Founder : Rerender history, suggestions, and next prompt
+UI --> Founder : Rerender history, question plan, suggestions, and calculator tab
 @enduml
