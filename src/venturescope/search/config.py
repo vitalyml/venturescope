@@ -20,11 +20,12 @@ from pydantic import BaseModel, field_validator
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
-DEFAULT_AGENT_MODEL = "gpt-4o"
+DEFAULT_AGENT_MODEL = "gpt-5.4"
 DEFAULT_WEAK_MODEL = "gpt-4o-mini"
-DEFAULT_ADK_MODEL = "gemini-2.5-flash"
+DEFAULT_ADK_MODEL = "gemini-3.5-flash"
 DEFAULT_MAX_TOOL_CALLS = 9
 DEFAULT_MAX_PARALLEL_SEARCHES = 4
+DEFAULT_TOP_K = 4
 DEFAULT_LLM_TIMEOUT_S = 120.0
 DEFAULT_CACHE_TTL_DAYS = 30
 DEFAULT_MAX_TRANSIENT_RETRIES = 2
@@ -54,6 +55,9 @@ class SearchSettings(BaseModel):
 
     max_parallel_searches: int = DEFAULT_MAX_PARALLEL_SEARCHES
     """Max concurrent ``search_sub_metric`` calls within one agent turn."""
+
+    top_k: int = DEFAULT_TOP_K
+    """Number of grounded URLs to fetch + map per sub-search."""
 
     llm_timeout_s: float = DEFAULT_LLM_TIMEOUT_S
     """Timeout for individual LLM calls inside the agent."""
@@ -104,6 +108,7 @@ def get_search_settings() -> SearchSettings:
                 str(DEFAULT_MAX_PARALLEL_SEARCHES),
             )
         ),
+        top_k=int(os.getenv("VENTURESCOPE_SEARCH_TOP_K", str(DEFAULT_TOP_K))),
         llm_timeout_s=float(
             os.getenv("VENTURESCOPE_SEARCH_LLM_TIMEOUT_S", str(DEFAULT_LLM_TIMEOUT_S))
         ),

@@ -16,7 +16,14 @@ def _dispatch_ast() -> ast.FunctionDef:
 
 def test_dispatch_is_pure_ast() -> None:
     node = _dispatch_ast()
-    forbidden_calls = {"_emit_event", "_emit_decision_event", "_record", "_apply_retry_policy"}
+    forbidden_calls = {
+        "_emit_event",
+        "_emit",
+        "_emit_structured",
+        "_emit_decision_event",
+        "_record",
+        "_apply_retry_policy",
+    }
     for child in ast.walk(node):
         if isinstance(child, ast.Assign | ast.AugAssign):
             targets: list[ast.expr]

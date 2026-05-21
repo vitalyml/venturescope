@@ -30,8 +30,15 @@ from venturescope.search.schema import SearchBudget
 KEY_MAX_TOOL_CALLS: Final = "search.max_tool_calls"
 KEY_MAX_PARALLEL: Final = "search.max_parallel_searches"
 KEY_ADK_MODEL: Final = "search.adk_model"
+KEY_TOP_K: Final = "search.top_k"
 
-_ADK_MODEL_CHOICES: Final = ("gemini-2.5-flash", "gemini-2.5-pro")
+_ADK_MODEL_CHOICES: Final = (
+    "gemini-3.5-flash",
+    "gemini-3.1-pro-preview",
+    "gemini-3-flash-preview",
+    "gemini-2.5-pro",
+    "gemini-2.5-flash",
+)
 
 
 def _defaults() -> SearchSettings:
@@ -78,6 +85,19 @@ def render_settings_panel() -> None:
         ),
     )
 
+    st.slider(
+        "Top-K pages per sub-search",
+        min_value=1,
+        max_value=10,
+        value=st.session_state.get(KEY_TOP_K, defaults.top_k),
+        key=KEY_TOP_K,
+        help=(
+            "How many grounded URLs to fetch and map per sub-search. "
+            "Higher = more sources to cross-check (less synthesis-only) "
+            "but more fetches and map LLM calls."
+        ),
+    )
+
     current_model = st.session_state.get(KEY_ADK_MODEL, defaults.adk_model)
     try:
         current_index = _ADK_MODEL_CHOICES.index(current_model)
@@ -96,7 +116,7 @@ def render_settings_panel() -> None:
 
     st.divider()
     if st.button("Reset to defaults", key="search.reset_btn"):
-        for key in (KEY_MAX_TOOL_CALLS, KEY_MAX_PARALLEL, KEY_ADK_MODEL):
+        for key in (KEY_MAX_TOOL_CALLS, KEY_MAX_PARALLEL, KEY_ADK_MODEL, KEY_TOP_K):
             st.session_state.pop(key, None)
         st.rerun()
 
@@ -104,10 +124,12 @@ def render_settings_panel() -> None:
         active_tool_calls = st.session_state.get(KEY_MAX_TOOL_CALLS, defaults.max_tool_calls)
         active_parallel = st.session_state.get(KEY_MAX_PARALLEL, defaults.max_parallel_searches)
         active_model = st.session_state.get(KEY_ADK_MODEL, defaults.adk_model)
+        active_top_k = st.session_state.get(KEY_TOP_K, defaults.top_k)
         st.code(
             f"max_tool_calls       = {active_tool_calls}\n"
             f"max_parallel_search  = {active_parallel}\n"
-            f"adk_model            = {active_model}",
+            f"adk_model            = {active_model}\n"
+            f"top_k                = {active_top_k}",
             language="text",
         )
 
@@ -134,12 +156,14 @@ def build_session_budget() -> SearchBudget | None:
         KEY_MAX_TOOL_CALLS not in st.session_state
         and KEY_MAX_PARALLEL not in st.session_state
         and KEY_ADK_MODEL not in st.session_state
+        and KEY_TOP_K not in st.session_state
     ):
         return None
     return SearchBudget(
         max_tool_calls=st.session_state.get(KEY_MAX_TOOL_CALLS),
         max_parallel_searches=st.session_state.get(KEY_MAX_PARALLEL),
         adk_model=st.session_state.get(KEY_ADK_MODEL),
+        top_k=st.session_state.get(KEY_TOP_K),
     )
 
 

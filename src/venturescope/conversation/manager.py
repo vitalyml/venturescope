@@ -40,6 +40,7 @@ from venturescope.llm.context import conversation_id_scope
 from venturescope.llm.errors import LLMTimeoutError
 from venturescope.observability.logging import get_logger
 from venturescope.planner import planner_thread_id
+from venturescope.search.events import ResearchEvent
 
 SEED_GREETING = "Describe your business idea in plain words."
 ERROR_BANNER_TEMPLATE = "An error occurred: {detail}. Please try again."
@@ -79,7 +80,7 @@ class MessageView:
     content: str
     seq: int
     turn_status: str | None
-    planner_events: list[str] | None = None
+    planner_events: list[ResearchEvent] | None = None
 
 
 @dataclass(frozen=True)
@@ -358,6 +359,7 @@ class ConversationManager:
         client_message_id: str,
         on_progress: ProgressCallback | None = None,
         on_planner_event: Callable[[str], None] | None = None,
+        on_planner_structured_event: Callable[[ResearchEvent], None] | None = None,
     ) -> AssistantReply:
         with conversation_id_scope(str(conversation_id)):
             user_message_id, is_duplicate = self._persist_user_or_short_circuit(
@@ -380,21 +382,35 @@ class ConversationManager:
                 "last_user_message": text,
             }
 
-            collected_events: list[str] = []
+            collected_events: list[ResearchEvent] = []
+            seen_event_ids: set[int] = set()
 
-            def _capture_event(message: str) -> None:
+            def _capture_text_event(message: str) -> None:
                 if not message:
                     return
-                collected_events.append(message)
                 if on_planner_event is not None:
                     on_planner_event(message)
+
+            def _capture_structured_event(event: ResearchEvent) -> None:
+                # Identity-dedupe: ``_emit()`` calls both text + structured
+                # channels with the same ResearchEvent — without this guard
+                # the structured collector would mirror every text emission
+                # twice when both callbacks are wired up.
+                marker = id(event)
+                if marker in seen_event_ids:
+                    return
+                seen_event_ids.add(marker)
+                collected_events.append(event)
+                if on_planner_structured_event is not None:
+                    on_planner_structured_event(event)
 
             try:
                 state_out = self._invoke_graph(
                     conversation_id,
                     state_in,
                     on_progress=on_progress,
-                    on_planner_event=_capture_event,
+                    on_planner_event=_capture_text_event,
+                    on_planner_structured_event=_capture_structured_event,
                 )
             except Exception as exc:  # hard failure path
                 self._record_hard_failure(conversation_id, user_message_id, exc)
@@ -414,12 +430,14 @@ class ConversationManager:
         state_in: dict[str, Any],
         on_progress: ProgressCallback | None = None,
         on_planner_event: Callable[[str], None] | None = None,
+        on_planner_structured_event: Callable[[ResearchEvent], None] | None = None,
     ) -> dict[str, Any]:
         thread_id = str(conversation_id)
         kwargs: dict[str, Any] = {
             "thread_id": thread_id,
             "on_progress": on_progress,
             "on_planner_event": on_planner_event,
+            "on_planner_structured_event": on_planner_structured_event,
         }
         try:
             return run_turn(self._graph, state_in, **kwargs)
@@ -537,7 +555,7 @@ class ConversationManager:
         conversation_id: UUID,
         user_message_id: UUID,
         state_out: dict[str, Any],
-        planner_events: list[str] | None = None,
+        planner_events: list[ResearchEvent] | None = None,
     ) -> AssistantReply:
         assistant_text = state_out.get("assistant_reply") or ""
         detected_profile = state_out.get("detected_profile")
@@ -557,7 +575,13 @@ class ConversationManager:
 
             assistant_meta: dict[str, Any] | None = None
             if planner_events:
-                assistant_meta = {"planner_events": list(planner_events)}
+                # Persist structured events as JSON-serializable dicts. The
+                # legacy ``list[str]`` shape is still readable on hydration
+                # (see ``_planner_events_from_meta``) so older messages keep
+                # rendering as a bullet list.
+                assistant_meta = {
+                    "planner_events": [ev.model_dump(mode="json") for ev in planner_events]
+                }
             MessageRepo.append_assistant(
                 session, conversation_id, assistant_text, meta=assistant_meta
             )
@@ -652,14 +676,32 @@ class ConversationManager:
         )
 
 
-def _planner_events_from_meta(meta: dict[str, Any] | None) -> list[str] | None:
+def _planner_events_from_meta(meta: dict[str, Any] | None) -> list[ResearchEvent] | None:
+    """Hydrate persisted planner events to a list of :class:`ResearchEvent`.
+
+    Backward-compat: legacy messages stored ``list[str]``. We promote those
+    to a minimal ``ResearchEvent(kind="info", text=<line>)`` so the renderer
+    can treat the whole stream uniformly.
+    """
     if not isinstance(meta, dict):
         return None
     events = meta.get("planner_events")
     if not isinstance(events, list):
         return None
-    cleaned = [str(item) for item in events if isinstance(item, str) and item.strip()]
-    return cleaned or None
+    out: list[ResearchEvent] = []
+    for item in events:
+        if isinstance(item, str):
+            text = item.strip()
+            if text:
+                out.append(ResearchEvent(kind="info", text=text))
+        elif isinstance(item, dict):
+            try:
+                out.append(ResearchEvent.model_validate(item))
+            except Exception:  # noqa: BLE001 — malformed legacy row
+                text = str(item.get("text") or "").strip()
+                if text:
+                    out.append(ResearchEvent(kind="info", text=text))
+    return out or None
 
 
 def _title_from_text(text: str, *, max_len: int = 60) -> str:

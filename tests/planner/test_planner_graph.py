@@ -409,7 +409,7 @@ def test_prepare_context_preserves_prepared_context_values(
 
 def test_prepare_context_route_is_pure() -> None:
     node = _function_ast("prepare_context_route")
-    forbidden_calls = {"_emit_event"}
+    forbidden_calls = {"_emit_event", "_emit", "_emit_structured"}
     for child in ast.walk(node):
         if isinstance(child, ast.Assign | ast.AugAssign):
             targets: list[ast.expr]
@@ -518,7 +518,7 @@ def test_acquisition_route_placeholder_converges_to_plan_node() -> None:
 
 def test_acquisition_route_is_pure() -> None:
     node = _function_ast("acquisition_route")
-    forbidden_calls = {"_emit_event"}
+    forbidden_calls = {"_emit_event", "_emit", "_emit_structured"}
     for child in ast.walk(node):
         if isinstance(child, ast.Assign | ast.AugAssign):
             targets: list[ast.expr]

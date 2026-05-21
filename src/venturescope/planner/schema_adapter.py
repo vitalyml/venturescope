@@ -187,7 +187,23 @@ def merge_evidence(
     if leaf is None:
         raise KeyError(f"Schema path not found: {dotted_path!r}")
 
-    source: SourceType = evidence.source
+    # Robust against Streamlit/Jupyter hot-reload: ``isinstance(source, SourceType)``
+    # can return False when the enum class identity diverges between modules after
+    # a hot-reload (same name + values, different class object). Use ``.value`` if
+    # the enum interface is present; otherwise treat as raw string.
+    raw_source: Any = evidence.source
+    source_value: str
+    if hasattr(raw_source, "value") and not isinstance(raw_source, str):
+        source_value = str(raw_source.value)
+    elif isinstance(raw_source, str):
+        # SourceType is a (str, Enum) — instances ARE strings. We still want the
+        # `.value` ("WEB") rather than the str() repr ("SourceType.WEB") that
+        # Python 3.12 emits by default. ``.value`` is safe because (str, Enum)
+        # exposes it.
+        source_value = getattr(raw_source, "value", raw_source)
+    else:
+        source_value = str(raw_source)
+    source = SourceType(source_value)
     confidence_value = confidence_to_float(evidence.confidence)
     status = _status_for(evidence.confidence)
 
@@ -221,7 +237,7 @@ def merge_evidence(
         payload["unit"] = evidence.unit
     if expected_currency is not None and is_monetary_path(dotted_path):
         payload["currency"] = expected_currency
-    payload["source"] = source.value if isinstance(source, SourceType) else str(source)
+    payload["source"] = source_value
     payload["source_ref"] = source_ref
     payload["source_refs"] = refs
     payload["confidence"] = confidence_value

@@ -22,6 +22,7 @@ from venturescope.llm.errors import LLMError, LLMInvalidOutputError, LLMTimeoutE
 from venturescope.llm.factory import LLMOverrides, build_llm
 from venturescope.observability.logging import get_logger
 from venturescope.search.engine import ADK_SYNTHESIS_URL
+from venturescope.search.events import ResearchEvent
 
 from .acquisition import (
     acquisition_task_summary,
@@ -105,7 +106,7 @@ def _enter_iteration(state: State) -> State | _IterationEarlyExit:
     iters = state["iterations"] + 1
     state["iterations"] = iters
 
-    _emit_event(f"🧠 planning step {iters}")
+    _emit(ResearchEvent(kind="plan_step", text=f"🧠 planning step {iters}", step=iters))
 
     if state.get("status") == "aborted":
         decision = PlannerDecision(action="finish", reasoning="Planner already aborted.")
@@ -469,7 +470,7 @@ def _fetch_u_plus_ref_evidence(
             conversation_context=None,
             measurement_spec=None,
             budget=build_session_budget(),
-            on_event=_emit_event,
+            on_event=_emit,
         )
     except Exception as exc:  # noqa: BLE001
         log.warning(f"U+ref structured search failed for {target!r}: {type(exc).__name__}: {exc}")
@@ -842,8 +843,16 @@ def _redirect_premature_ask_for_web_field(
         "decision.redirect ask_user→search for web-preferred field %s"  # noqa: UP031
         % decision.target_field
     )
-    _emit_event(
-        f"↪ {_short_field_name(decision.target_field)} is web-preferred — forcing search first"
+    _emit(
+        ResearchEvent(
+            kind="info",
+            text=(
+                f"↪ {_short_field_name(decision.target_field)} is web-preferred"
+                " — forcing search first"
+            ),
+            field=decision.target_field,
+            field_label=_short_field_name(decision.target_field),
+        )
     )
     return PlannerDecision(
         action="search",
@@ -1354,28 +1363,54 @@ def _emit_decision_event(decision: PlannerDecision) -> None:
     target = _short_field_name(decision.target_field)
     component = decision.target_component
     target_label = f"{target}.{component}" if target and component else target
+
+    def _decision(text: str, *, kind_override: str | None = None) -> ResearchEvent:
+        return ResearchEvent(
+            kind=cast("Any", kind_override) if kind_override else "decision",
+            text=text,
+            field=decision.target_field,
+            field_label=target,
+            target_component=component,
+            action=decision.action,
+            query=decision.search_query,
+        )
+
     if decision.action == "search":
         if decision.search_query:
-            _emit_event(f"→ search for «{_truncate(decision.search_query, 80)}»")
+            _emit(_decision(f"→ search for «{_truncate(decision.search_query, 80)}»"))
         elif target_label:
-            _emit_event(f"→ search for {target_label}")
+            _emit(_decision(f"→ search for {target_label}"))
     elif decision.action == "ask_user":
         if target_label:
-            _emit_event(f"→ asking you about {target_label}")
+            _emit(_decision(f"→ asking you about {target_label}"))
     elif decision.action == "calculate":
-        _emit_event("→ running calculator")
+        _emit(_decision("→ running calculator"))
     elif decision.action == "finish":
-        _emit_event("✅ finishing turn")
+        _emit(_decision("✅ finishing turn", kind_override="turn_finished"))
     elif decision.action == "reflect":
-        _emit_event("💭 reflecting on findings")
+        _emit(_decision("💭 reflecting on findings", kind_override="reflect"))
 
 
 # Live progress emitter for the planner subgraph. Set by ``run_planner_step``
 # so node functions (search, observe, plan) can push short status messages out
 # to the surrounding UI in real time while a subgraph step is in flight.
 # Default is a no-op so non-UI callers stay quiet.
+#
+# Two channels exist deliberately:
+# - ``planner_event_emitter`` carries the legacy text-only line (used by the
+#   live ``st.status`` label and by tests that assert on exact strings).
+# - ``planner_structured_event_emitter`` carries the same event as a
+#   :class:`ResearchEvent` with parsed fields (value, link, note, target_field).
+#   The chat UI uses this channel to group events into per-parameter cards
+#   and to feed the cumulative sidebar.
+#
+# Both are populated atomically by ``_emit(event)``; emission sites that don't
+# have structured data fall back to ``_emit_event(text)`` directly.
 planner_event_emitter: contextvars.ContextVar[Callable[[str], None] | None] = (
     contextvars.ContextVar("planner_event_emitter", default=None)
+)
+planner_structured_event_emitter: contextvars.ContextVar[Callable[[ResearchEvent], None] | None] = (
+    contextvars.ContextVar("planner_structured_event_emitter", default=None)
 )
 
 
@@ -1388,6 +1423,27 @@ def _emit_event(message: str) -> None:
     except Exception:
         # Telemetry is best-effort — never let UI plumbing break the planner.
         pass
+
+
+def _emit_structured(event: ResearchEvent) -> None:
+    emitter = planner_structured_event_emitter.get()
+    if emitter is None:
+        return
+    try:
+        emitter(event)
+    except Exception:
+        pass
+
+
+def _emit(event: ResearchEvent) -> None:
+    """Push both text and structured payloads.
+
+    Tests monkeypatch the module-level ``_emit_event`` to capture strings;
+    that contract is preserved because ``_emit`` re-enters the module
+    namespace (not a frozen ``from`` import) when calling it.
+    """
+    _emit_event(event.text)
+    _emit_structured(event)
 
 
 def _truncate(text: str, limit: int) -> str:
@@ -1407,24 +1463,29 @@ def _evidence_provenance_lines(evidence: FieldEvidence) -> list[str]:
 
     # Source attribution. Prefer contributing_sources (richer — has domains for
     # averaged values); fall back to a single source_url for legacy evidence.
+    # Emit Markdown `[link](url)` next to the domain so the UI renders a
+    # clickable link without bloating the line with the full URL.
     if evidence.contributing_sources:
-        domains: list[str] = []
+        pairs: list[tuple[str, str]] = []
         seen: set[str] = set()
         for cs in evidence.contributing_sources:
             d = cs.domain.strip() if cs.domain else ""
-            if d and d not in seen:
+            if d and d not in seen and cs.url:
                 seen.add(d)
-                domains.append(d)
-            if len(domains) >= 3:
+                pairs.append((d, cs.url))
+            if len(pairs) >= 3:
                 break
         if evidence.aggregation == "average" and evidence.averaged_from_count > 1:
-            joined = ", ".join(domains) if domains else "multiple sources"
+            joined = (
+                ", ".join(f"{d} [link]({u})" for d, u in pairs) if pairs else "multiple sources"
+            )
             lines.append(f"📌 averaged from {evidence.averaged_from_count} sources: {joined}")
-        elif domains:
-            lines.append(f"📌 source: {domains[0]}")
+        elif pairs:
+            d, u = pairs[0]
+            lines.append(f"📌 source: {d} [link]({u})")
     elif evidence.source_url:
         domain = evidence.source_url.split("//", 1)[-1].split("/", 1)[0] or evidence.source_url
-        lines.append(f"📌 source: {domain}")
+        lines.append(f"📌 source: {domain} [link]({evidence.source_url})")
 
     # Verbatim quote from the source — the strongest provenance signal.
     if evidence.quote:
@@ -1855,7 +1916,16 @@ def search_node(state: State) -> dict[str, Any]:
         hint = decision.search_query.strip()
         measurement_spec = f"{measurement_spec}; {hint}" if measurement_spec else hint
 
-    _emit_event(f"🔍 search subagent → {_short_field_name(target)}")
+    _emit(
+        ResearchEvent(
+            kind="search_start",
+            text=f"🔍 search subagent → {_short_field_name(target)}",
+            field=target,
+            field_label=_short_field_name(target),
+            target_component=decision.target_component,
+            query=decision.search_query,
+        )
+    )
 
     evidence, telem = search_field(
         target_field=target,
@@ -1863,7 +1933,7 @@ def search_node(state: State) -> dict[str, Any]:
         conversation_context=_build_search_conversation_context(state),
         measurement_spec=measurement_spec,
         budget=build_session_budget(),
-        on_event=_emit_event,
+        on_event=_emit,
     )
 
     log.bind(
@@ -1923,7 +1993,7 @@ def search_node(state: State) -> dict[str, Any]:
 
 
 def calculate_node(state: State) -> dict[str, Any]:
-    _emit_event("🧮 running financial calculator")
+    _emit(ResearchEvent(kind="calc_start", text="🧮 running financial calculator"))
     settings = get_planner_settings()
     attempts = state.get("calculation_attempts", 0) + 1
     if attempts > settings.max_calculation_attempts:
@@ -2051,7 +2121,14 @@ def observe_user_node(state: State) -> dict[str, Any]:
     assert decision and decision.target_field and answer is not None
     target = decision.target_field
 
-    _emit_event(f"📝 reading your answer for {_short_field_name(target) or target}")
+    _emit(
+        ResearchEvent(
+            kind="user_answer",
+            text=f"📝 reading your answer for {_short_field_name(target) or target}",
+            field=target,
+            field_label=_short_field_name(target) or target,
+        )
+    )
 
     if target == _REGION_FIELD:
         return _handle_region_answer(state, answer, decision)
@@ -2267,7 +2344,19 @@ def _merge_evidence_into_state(
         log.bind(**{"target_field": target, "rejected_reason": rejected_reason}).info(
             "validate ✗ %s rejected: %s" % (target, rejected_reason)  # noqa: UP031
         )
-        _emit_event(f"✗ {_short_field_name(target)} rejected ({rejected_reason})")
+        _emit(
+            ResearchEvent(
+                kind="rejected",
+                text=f"✗ {_short_field_name(target)} rejected ({rejected_reason})",
+                field=target,
+                field_label=_short_field_name(target),
+                target_component=target_component,
+                rejected_reason=rejected_reason,
+                value=evidence.value if isinstance(evidence.value, int | float) else None,
+                unit=evidence.unit,
+                confidence=str(evidence.confidence) if evidence.confidence else None,
+            )
+        )
         return out
 
     try:
@@ -2351,9 +2440,42 @@ def _merge_evidence_into_state(
     value_text = f"{evidence.value}".strip()
     if evidence.unit:
         value_text = f"{value_text} {evidence.unit}"
-    _emit_event(f"✓ {_short_field_name(target)} = {value_text} (conf={evidence.confidence})")
+    primary_url: str | None = evidence.source_url
+    primary_domain: str | None = None
+    if evidence.contributing_sources:
+        first = next(
+            (cs for cs in evidence.contributing_sources if cs.url),
+            None,
+        )
+        if first is not None:
+            primary_url = first.url
+            primary_domain = first.domain or None
+    if primary_url and primary_domain is None:
+        primary_domain = primary_url.split("//", 1)[-1].split("/", 1)[0] or primary_url
+    _emit(
+        ResearchEvent(
+            kind="accepted",
+            text=f"✓ {_short_field_name(target)} = {value_text} (conf={evidence.confidence})",
+            field=target,
+            field_label=_short_field_name(target),
+            target_component=target_component,
+            value=evidence.value if isinstance(evidence.value, int | float) else None,
+            unit=evidence.unit,
+            confidence=str(evidence.confidence) if evidence.confidence else None,
+            source_url=primary_url,
+            domain=primary_domain,
+            note=evidence.quote or evidence.note,
+        )
+    )
     for line in _evidence_provenance_lines(evidence):
-        _emit_event(line)
+        _emit(
+            ResearchEvent(
+                kind="provenance",
+                text=line,
+                field=target,
+                field_label=_short_field_name(target),
+            )
+        )
     out["schema"] = new_schema
     return out
 

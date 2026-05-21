@@ -26,6 +26,7 @@ class SearchBudget(BaseModel):
     max_tool_calls: int | None = None
     max_parallel_searches: int | None = None
     adk_model: str | None = None
+    top_k: int | None = None
 
 
 FinishReason = Literal[
@@ -72,6 +73,13 @@ class SearchTelemetry(BaseModel):
 
     observations: list[dict[str, Any]] = Field(default_factory=list)
     """Turn-by-turn structured log (tool name, args, result, t0/t1) for debug."""
+
+    sub_search_audits: list[dict[str, Any]] = Field(default_factory=list)
+    """Per-sub-search audit trail for human/UI review. One entry per ``search_sub_metric``
+    call, with ``query``, ``grounded_urls`` (raw from ADK), ``resolved_urls`` (after
+    HEAD-resolve), ``fetched_urls`` (got content), ``dropped`` (URLs filtered out with
+    relevance + note), ``n_kept``, ``cache_hit``. Not surfaced to the agent LLM —
+    purely for observability."""
 
 
 __all__ = ["FinishReason", "SearchBudget", "SearchTelemetry"]
