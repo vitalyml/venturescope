@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date
+from enum import Enum
 
 import pytest
 
@@ -394,3 +395,55 @@ def test_weighted_average_composes_cac() -> None:
     cac = schema["customer_dynamics"]["acquisition_cost_per_customer"]
     assert cac["value"] == pytest.approx(35.0)
     assert cac["aggregation"] == "WEIGHTED_AVERAGE"
+
+
+class _StaleSourceType(str, Enum):
+    """Parallel ``SourceType`` class for hot-reload simulation tests."""
+
+    USER = "USER"
+    DOCUMENT = "DOCUMENT"
+    WEB = "WEB"
+    DEFAULT = "DEFAULT"
+    CALCULATED = "CALCULATED"
+
+
+def test_merge_component_evidence_handles_stale_source_enum_identity() -> None:
+    # Regression: after Streamlit/Jupyter hot-reload, ``evidence.source`` may
+    # be an instance of a previous ``SourceType`` class object while the
+    # imported ``SourceType`` is fresh. The old code path used
+    # ``isinstance(source, SourceType)`` and fell back to ``str(source)`` →
+    # ``"SourceType.WEB"`` (Python 3.11+ str-Enum repr), which then failed
+    # Pydantic enum validation downstream and surfaced as
+    # ``merge error: ... Input should be 'USER', 'DOCUMENT', 'WEB', ...``.
+    target = "core.capex_initial"
+    recipe = FieldAcquisition.model_validate(
+        {
+            "mode": "component_sum",
+            "output_unit": "money",
+            "components": [
+                {"key": "equipment", "label": "Equipment", "unit": "money"},
+            ],
+        }
+    )
+    schema = empty_schema_for_profile({"name": "generic"}, currency="USD")
+    # ``model_construct`` skips Pydantic validation so we can attach an enum
+    # value whose class identity differs from the imported ``SourceType``.
+    stale_evidence = FieldEvidence.model_construct(
+        value=1200.0,
+        unit="USD",
+        source=_StaleSourceType.WEB,  # type: ignore[arg-type]
+        confidence="high",
+    )
+
+    schema = merge_component_evidence(
+        schema,
+        target,
+        "equipment",
+        recipe,
+        stale_evidence,
+        expected_currency="USD",
+        source_urls=["https://example.com/cost"],
+    )
+
+    component = schema["core"]["capex_initial"]["components"][0]
+    assert component["value"]["source"] == "WEB"

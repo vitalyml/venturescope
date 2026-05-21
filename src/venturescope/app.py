@@ -1,6 +1,7 @@
 """VentureScope Streamlit app."""
 
 import html
+import re
 from datetime import datetime
 from hashlib import blake2s
 from typing import Any
@@ -23,6 +24,7 @@ from venturescope.conversation.router_adapter import build_router
 from venturescope.db.engine import SessionLocal, get_engine
 from venturescope.observability.logging import configure_logging
 from venturescope.planner import build_planner_graph
+from venturescope.search.events import ResearchEvent
 
 _CHAT_INPUT_FOCUS_FLAG = "restore_chat_input_focus"
 _CHAT_INPUT_FOCUS_NONCE = "chat_input_focus_nonce"
@@ -817,6 +819,120 @@ def _render_question_plan_side_panel(entries: list[Any]) -> None:
     st.markdown("".join(parts), unsafe_allow_html=True)
 
 
+# ─── Significant planner events surfaced as top-level chat messages ──────────
+
+
+_SIGNIFICANT_EVENT_KINDS = {"accepted", "rejected"}
+
+
+def _coerce_event(ev: Any) -> ResearchEvent | None:
+    """Promote legacy ``str`` / loose ``dict`` rows to :class:`ResearchEvent`.
+
+    Persisted meta from before the structured-event refactor stored
+    ``list[str]``; the manager's hydrator already promotes those, but
+    Streamlit's module cache can hold a stale reference after a hot-reload,
+    so we coerce defensively at the render boundary.
+    """
+    if isinstance(ev, ResearchEvent):
+        return ev
+    if isinstance(ev, str):
+        text = ev.strip()
+        return ResearchEvent(kind="info", text=text) if text else None
+    if isinstance(ev, dict):
+        try:
+            return ResearchEvent.model_validate(ev)
+        except Exception:  # noqa: BLE001
+            text = str(ev.get("text") or "").strip()
+            return ResearchEvent(kind="info", text=text) if text else None
+    return None
+
+
+def _significant_planner_events(events: list[Any]) -> list[ResearchEvent]:
+    """Filter to the events that deserve their own top-level chat bubble.
+
+    Only ``accepted`` and ``rejected`` (stage-completion markers) surface as
+    standalone assistant messages — everything else is internal chatter the
+    user shouldn't have to scroll past.
+    """
+    out: list[ResearchEvent] = []
+    for raw in events:
+        ev = _coerce_event(raw)
+        if ev is None:
+            continue
+        if ev.kind in _SIGNIFICANT_EVENT_KINDS and ev.field:
+            out.append(ev)
+    return out
+
+
+def _format_numeric(value: float | int) -> str:
+    """Round to ≤2 decimals; strip trailing zeros."""
+    if isinstance(value, int):
+        return str(value)
+    if float(value).is_integer():
+        return str(int(value))
+    text = f"{value:.2f}".rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _format_value_unit(value: float | int | None, unit: str | None) -> str:
+    if value is None:
+        return "no data"
+    number = _format_numeric(value) if isinstance(value, int | float) else str(value)
+    if unit:
+        return f"{number} {unit}"
+    return number
+
+
+def _truncate_text(s: str, limit: int) -> str:
+    s = " ".join(s.split())
+    return s if len(s) <= limit else s[: limit - 1] + "…"
+
+
+_LEADING_EMOJI_RE = re.compile(
+    r"^[\U0001F300-\U0001FAFF☀-➿→↪✓✗\s]+",
+    flags=re.UNICODE,
+)
+
+
+def _clean_log_line(message: str) -> str:
+    """Drop leading emoji / arrows for the in-status log; trim whitespace."""
+    if not message:
+        return ""
+    return _LEADING_EMOJI_RE.sub("", message).strip()
+
+
+def _render_planner_event_log(events: list[Any]) -> None:
+    """Collapsed expander with the full event timeline for one assistant turn."""
+    coerced = [e for raw in events if (e := _coerce_event(raw)) is not None]
+    if not coerced:
+        return
+    with st.expander(f"Agent actions ({len(coerced)})", expanded=False):
+        for ev in coerced:
+            line = _clean_log_line(ev.text) or ev.text
+            st.markdown(f"- {line}")
+
+
+def _render_significant_event_bubble(ev: ResearchEvent) -> None:
+    """Render one ``accepted`` / ``rejected`` event as a top-level chat message.
+
+    The bubble looks like a normal assistant reply but its content is the
+    found-value verdict: name = value, source link, brief excerpt.
+    """
+    with st.chat_message("assistant"):
+        label = html.escape(ev.field_label or ev.field or "field")
+        if ev.kind == "accepted":
+            value_text = html.escape(_format_value_unit(ev.value, ev.unit))
+            st.markdown(f"✓ **{label}** = {value_text}")
+            if ev.source_url:
+                domain = html.escape(ev.domain or ev.source_url)
+                st.markdown(f"📌 [{domain}]({ev.source_url})")
+            if ev.note:
+                st.markdown(f"💬 «{html.escape(_truncate_text(ev.note, 240))}»")
+        else:  # rejected
+            reason = html.escape(ev.rejected_reason or ev.note or "no reliable data")
+            st.markdown(f"✗ Couldn't reliably determine **{label}** — _{reason}_")
+
+
 def _render_router_leaning_panel(distribution: dict[str, int]) -> None:
     """Right-side mini panel showing the routing agent's current self-reported leaning.
 
@@ -1208,13 +1324,20 @@ def main() -> None:
         decomposition_entries = manager.active_decomposition_plan(conv_id)
 
         has_side_panel = router_distribution is not None or bool(decomposition_entries)
+        # ``side_panel_placeholder`` lets the live flow refresh the sidebar
+        # (Question plan dots, mostly) as soon as the planner accepts a new
+        # parameter — without it the panel only refreshes after the turn
+        # finishes and ``st.rerun()`` fires.
+        side_panel_placeholder: Any = None
         if has_side_panel:
             chat_col, side_col = st.columns([3, 1], gap="medium")
             with side_col:
-                if router_distribution is not None:
-                    _render_router_leaning_panel(router_distribution)
-                else:
-                    _render_question_plan_side_panel(decomposition_entries)
+                side_panel_placeholder = st.empty()
+                with side_panel_placeholder.container():
+                    if router_distribution is not None:
+                        _render_router_leaning_panel(router_distribution)
+                    elif decomposition_entries:
+                        _render_question_plan_side_panel(decomposition_entries)
         else:
             chat_col = st.container()
 
@@ -1223,15 +1346,26 @@ def main() -> None:
                 with st.chat_message("assistant"):
                     st.write(SEED_GREETING)
 
+            # Replay loop: significant planner events (accepted / rejected)
+            # render as their own top-level assistant chat bubbles ABOVE the
+            # turn's final question, so the user can scroll through the
+            # conversation and see each "stage passed" as a separate message
+            # instead of digging into an expander. The FULL play-by-play
+            # (plan steps, decisions, sub-searches, etc.) is kept under a
+            # collapsed expander inside the final assistant bubble so the
+            # user can still drill in when curious.
             for msg in history.messages:
-                with st.chat_message(msg.role):
-                    st.write(msg.content)
-                    if msg.role == "assistant" and msg.planner_events:
-                        with st.expander(
-                            f"Agent actions ({len(msg.planner_events)})", expanded=False
-                        ):
-                            for event in msg.planner_events:
-                                st.markdown(f"- {event}")
+                if msg.role == "assistant":
+                    if msg.planner_events:
+                        for ev in _significant_planner_events(msg.planner_events):
+                            _render_significant_event_bubble(ev)
+                    with st.chat_message("assistant"):
+                        st.write(msg.content)
+                        if msg.planner_events:
+                            _render_planner_event_log(msg.planner_events)
+                else:
+                    with st.chat_message(msg.role):
+                        st.write(msg.content)
 
             st.markdown(
                 f'<div data-testid="history-loaded" data-conversation-id="{conv_id}"></div>',
@@ -1260,6 +1394,12 @@ def main() -> None:
                 with st.chat_message("user"):
                     st.write(pending_prompt)
 
+                # ``bubbles_placeholder`` sits ABOVE the status box and is
+                # where each ``accepted`` / ``rejected`` event lands as its
+                # own top-level assistant chat message. We re-render the
+                # whole placeholder on every significant event — Streamlit
+                # placeholders make that cheap.
+                bubbles_placeholder = st.empty()
                 with st.chat_message("assistant"):
                     progress_status = st.status("Starting…", expanded=True, state="running")
                     with progress_status:
@@ -1267,12 +1407,38 @@ def main() -> None:
                         log_placeholder = st.empty()
 
                     log_lines: list[str] = []
+                    live_significant: list[ResearchEvent] = []
                     total_steps = max(len(GRAPH_NODE_NAMES), 1)
                     completed_steps = 0
                     # Track whether the live planner/router emitter has spoken
                     # yet so the coarser node-completion callbacks don't clobber
                     # a fresh, informative status label with a generic one.
                     live_event_seen = False
+
+                    def _refresh_bubbles() -> None:
+                        if not live_significant:
+                            return
+                        with bubbles_placeholder.container():
+                            for ev in live_significant:
+                                _render_significant_event_bubble(ev)
+
+                    def _refresh_side_panel() -> None:
+                        # Re-query the planner subgraph for the freshest
+                        # question-plan state and repaint the sidebar in
+                        # place. Cheap — the manager just reads from the
+                        # checkpointer, which the planner updated as part
+                        # of accepting the new value.
+                        if side_panel_placeholder is None:
+                            return
+                        try:
+                            fresh_entries = manager.active_decomposition_plan(conv_id)
+                        except Exception:  # noqa: BLE001 — UI sync is best-effort
+                            return
+                        with side_panel_placeholder.container():
+                            if router_distribution is not None:
+                                _render_router_leaning_panel(router_distribution)
+                            elif fresh_entries:
+                                _render_question_plan_side_panel(fresh_entries)
 
                     def _on_progress(node_name: str, updates: dict[str, Any]) -> None:
                         # ``on_progress`` fires AFTER each outer node completes,
@@ -1298,20 +1464,33 @@ def main() -> None:
                             log_placeholder.markdown("\n".join(f"- {line}" for line in log_lines))
 
                     def _on_planner_event(message: str) -> None:
-                        # Fired by router and planner subgraph nodes
-                        # (search/observe/plan/calc) while the outer turn is
-                        # still running — gives the user live visibility into
+                        # Drives both the status label and the in-status log.
+                        # Significant events also get a chat bubble — but the
+                        # log keeps the full play-by-play so the user can see
                         # what the agent is doing right now.
                         nonlocal live_event_seen
                         if not message:
                             return
                         live_event_seen = True
-                        log_lines.append(message)
-                        log_placeholder.markdown("\n".join(f"- {line}" for line in log_lines))
-                        # Mirror the latest event into the status label so the
-                        # box says what the agent is doing this very second,
-                        # not the node it last finished.
-                        progress_status.update(label=message, state="running")
+                        clean = _clean_log_line(message)
+                        if clean:
+                            log_lines.append(clean)
+                            log_placeholder.markdown("\n".join(f"- {line}" for line in log_lines))
+                            progress_status.update(label=clean, state="running")
+
+                    def _on_planner_structured_event(event: ResearchEvent) -> None:
+                        # Significant events (accepted / rejected) surface as
+                        # top-level chat bubbles AND trigger a sidebar refresh
+                        # so the user sees the question-plan dots flip in real
+                        # time. All other event kinds are absorbed by the
+                        # status box (via the text channel) and don't bloat
+                        # the chat.
+                        nonlocal live_event_seen
+                        live_event_seen = True
+                        if event.kind in _SIGNIFICANT_EVENT_KINDS and event.field:
+                            live_significant.append(event)
+                            _refresh_bubbles()
+                            _refresh_side_panel()
 
                 # Render the disabled input AFTER the status block so the page
                 # shows messages → status → input top-to-bottom while the long-
@@ -1325,6 +1504,7 @@ def main() -> None:
                         client_message_id=client_msg_id,
                         on_progress=_on_progress,
                         on_planner_event=_on_planner_event,
+                        on_planner_structured_event=_on_planner_structured_event,
                     )
                     # Keep the status box expanded so the user can review the
                     # work the agent did (web searches, decisions) even after

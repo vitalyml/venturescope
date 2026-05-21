@@ -61,7 +61,6 @@ log = get_logger(__name__)
 # because they shape pipeline COST more than CORRECTNESS and the notebook
 # values are well-validated against 20 golden cases.
 PER_SOURCE_CAP = 8_000
-TOP_K = 3
 HEAD_TIMEOUT_S = 5.0
 LIGHTPANDA_TIMEOUT_S = 20.0
 MAP_PARALLEL_WORKERS = 4
@@ -713,6 +712,12 @@ def execute_sub_search(
         "n_kept": 0,
         "synthesis_only": False,
         "error": None,
+        # Audit trail — populated only on cache miss (the cache stores final
+        # FieldEvidence with contributing_sources but not per-source filter trace).
+        "grounded_urls": [],
+        "resolved_urls": [],
+        "fetched_urls": [],
+        "dropped": [],
     }
 
     # 1. Cache check.
@@ -735,12 +740,14 @@ def execute_sub_search(
 
     raw_urls = [gu.url for gu in (grounded.grounding_urls or []) if gu.url]
     telemetry["n_urls_grounded"] = len(raw_urls)
+    telemetry["grounded_urls"] = list(raw_urls)
     resolved_urls = _resolve_grounding_urls(raw_urls)
     telemetry["n_urls_resolved"] = len(resolved_urls)
+    telemetry["resolved_urls"] = list(resolved_urls)
 
     # 3. Fetch top-K.
     fetched: list[dict[str, Any]] = []
-    for url in resolved_urls[:TOP_K]:
+    for url in resolved_urls[: settings.top_k]:
         content, page_date, err = _fetch_clean(url)
         fetched.append(
             {
@@ -752,6 +759,7 @@ def execute_sub_search(
             }
         )
     telemetry["n_fetched"] = sum(1 for f in fetched if f["content"])
+    telemetry["fetched_urls"] = [f["url"] for f in fetched if f["content"]]
 
     # 4. Sources = synthesis hit + fetched URLs.
     sources: list[dict[str, Any]] = [
@@ -780,6 +788,17 @@ def execute_sub_search(
     # 7. Filter.
     kept, dropped = _filter(converted)
     telemetry["n_kept"] = len(kept)
+    telemetry["dropped"] = [
+        {
+            "url": d.source_url,
+            "domain": _domain(d.source_url),
+            "raw_value": d.raw_value,
+            "raw_unit": d.raw_unit,
+            "relevance": d.relevance,
+            "note": d.note,
+        }
+        for d in dropped
+    ]
 
     # 8. Synthesis gate.
     real_kept = [c for c in kept if "gemini.google.com" not in c.raw.source_url]

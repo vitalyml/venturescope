@@ -26,9 +26,10 @@ from venturescope.llm.client import LLMClient
 from venturescope.llm.factory import build_llm
 from venturescope.observability.logging import get_logger
 from venturescope.planner import SearchFinding, build_planner_graph, run_planner_step
-from venturescope.planner.agent import planner_event_emitter
+from venturescope.planner.agent import planner_event_emitter, planner_structured_event_emitter
 from venturescope.planner.schema import BusinessIdea
 from venturescope.schema.profiles import load_profile
+from venturescope.search.events import ResearchEvent
 
 from .intake import is_off_topic_message, off_topic_redirect_reply, pending_open_router_question
 from .router_adapter import ConversationRouter
@@ -255,6 +256,7 @@ def build_graph(
 
 ProgressCallback = Callable[[str, dict[str, Any]], None]
 PlannerEventCallback = Callable[[str], None]
+PlannerStructuredEventCallback = Callable[[ResearchEvent], None]
 
 # Public node names users can switch on in a ProgressCallback. Listed here so
 # the UI layer doesn't have to inspect graph internals.
@@ -267,15 +269,19 @@ def run_turn(
     thread_id: str,
     on_progress: ProgressCallback | None = None,
     on_planner_event: PlannerEventCallback | None = None,
+    on_planner_structured_event: PlannerStructuredEventCallback | None = None,
 ) -> dict[str, Any]:
     payload = _coerce_state_input(state_in, thread_id)
     config: RunnableConfig = {"configurable": {"thread_id": thread_id}}
     typed_payload = cast(ConversationState, cast(object, payload))
 
-    # Bind the live planner-event emitter for the whole turn so nested planner
+    # Bind the live planner-event emitters for the whole turn so nested planner
     # nodes (search/observe/plan/calculate) can push real-time status messages
-    # out to the UI while the synchronous outer-graph step is in flight.
+    # out to the UI while the synchronous outer-graph step is in flight. Two
+    # channels: legacy text-only (used by the live status box and tests) and
+    # structured ``ResearchEvent`` (consumed by the card renderer / sidebar).
     event_token = planner_event_emitter.set(on_planner_event)
+    structured_token = planner_structured_event_emitter.set(on_planner_structured_event)
     try:
         if on_progress is None:
             return cast(dict[str, Any], graph.invoke(typed_payload, config=config))
@@ -291,6 +297,7 @@ def run_turn(
         return dict(snapshot.values)
     finally:
         planner_event_emitter.reset(event_token)
+        planner_structured_event_emitter.reset(structured_token)
 
 
 def _coerce_state_input(

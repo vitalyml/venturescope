@@ -119,7 +119,8 @@ to one specific component key from the open acquisition tasks, and the search_qu
 be about THAT component, not the aggregate total. Writing a single web result to the \
 aggregate is rejected by the calculator. Even ONE real, itemized component is enough — \
 e.g. ``target_field=core.capex_initial`` with ``target_component="coffee_machine"`` and \
-``search_query="commercial coffee machine price in <region> in <currency>"`` is valid; \
+``search_query="commercial coffee machine price"`` is valid (FX layer converts; region is \
+optional and only useful if local market truly differs from global); \
 ``target_field=core.capex_initial`` with no target_component and a query like \
 "total startup capex for X business" is FORBIDDEN.
 
@@ -131,8 +132,9 @@ e.g. ``target_field=core.capex_initial`` with ``target_component="coffee_machine
 cost per unit" / "per-delivery fulfilment cost". For B2B businesses, avoid retail \
 postal/courier rates aimed at individual consumers.
 - ``capex_initial`` components → name the specific asset ("commercial coffee machine", \
-"delivery van", "office buildout") with region + currency. Avoid generic phrases like \
-"packaging bins" that describe one minor piece of a larger aggregate.
+"delivery van", "office buildout"). Region is optional; do NOT include currency code in \
+the query (FX layer handles conversion). Avoid generic phrases like "packaging bins" \
+that describe one minor piece of a larger aggregate.
 - ``opex_other_monthly`` components → name the specific recurring service ("accounting \
 software monthly", "business bank account fees", "small office insurance").
 - ``opex_marketing_monthly`` components → per-channel spend ("Google Ads monthly budget \
@@ -140,10 +142,32 @@ small B2B", "LinkedIn Ads monthly spend").
 
 === Action descriptions ===
 - "search": research a missing field on the web. Set target_field (dotted path) and \
-search_query. For composite fields (see above) set target_component as well. The query \
-MUST EXPLICITLY contain BOTH the country/region ({idea.location}) AND the currency code \
-({idea.currency}) — never omit either. Example template: \
-"<topic> in {idea.location} priced in {idea.currency}". \
+search_query. For composite fields (see above) set target_component as well. \
+\
+Geo/currency anchoring depends on the field's nature: \
+\
+  (a) MONETARY or LOCATION-DEPENDENT fields — salaries, rent, prices (price_per_unit), \
+CAC, capex items, marketing/opex components, tax rates, anything denominated in money or \
+that genuinely varies by jurisdiction. NEVER include the target currency code \
+({idea.currency}) in the query — the downstream FX layer converts any source currency to \
+{idea.currency} automatically, so demanding "EUR"/"USD"/etc. in the query needlessly \
+filters out the bulk of relevant pages (most global SaaS / labour data is priced in USD). \
+Country/region ({idea.location}) is OPTIONAL: include it ONLY for fields that genuinely \
+vary by jurisdiction in a way that source filtering can capture — local rent, local \
+salaries, region-specific taxes. For globally-priced things (SaaS subscription \
+price_per_unit, generic capex like a "commercial coffee machine", marketing CPMs on \
+global platforms) OMIT location too — regional applicability is handled in the reduce \
+step via business context, not by query narrowing. Templates: \
+"<topic>" (global), or "<topic> in {idea.location}" (when local market truly differs). \
+The matching ``measurement_spec`` MUST state: "accept sources in any currency — FX \
+conversion to {idea.currency} happens downstream". \
+\
+  (b) RATE / RATIO / PERCENTAGE fields that describe consumer behaviour or business \
+dynamics and are NOT country-specific — monthly_churn_rate, conversion_rate, retention, \
+organic growth rates, etc. — OMIT both location and currency. These depend on \
+industry/segment, not jurisdiction; pinning them to a country narrows the web outlook \
+to weaker localized pages. Template: "<topic> for <industry/segment>". \
+\
 Do NOT hardcode any year unless trend data is needed; freshness is handled by the search \
 tool.
 - "reflect": only choose this when you have new observations and want to summarize the \

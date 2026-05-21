@@ -22,7 +22,10 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
+from urllib.parse import urlparse
 
+from venturescope.contracts.field_docs import ContributingSource
+from venturescope.contracts.parameters import SourceType
 from venturescope.llm.client import LLMClient
 from venturescope.llm.tools import ToolCall, ToolParam
 from venturescope.observability.logging import get_logger
@@ -30,7 +33,7 @@ from venturescope.planner.schema import BusinessIdea, FieldEvidence
 from venturescope.search.compute import evaluate_formula
 from venturescope.search.config import SearchSettings
 from venturescope.search.engine import GoogleAdkSearch
-from venturescope.search.events import EventCallback, emit
+from venturescope.search.events import EventCallback, ResearchEvent, emit
 from venturescope.search.schema import SearchBudget, SearchTelemetry
 from venturescope.search.subsearch import SessionFactory, execute_sub_search
 
@@ -331,36 +334,80 @@ def _format_value_unit(value: Any, unit: Any) -> str:
     return f"{value} {unit_str}".strip()
 
 
-def _format_sub_search_event(args: dict[str, Any], obs: dict[str, Any]) -> str:
-    """Render one sub-search observation as a single chat-friendly line.
+def _make_sub_search_event(
+    args: dict[str, Any], obs: dict[str, Any], *, target_field: str | None
+) -> ResearchEvent:
+    """Build a structured ``sub_search`` event with both ``text`` and details.
 
-    Format: ``🔍 sub-search · <value> <unit> · <domain> · «<note or query>»``.
+    Format of ``text``: ``🔍 sub-search · <value> <unit> · <domain> · «<note or query>»``.
     The note carries the strongest justification (verbatim quote / definition
     match) when present; when absent we fall back to the agent's own query so
     the user can still see what was searched, instead of a bare value.
     """
-    value_unit = _format_value_unit(obs.get("value"), obs.get("unit"))
-    domain = _short_domain(obs.get("source"))
-    note = _truncate(obs.get("note"), 140)
+    value = obs.get("value")
+    unit = obs.get("unit")
+    value_unit = _format_value_unit(value, unit)
+    source_url = obs.get("source")
+    domain = _short_domain(source_url)
+    # Synthesis-only path: no real source kept, just Gemini's AI summary.
+    # The "gemini.google.com/synthesis" URL is a placeholder, not browsable —
+    # don't surface domain or link, the note already explains the outcome.
+    is_synthesis_only = source_url and "gemini.google.com" in source_url
+    raw_note = obs.get("note")
+    note = _truncate(raw_note, 140)
+    query = args.get("query") if isinstance(args, dict) else None
     if not note:
-        query = args.get("query") if isinstance(args, dict) else None
         note = _truncate(query, 140)
-    parts = [f"🔍 sub-search · {value_unit}", domain]
+
+    parts = [f"🔍 sub-search · {value_unit}"]
+    if not is_synthesis_only:
+        if source_url and domain != "no source":
+            parts.append(f"{domain} [link]({source_url})")
+        else:
+            parts.append(domain)
     if note:
         parts.append(f"«{note}»")
-    return " · ".join(parts)
+    text = " · ".join(parts)
+
+    return ResearchEvent(
+        kind="sub_search",
+        text=text,
+        field=target_field,
+        query=query if isinstance(query, str) else None,
+        value=value if isinstance(value, int | float) else None,
+        unit=str(unit) if unit else None,
+        source_url=None if is_synthesis_only else source_url,
+        domain=None if is_synthesis_only or domain == "no source" else domain,
+        note=raw_note if isinstance(raw_note, str) else None,
+    )
 
 
-def _format_compute_event(obs: dict[str, Any]) -> str:
+def _make_compute_event(obs: dict[str, Any], *, target_field: str | None) -> ResearchEvent:
     formula = _truncate(obs.get("formula"), 100)
-    if formula:
-        return f"🧮 compute · {obs.get('result')} = {formula}"
-    return f"🧮 compute · {obs.get('result')}"
+    result = obs.get("result")
+    text = f"🧮 compute · {result} = {formula}" if formula else f"🧮 compute · {result}"
+    return ResearchEvent(
+        kind="compute",
+        text=text,
+        field=target_field,
+        value=result if isinstance(result, int | float) else None,
+        note=formula or None,
+    )
 
 
-def _format_finish_event(obs: dict[str, Any]) -> str:
-    value_unit = _format_value_unit(obs.get("value"), obs.get("unit"))
-    return f"✅ finish · {value_unit}"
+def _make_finish_event(obs: dict[str, Any], *, target_field: str | None) -> ResearchEvent:
+    value = obs.get("value")
+    unit = obs.get("unit")
+    value_unit = _format_value_unit(value, unit)
+    return ResearchEvent(
+        kind="search_finish",
+        text=f"✅ finish · {value_unit}",
+        field=target_field,
+        value=value if isinstance(value, int | float) else None,
+        unit=str(unit) if unit else None,
+        confidence=obs.get("confidence") if isinstance(obs.get("confidence"), str) else None,
+        note=obs.get("note") if isinstance(obs.get("note"), str) else None,
+    )
 
 
 def _execute_search(
@@ -374,6 +421,7 @@ def _execute_search(
     strong_llm: LLMClient,
     session_factory: SessionFactory | None,
     cache_hit_counter: list[int],
+    telem: SearchTelemetry,
 ) -> dict[str, Any]:
     query = args["query"]
     measurement_spec = args.get("measurement_spec") or ""
@@ -395,6 +443,21 @@ def _execute_search(
         primary_source = evidence.source_url or evidence.contributing_sources[0].url
     elif evidence.source_url:
         primary_source = evidence.source_url
+    telem.sub_search_audits.append(
+        {
+            "query": query,
+            "measurement_spec": measurement_spec,
+            "cache_hit": sub_telem.get("cache_hit", False),
+            "grounded_urls": sub_telem.get("grounded_urls", []),
+            "resolved_urls": sub_telem.get("resolved_urls", []),
+            "fetched_urls": sub_telem.get("fetched_urls", []),
+            "dropped": sub_telem.get("dropped", []),
+            "n_kept": sub_telem.get("n_kept", 0),
+            "synthesis_only": sub_telem.get("synthesis_only", False),
+            "error": sub_telem.get("error"),
+            "primary_url": primary_source,
+        }
+    )
     return {
         "value": evidence.value,
         "unit": evidence.unit,
@@ -514,30 +577,76 @@ def _execute_finish(args: dict[str, Any]) -> dict[str, Any]:
 # ─── Main loop ───────────────────────────────────────────────────────────────
 
 
-def _resolve_budget(settings: SearchSettings, budget: SearchBudget | None) -> tuple[int, int, str]:
+def _resolve_budget(
+    settings: SearchSettings, budget: SearchBudget | None
+) -> tuple[int, int, str, SearchSettings]:
+    """Resolve budget overrides; returns also an effective ``SearchSettings``
+    so downstream sub-search picks up overridden ``top_k``."""
     if budget is None:
-        return settings.max_tool_calls, settings.max_parallel_searches, settings.adk_model
+        return (
+            settings.max_tool_calls,
+            settings.max_parallel_searches,
+            settings.adk_model,
+            settings,
+        )
+    overrides: dict[str, Any] = {}
+    if budget.top_k is not None:
+        overrides["top_k"] = budget.top_k
+    if budget.adk_model:
+        overrides["adk_model"] = budget.adk_model
+    effective = settings.model_copy(update=overrides) if overrides else settings
     return (
         budget.max_tool_calls or settings.max_tool_calls,
         budget.max_parallel_searches or settings.max_parallel_searches,
         budget.adk_model or settings.adk_model,
+        effective,
     )
 
 
-def _finish_to_evidence(args: dict[str, Any]) -> FieldEvidence:
+def _finish_to_evidence(
+    args: dict[str, Any],
+    observations: list[dict[str, Any]] | None = None,
+) -> FieldEvidence:
     """Translate the agent's ``finish`` arguments to a FieldEvidence.
 
-    The contributing-sources list is empty here — sub-searches each
-    cached their own contributing_sources inside their own evidence,
-    but the agent only carries forward the aggregated answer. If
-    callers want per-source detail they query the cache.
+    Pulls source URLs from ``search_sub_metric`` observations to attribute
+    the final evidence to its web sources. Without this, ``FieldEvidence``
+    falls back to the default ``source=USER`` and downstream schema patches
+    mark web search results as if the user provided them.
     """
-    raw_value = args.get("value")
+    contribs: list[ContributingSource] = []
+    seen: set[str] = set()
+    for entry in observations or []:
+        if entry.get("tool") != "search_sub_metric":
+            continue
+        obs = entry.get("obs") or {}
+        url = obs.get("source")
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        try:
+            domain = urlparse(url).netloc or url
+        except Exception:  # noqa: BLE001
+            domain = url
+        contribs.append(
+            ContributingSource(
+                url=url,
+                domain=domain,
+                value=obs.get("value"),
+                unit=obs.get("unit"),
+                excerpt=obs.get("note"),
+                weight=1.0,
+            )
+        )
+
     return FieldEvidence(
-        value=raw_value,
+        value=args.get("value"),
         unit=args.get("unit"),
         confidence=args.get("confidence", "low"),
         note=args.get("note"),
+        source=SourceType.WEB if contribs else SourceType.USER,
+        source_url=contribs[0].url if contribs else None,
+        contributing_sources=contribs,
     )
 
 
@@ -568,7 +677,7 @@ def run_search_agent(
     target_field: str | None = None,
 ) -> tuple[FieldEvidence | None, SearchTelemetry]:
     """Run the agent loop end-to-end. See module docstring for failure modes."""
-    max_tool_calls, max_parallel, _adk_model = _resolve_budget(settings, budget)
+    max_tool_calls, max_parallel, _adk_model, effective_settings = _resolve_budget(settings, budget)
 
     telem = SearchTelemetry()
     t0 = time.perf_counter()
@@ -626,12 +735,13 @@ def run_search_agent(
                         tc.parsed_arguments(),
                         idea=idea,
                         field_doc=field_doc,
-                        settings=settings,
+                        settings=effective_settings,
                         adk=adk,
                         weak_llm=weak_llm,
                         strong_llm=strong_llm,
                         session_factory=session_factory,
                         cache_hit_counter=cache_hit_counter,
+                        telem=telem,
                     )
                     return tc.id, obs
                 except Exception as exc:  # noqa: BLE001 — surfaced to LLM as tool error
@@ -655,12 +765,13 @@ def run_search_agent(
                             args,
                             idea=idea,
                             field_doc=field_doc,
-                            settings=settings,
+                            settings=effective_settings,
                             adk=adk,
                             weak_llm=weak_llm,
                             strong_llm=strong_llm,
                             session_factory=session_factory,
                             cache_hit_counter=cache_hit_counter,
+                            telem=telem,
                         )
                         telem.n_searches += 1
                     elif tc.name == "compute":
@@ -695,11 +806,14 @@ def run_search_agent(
 
             # Emit progress events for the UI.
             if tc.name == "search_sub_metric":
-                emit(on_event, _format_sub_search_event(tc.parsed_arguments(), obs))
+                emit(
+                    on_event,
+                    _make_sub_search_event(tc.parsed_arguments(), obs, target_field=target_field),
+                )
             elif tc.name == "compute":
-                emit(on_event, _format_compute_event(obs))
+                emit(on_event, _make_compute_event(obs, target_field=target_field))
             elif tc.name == "finish":
-                emit(on_event, _format_finish_event(obs))
+                emit(on_event, _make_finish_event(obs, target_field=target_field))
 
             telem.observations.append({"tool": tc.name, "args": tc.parsed_arguments(), "obs": obs})
 
@@ -734,7 +848,7 @@ def run_search_agent(
         # B (budget) or C (upstream): None evidence, telemetry carries reason.
         return None, telem
 
-    return _finish_to_evidence(final_args), telem
+    return _finish_to_evidence(final_args, telem.observations), telem
 
 
 # Keep imports referenced for static analysers.

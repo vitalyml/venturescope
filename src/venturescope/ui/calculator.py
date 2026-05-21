@@ -281,6 +281,40 @@ def params_from_document(doc: BusinessDocument | None) -> dict[str, float | None
     return {key: _param_value_or_none(param) for key, param in _params_by_key(doc).items()}
 
 
+def _collect_param_urls(param: Parameter[Any]) -> tuple[str | None, tuple[str, ...]]:
+    """Gather every URL backing this parameter — top-level first, then drill into
+    components. CALCULATED aggregates carry ``planner:component_composer`` at the
+    top level and keep the real URLs on ``components[*].value.source_refs``; this
+    walker surfaces them so the calculator's Source column isn't empty for them.
+
+    Returns ``(primary_ref, refs_tuple)``. The primary ref is preserved for the
+    legacy ``ParamProvenance.source_ref`` field; the tuple is the full ordered,
+    de-duplicated list used by ``_source_url`` to pick a clickable URL.
+    """
+    ordered: list[str] = []
+    seen: set[str] = set()
+
+    def _push(candidate: str | None) -> None:
+        if not isinstance(candidate, str) or candidate in seen:
+            return
+        seen.add(candidate)
+        ordered.append(candidate)
+
+    for ref in param.source_refs or ():
+        _push(ref)
+    _push(param.source_ref)
+    for component in param.components or ():
+        atom = component.value
+        for ref in atom.source_refs or ():
+            _push(ref)
+        _push(atom.source_ref)
+
+    primary = (
+        param.source_ref if isinstance(param.source_ref, str) else (ordered[0] if ordered else None)
+    )
+    return primary, tuple(ordered)
+
+
 def _provenance_of(param: Parameter[Any] | None) -> ParamProvenance:
     if param is None or param.value is None or param.status == ParameterStatus.MISSING:
         return _EMPTY_PROVENANCE
@@ -289,10 +323,11 @@ def _provenance_of(param: Parameter[Any] | None) -> ParamProvenance:
         if isinstance(param.source, SourceType)
         else (str(param.source) if param.source is not None else None)
     )
+    primary_ref, refs = _collect_param_urls(param)
     return ParamProvenance(
         source=source,
-        source_ref=param.source_ref,
-        source_refs=tuple(param.source_refs or ()),
+        source_ref=primary_ref,
+        source_refs=refs,
         confidence=param.confidence,
     )
 

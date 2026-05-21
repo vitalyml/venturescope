@@ -346,10 +346,23 @@ def _component_payload(
         primary_ref = refs[0]
     else:
         primary_ref = None
+    # Robust against Streamlit/Jupyter hot-reload (see schema_adapter.merge_evidence):
+    # after reload, ``isinstance(source, SourceType)`` can return False because the
+    # imported ``SourceType`` is a fresh class object while the evidence still
+    # carries an instance of the previous one. The naive fallback ``str(source)``
+    # yields ``"SourceType.WEB"`` on Python 3.11+ (str-Enum repr), which then fails
+    # Pydantic enum validation downstream.
+    raw_source: Any = source
+    if hasattr(raw_source, "value") and not isinstance(raw_source, str):
+        source_value = str(raw_source.value)
+    elif isinstance(raw_source, str):
+        source_value = getattr(raw_source, "value", raw_source)
+    else:
+        source_value = str(raw_source)
     value_payload: dict[str, Any] = {
         "value": evidence.value,
         "unit": evidence.unit or component.unit,
-        "source": source.value if isinstance(source, SourceType) else str(source),
+        "source": source_value,
         "source_ref": primary_ref,
         "source_refs": refs,
         "confidence": confidence,
