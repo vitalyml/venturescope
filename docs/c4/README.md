@@ -5,9 +5,11 @@ This C4 set describes the current VentureScope codebase on this branch.
 It reflects a single Streamlit application that combines:
 
 - chat UI and conversation history,
+- sidebar search settings,
 - `ConversationManager` turn orchestration,
 - the outer LangGraph conversation workflow,
 - the nested planner subgraph,
+- the top-level search subagent,
 - the conversation-side router adapter plus standalone router module,
 - the canonical `BusinessDocument` contract layer in `src/venturescope/contracts/`,
 - deterministic financial calculators used both by the planner and by the calculator tab,
@@ -26,16 +28,19 @@ It reflects a single Streamlit application that combines:
 - The outer conversation graph remains linear:
   `route_if_needed -> planner_step -> persist`.
 - The nested planner subgraph owns iterative field acquisition, interrupt/resume, web-search attempts, and calculator triggering.
+- The planner now calls a top-level `src/venturescope/search/` subagent for web-backed evidence collection rather than owning search implementation inside `planner/`.
 - The router is an internal subsystem. It is not an external service.
 - Router profile scoring comes from the agent's own `classify` tool call and is normalized by `router/classifier.py`; there is no separate logprobs classifier in the current architecture.
 - `src/venturescope/contracts/` is now the canonical business-document layer. `src/venturescope/schema/` remains a compatibility/profile-definition layer.
 - The Streamlit app now exposes two user surfaces in one process:
   - the chat workflow,
   - a calculator tab seeded from the latest persisted `BusinessDocument` snapshot.
+- The sidebar also exposes a session-scoped Settings panel for search runtime overrides (`max_tool_calls`, `max_parallel_searches`, `top_k`, `adk_model`).
 - PostgreSQL has two ownership domains inside one database instance:
-  - `public` for conversations, ordered messages, and schema snapshots,
+  - `public` for conversations, ordered messages, schema snapshots, and `search_cache`,
   - `langgraph` for checkpointed workflow state.
-- Planner search may use external providers depending on configuration (`gemini`, `brave`, `serper`, `firecrawl`, or fallback paths). In fake mode or when search backends are unavailable, the planner degrades to no-op search behavior.
+- The current calculator surface is end-to-end for the `subscription_recurring` profile; other profiles may route and collect data but do not yet have calculator parity.
+- The current search flow uses OpenAI-compatible model calls plus Gemini grounding and page fetch/extraction; in fake mode the LLM layer can be swapped for deterministic doubles.
 
 ## Rendering notes
 
@@ -58,10 +63,21 @@ It reflects a single Streamlit application that combines:
 - `src/venturescope/planner/__init__.py`
 - `src/venturescope/planner/agent.py`
 - `src/venturescope/planner/schema.py`
+- `src/venturescope/search/__init__.py`
+- `src/venturescope/search/public.py`
+- `src/venturescope/search/agent.py`
+- `src/venturescope/search/subsearch.py`
+- `src/venturescope/search/cache.py`
+- `src/venturescope/search/config.py`
+- `src/venturescope/search/engine.py`
 - `src/venturescope/router/dialog.py`
 - `src/venturescope/router/classifier.py`
+- `src/venturescope/router/profiles.py`
 - `src/venturescope/contracts/IMPLEMENTATION.md`
 - `src/venturescope/db/models.py`
+- `src/venturescope/ui/settings_panel.py`
+- `src/venturescope/ui/calculator.py`
+- `src/venturescope/ui/charts.py`
 - `src/venturescope/ui/panel.py`
 - `src/venturescope/calculators/__init__.py`
 - `src/venturescope/observability/logging.py`
