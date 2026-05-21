@@ -7,6 +7,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import streamlit as st
+import streamlit.components.v1 as components
 from sqlalchemy import text
 
 from venturescope.config import get_settings
@@ -24,6 +25,7 @@ from venturescope.observability.logging import configure_logging
 from venturescope.planner import build_planner_graph
 
 _CHAT_INPUT_FOCUS_FLAG = "restore_chat_input_focus"
+_CHAT_INPUT_FOCUS_NONCE = "chat_input_focus_nonce"
 _CHAT_INPUT_SELECTOR = 'textarea[aria-label="Your message"]:not([disabled])'
 
 _TURN_NODE_LABELS: dict[str, str] = {
@@ -862,20 +864,32 @@ def _maybe_restore_chat_input_focus() -> None:
     if not st.session_state.pop(_CHAT_INPUT_FOCUS_FLAG, False):
         return
 
-    st.html(
+    # Bump a nonce so each focus request is a distinct component render.
+    # The previous st.html injection ran inline in the main DOM and was
+    # deduped across reruns when the markup was identical, so .focus() rarely
+    # fired. A components.html iframe re-mounts (and re-executes its <script>)
+    # only when its body changes, hence the nonce.
+    nonce = st.session_state.get(_CHAT_INPUT_FOCUS_NONCE, 0) + 1
+    st.session_state[_CHAT_INPUT_FOCUS_NONCE] = nonce
+
+    # The script runs inside the component iframe; the chat textarea lives in
+    # the parent Streamlit document, so we focus it via window.parent.document.
+    components.html(
         f"""
         <script>
+        // focus-nonce: {nonce}
         const selector = {_CHAT_INPUT_SELECTOR!r};
         const focusChatInput = () => {{
-            const root = window.parent?.document ?? document;
-            const input = root.querySelector(selector);
+            const doc = window.parent?.document;
+            if (!doc) return false;
+            const input = doc.querySelector(selector);
             if (!input) return false;
             input.focus();
             const valueLength = input.value?.length ?? 0;
             if (typeof input.setSelectionRange === "function") {{
                 input.setSelectionRange(valueLength, valueLength);
             }}
-            return root.activeElement === input;
+            return doc.activeElement === input;
         }};
 
         if (!focusChatInput()) {{
@@ -886,10 +900,10 @@ def _maybe_restore_chat_input_focus() -> None:
                     window.clearInterval(timer);
                 }}
             }}, 100);
-        }};
+        }}
         </script>
         """,
-        unsafe_allow_javascript=True,
+        height=0,
     )
 
 
@@ -1031,6 +1045,9 @@ def _render_sidebar(manager: ConversationManager) -> None:
         except Exception:
             st.error("Failed to start conversation")
             st.stop()
+        # _set_active_conversation clears the focus flag; re-arm it so the
+        # fresh conversation lands with the cursor in the chat input.
+        _request_chat_input_focus()
         st.rerun()
 
     view = st.radio(
