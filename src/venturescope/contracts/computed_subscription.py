@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from enum import Enum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from venturescope.contracts.calculation_context import CalculationContext
-from venturescope.contracts.parameters import Parameter
+from venturescope.contracts.parameters import ConfidenceLabel, Parameter, _coerce_confidence_label
 from venturescope.contracts.uncertainty import UncertaintyRangeSource
 
 
@@ -33,10 +33,18 @@ class SubscriptionRecurringInputUsed(BaseModel):
     currency: str | None = None
     source: str | None = None
     source_ref: str | None = None
-    confidence: float | None = None
+    confidence: ConfidenceLabel | None = None
     status: str | None = None
     has_components: bool = False
     range_source: UncertaintyRangeSource | None = None
+
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def _validate_confidence(cls, value: object) -> ConfidenceLabel | None:
+        # Back-compat: старые snapshot'ы хранят ``confidence`` как float
+        # (0.9 / 0.6 / 0.3). Контракт теперь — метка; коэрцим теми же бакетами,
+        # что и ``AtomicParameter.confidence``.
+        return _coerce_confidence_label(value)
 
 
 class SubscriptionRecurringSummary(BaseModel):

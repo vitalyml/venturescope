@@ -4,9 +4,63 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from enum import Enum
-from typing import Generic, TypeVar
+from typing import Generic, Literal, TypeVar
 
 from pydantic import BaseModel, Field, field_validator
+
+ConfidenceLabel = Literal["low", "medium", "high"]
+"""Лаконичная метка уверенности.
+
+В контракте хранится именно строковая метка — её и поставщик (LLM),
+и UI понимают одинаково. Перевод в число (для policy-bands в tornado /
+Monte Carlo или для ``combine_confidences``) делает только калькулятор
+через ``confidence_label_to_float``.
+"""
+
+_CONFIDENCE_FLOAT_BUCKETS: tuple[tuple[float, ConfidenceLabel], ...] = (
+    (0.75, "high"),
+    (0.45, "medium"),
+    (0.0, "low"),
+)
+
+
+def _coerce_confidence_label(value: object) -> ConfidenceLabel | None:
+    """Принять либо строковую метку, либо float (legacy) и вернуть метку.
+
+    Backward-compat: старые снапшоты и тесты могли писать число; приводим к
+    бакету по тем же порогам, что в ``planner.schema_adapter.confidence_to_float``
+    (high≈0.9, medium≈0.6, low≈0.3).
+    """
+    if value is None:
+        return None
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in ("low", "medium", "high"):
+            return lowered  # type: ignore[return-value]
+        raise ValueError(f"confidence label must be one of low/medium/high, got {value!r}")
+    if isinstance(value, bool):
+        # bool is subclass of int — отсечь раньше, иначе True станет high.
+        raise ValueError("confidence must be a label or number, not bool")
+    if isinstance(value, int | float):
+        numeric = float(value)
+        if not 0.0 <= numeric <= 1.0:
+            raise ValueError("confidence number must be between 0.0 and 1.0")
+        for threshold, label in _CONFIDENCE_FLOAT_BUCKETS:
+            if numeric >= threshold:
+                return label
+        return "low"
+    raise ValueError(f"unsupported confidence value type: {type(value).__name__}")
+
+
+def confidence_label_to_float(label: ConfidenceLabel | None) -> float | None:
+    """Перевести метку в число для арифметики калькулятора.
+
+    Зеркало старого ``planner.schema_adapter.confidence_to_float``: high=0.9,
+    medium=0.6, low=0.3. ``None`` пробрасывается как ``None``.
+    """
+    if label is None:
+        return None
+    return {"high": 0.9, "medium": 0.6, "low": 0.3}[label]
 
 
 class SourceType(str, Enum):
@@ -83,7 +137,7 @@ class AtomicParameter(BaseModel, Generic[T]):
     # as the primary/canonical URL — typically ``source_refs[0]`` — for
     # back-compat with existing snapshots and UI.
     source_refs: list[str] = Field(default_factory=list)
-    confidence: float | None = None
+    confidence: ConfidenceLabel | None = None
     status: ParameterStatus = ParameterStatus.MISSING
     collected_at_iteration: int | None = None
     is_high_impact: bool = False
@@ -93,12 +147,10 @@ class AtomicParameter(BaseModel, Generic[T]):
     period_label: str | None = None
     notes: str | None = None
 
-    @field_validator("confidence")
+    @field_validator("confidence", mode="before")
     @classmethod
-    def validate_confidence(cls, value: float | None) -> float | None:
-        if value is not None and not 0.0 <= value <= 1.0:
-            raise ValueError("confidence must be between 0.0 and 1.0")
-        return value
+    def validate_confidence(cls, value: object) -> ConfidenceLabel | None:
+        return _coerce_confidence_label(value)
 
     @field_validator("currency")
     @classmethod
@@ -136,9 +188,11 @@ class Parameter(AtomicParameter[T], Generic[T]):
 __all__ = [
     "AtomicParameter",
     "ComponentAttributeValue",
+    "ConfidenceLabel",
     "Parameter",
     "ParameterAggregation",
     "ParameterComponent",
     "ParameterStatus",
     "SourceType",
+    "confidence_label_to_float",
 ]

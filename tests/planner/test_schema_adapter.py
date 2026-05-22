@@ -4,6 +4,7 @@ from typing import Any
 
 import pytest
 
+from venturescope.contracts.field_docs import ContributingSource
 from venturescope.planner.schema import FieldEvidence
 from venturescope.planner.schema_adapter import (
     _WEB_LEAF_TOKENS,
@@ -63,7 +64,7 @@ def test_merge_evidence_is_idempotent_and_validates() -> None:
     assert leaf_once["value"] == pytest.approx(49.0)
     assert leaf_once["status"] == "FOUND"
     assert leaf_once["unit"] == "USD/month"
-    assert leaf_once["confidence"] == pytest.approx(0.9)
+    assert leaf_once["confidence"] == "high"
     assert once["schema_revision"] == 2
     assert once["input_revision"] == 2
     assert twice["schema_revision"] == 3
@@ -184,6 +185,97 @@ def test_merge_evidence_user_source_has_empty_source_refs() -> None:
     leaf = merged["revenue_streams"][0]["price_per_unit"]
     assert leaf["source_ref"] == "planner:user_answer"
     assert leaf["source_refs"] == []
+
+
+def test_merge_evidence_averaged_writes_components_with_contributing_sources() -> None:
+    """Усреднённое значение из ≥2 источников раскладывается в ``components`` с
+    ``aggregation=AVERAGE`` — основа для UI-блока «как получено»."""
+    schema = empty_schema_for_profile(_profile())
+    target = "customer_dynamics.acquisition_cost_per_customer"
+    evidence = FieldEvidence(
+        value=180.0,
+        unit="EUR/customer",
+        source=SourceType.WEB,
+        source_url="https://stripe.example.com/cac",
+        confidence="medium",
+        aggregation="average",
+        averaged_from_count=3,
+        contributing_sources=[
+            ContributingSource(
+                url="https://stripe.example.com/cac",
+                domain="stripe.example.com",
+                value=140.0,
+                unit="EUR/customer",
+                excerpt="median paid CAC 140 EUR",
+                weight=1.0,
+            ),
+            ContributingSource(
+                url="https://baremetrics.example.com/cac",
+                domain="baremetrics.example.com",
+                value=180.0,
+                unit="EUR/customer",
+                excerpt=None,
+                weight=1.0,
+            ),
+            ContributingSource(
+                url="https://profitwell.example.com/cac",
+                domain="profitwell.example.com",
+                value=220.0,
+                unit="EUR/customer",
+                excerpt=None,
+                weight=1.0,
+            ),
+        ],
+    )
+
+    merged = merge_evidence(
+        schema,
+        target,
+        evidence,
+        source_urls=[cs.url for cs in evidence.contributing_sources],
+    )
+    leaf = merged["customer_dynamics"]["acquisition_cost_per_customer"]
+    assert leaf["aggregation"] == "AVERAGE"
+    # ``components_aggregation_valid`` сбрасывается патч-нормализатором, см.
+    # _reset_stale_components_aggregation_validity в contracts/patches.py.
+    assert leaf["components_aggregation_valid"] is None
+    assert [c["key"] for c in leaf["components"]] == [
+        "stripe.example.com",
+        "baremetrics.example.com",
+        "profitwell.example.com",
+    ]
+    values = [c["value"]["value"] for c in leaf["components"]]
+    assert values == [140.0, 180.0, 220.0]
+    urls = [c["value"]["source_ref"] for c in leaf["components"]]
+    assert urls == [
+        "https://stripe.example.com/cac",
+        "https://baremetrics.example.com/cac",
+        "https://profitwell.example.com/cac",
+    ]
+    assert leaf["components"][0]["notes"] == "median paid CAC 140 EUR"
+
+    # Round-trips through the full schema validator.
+    BusinessSchema.model_validate(merged)
+
+
+def test_merge_evidence_single_source_does_not_write_components() -> None:
+    """Не-усреднённое значение оставляет ``components`` пустым — раскладывать
+    нечего, UI просто не покажет экспандер."""
+    schema = empty_schema_for_profile(_profile())
+    target = "customer_dynamics.acquisition_cost_per_customer"
+    evidence = FieldEvidence(
+        value=200.0,
+        unit="EUR/customer",
+        source=SourceType.WEB,
+        source_url="https://only-one.example.com/cac",
+        confidence="medium",
+        aggregation="single",
+    )
+
+    merged = merge_evidence(schema, target, evidence)
+    leaf = merged["customer_dynamics"]["acquisition_cost_per_customer"]
+    assert leaf["components"] == []
+    assert leaf["aggregation"] is None
 
 
 def test_empty_schema_for_profile_populates_first_revenue_stream() -> None:

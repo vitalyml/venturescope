@@ -19,6 +19,7 @@ from typing import Any
 from venturescope.contracts import (
     BusinessDocument,
     BusinessSchemaPatch,
+    ConfidenceLabel,
     FieldPatch,
     ParameterStatus,
     SchemaActor,
@@ -108,17 +109,9 @@ def field_source(path: str) -> FieldSource:
     return "user"
 
 
-def confidence_to_float(confidence: str | float) -> float:
-    if isinstance(confidence, int | float):
-        return float(confidence)
-    mapping = {"high": 0.9, "medium": 0.6, "low": 0.3}
-    return mapping.get(confidence, 0.6)
-
-
-def _status_for(confidence_label: str | float) -> ParameterStatus:
-    if isinstance(confidence_label, str) and confidence_label == "low":
-        return ParameterStatus.FOUND_LOW_CONFIDENCE
-    if isinstance(confidence_label, int | float) and float(confidence_label) < 0.4:
+def _status_for(confidence_label: ConfidenceLabel | None) -> ParameterStatus:
+    """Метка → статус. Перевода в число нет — числа живут только в калькуляторе."""
+    if confidence_label == "low":
         return ParameterStatus.FOUND_LOW_CONFIDENCE
     return ParameterStatus.FOUND
 
@@ -173,6 +166,64 @@ def navigate_schema_path(
     return leaf if isinstance(leaf, dict) else None
 
 
+def _build_average_components(
+    evidence: FieldEvidence,
+    *,
+    confidence_label: str,
+    unit: str | None,
+    currency: str | None,
+    status_value: str,
+    source_value: str,
+) -> list[dict[str, Any]]:
+    """Сделать ``Parameter.components`` из ``FieldEvidence.contributing_sources``.
+
+    Каждый источник со значением становится отдельным компонентом: ключ —
+    уникализированный domain, label.value — domain, value.value — число,
+    которое поисковый агент извлёк из этого источника. Источники без
+    значения пропускаются — раскладка показывает только то, что реально
+    участвовало в среднем.
+    """
+    components: list[dict[str, Any]] = []
+    seen_keys: dict[str, int] = {}
+    for cs in evidence.contributing_sources:
+        if cs.value is None:
+            continue
+        base_key = (cs.domain or "source").strip() or "source"
+        seen_count = seen_keys.get(base_key, 0)
+        component_key = base_key if seen_count == 0 else f"{base_key}-{seen_count + 1}"
+        seen_keys[base_key] = seen_count + 1
+        source_refs = [cs.url] if cs.url else []
+        components.append(
+            {
+                "key": component_key,
+                "label": {
+                    "value": base_key,
+                    "status": ParameterStatus.FOUND.value,
+                    "source": source_value,
+                    "confidence": confidence_label,
+                },
+                "category": {
+                    "value": "search_average",
+                    "status": ParameterStatus.FOUND.value,
+                    "source": source_value,
+                    "confidence": confidence_label,
+                },
+                "value": {
+                    "value": float(cs.value),
+                    "unit": cs.unit or unit,
+                    "currency": currency,
+                    "status": status_value,
+                    "source": source_value,
+                    "source_ref": cs.url or None,
+                    "source_refs": source_refs,
+                    "confidence": confidence_label,
+                },
+                "notes": cs.excerpt,
+            }
+        )
+    return components
+
+
 def merge_evidence(
     schema_dict: dict[str, Any],
     dotted_path: str,
@@ -204,7 +255,6 @@ def merge_evidence(
     else:
         source_value = str(raw_source)
     source = SourceType(source_value)
-    confidence_value = confidence_to_float(evidence.confidence)
     status = _status_for(evidence.confidence)
 
     # ADR-0005 §A: ``source_urls`` (when supplied) is the authoritative
@@ -240,9 +290,37 @@ def merge_evidence(
     payload["source"] = source_value
     payload["source_ref"] = source_ref
     payload["source_refs"] = refs
-    payload["confidence"] = confidence_value
+    # Контракт хранит метку «low/medium/high» — float ``confidence_value``
+    # вычислен только для определения ``status`` ниже и для downstream-кода,
+    # который ещё может ожидать число; на сам Parameter ложится метка.
+    payload["confidence"] = evidence.confidence
     payload["status"] = status.value
     payload["notes"] = evidence.note
+
+    # Раскладка усреднённого значения: если значение получено как среднее по
+    # нескольким источникам — пишем компоненты, чтобы UI калькулятора показывал
+    # «как получено: cac = avg(stripe, baremetrics, profitwell)» с источниками.
+    # Однокомпонентные/одно-исходниковые значения не трогают `components` —
+    # это поле может быть наполнено отдельным путём (composer для агрегатов
+    # типа opex_marketing_monthly через merge_component_evidence).
+    if (
+        evidence.aggregation == "average"
+        and len(evidence.contributing_sources) >= 2
+        and source != SourceType.USER
+    ):
+        components = _build_average_components(
+            evidence,
+            confidence_label=evidence.confidence,
+            unit=payload.get("unit"),
+            currency=payload.get("currency"),
+            status_value=status.value,
+            source_value=source_value,
+        )
+        if components:
+            payload["components"] = components
+            payload["aggregation"] = "AVERAGE"
+            # ``components_aggregation_valid`` намеренно не выставляется: контрактный
+            # патч-нормализатор всё равно сбросит его в ``None`` при смене компонентов.
 
     patch_result = apply_schema_patch(
         document,
@@ -291,7 +369,6 @@ def is_monetary_path(path: str) -> bool:
 
 
 __all__ = [
-    "confidence_to_float",
     "empty_schema_for_profile",
     "field_source",
     "is_monetary_path",

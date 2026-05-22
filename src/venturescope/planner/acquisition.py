@@ -8,6 +8,7 @@ from typing import Any, Literal
 from venturescope.contracts import (
     BusinessDocument,
     BusinessSchemaPatch,
+    ConfidenceLabel,
     FieldPatch,
     ParameterAggregation,
     ParameterStatus,
@@ -16,9 +17,10 @@ from venturescope.contracts import (
     apply_schema_patch,
 )
 from venturescope.contracts.profiles import AcquisitionComponent, FieldAcquisition
+from venturescope.contracts.uncertainty import combine_confidences
 
 from .schema import Attempt, BusinessIdea, FieldEvidence
-from .schema_adapter import confidence_to_float, is_monetary_path, navigate_schema_path
+from .schema_adapter import is_monetary_path, navigate_schema_path
 
 ActionableAcquisitionAction = Literal["search", "ask_user"]
 
@@ -327,7 +329,7 @@ def _component_payload(
     source_urls: list[str] | None = None,
 ) -> dict[str, Any]:
     source = evidence.source
-    confidence = confidence_to_float(evidence.confidence)
+    confidence_label = evidence.confidence
     # ADR-0005 §A: prefer caller-provided cleaned URL list over evidence.source_url
     # (which may still echo the synthesis placeholder the observer copied).
     # An explicitly-supplied empty list signals "no real grounding URL available";
@@ -365,18 +367,20 @@ def _component_payload(
         "source": source_value,
         "source_ref": primary_ref,
         "source_refs": refs,
-        "confidence": confidence,
-        "status": _status_for(confidence),
+        "confidence": confidence_label,
+        "status": _status_for(confidence_label),
         "notes": evidence.note,
     }
     if monetary_target and component.value_kind != "percent" and expected_currency is not None:
         value_payload["currency"] = expected_currency
 
+    # Метаданные компонента (value_kind, weight) — синтетика «DEFAULT»; ставим
+    # ``high`` как нейтральную метку (раньше тут было 1.0).
     attributes: dict[str, Any] = {
         "value_kind": {
             "value": component.value_kind,
             "source": "DEFAULT",
-            "confidence": 1.0,
+            "confidence": "high",
             "status": "FOUND",
         }
     }
@@ -384,7 +388,7 @@ def _component_payload(
         attributes["weight"] = {
             "value": component.weight,
             "source": "DEFAULT",
-            "confidence": 1.0,
+            "confidence": "high",
             "status": "FOUND",
         }
 
@@ -393,7 +397,7 @@ def _component_payload(
         "label": {
             "value": component.label,
             "source": "DEFAULT",
-            "confidence": 1.0,
+            "confidence": "high",
             "status": "FOUND",
         },
         "value": value_payload,
@@ -437,14 +441,17 @@ def _compose_payload_if_ready(
     if value is None:
         return None
 
-    confidence_values: list[float] = []
+    confidence_labels: list[ConfidenceLabel] = []
     for component in recipe.components:
         if component.key not in component_map:
             continue
         component_confidence = _component_confidence(component_map[component.key])
         if component_confidence is not None:
-            confidence_values.append(component_confidence)
-    confidence = min(confidence_values) if confidence_values else 0.6
+            confidence_labels.append(component_confidence)
+    # «Слабейшая из доступных» — та же политика, что у combine_confidences.
+    # Если меток нет вовсе (компонент без confidence), не выдумываем число —
+    # ставим medium как нейтральную метку (раньше тут было 0.6).
+    confidence: ConfidenceLabel = combine_confidences(confidence_labels) or "medium"
 
     composed = dict(payload)
     composed.update(
@@ -542,13 +549,18 @@ def _component_float(component_payload: Mapping[str, Any] | None) -> float | Non
         return None
 
 
-def _component_confidence(component_payload: Mapping[str, Any]) -> float | None:
+def _component_confidence(component_payload: Mapping[str, Any]) -> ConfidenceLabel | None:
+    """Метка confidence компонента или None — float'ов тут больше не бывает.
+
+    Если в сохранённой схеме лежит legacy-float — пропускаем (валидатор контракта
+    уже сконвертирует его в метку при следующей загрузке документа).
+    """
     value_payload = component_payload.get("value")
     if not isinstance(value_payload, Mapping):
         return None
     confidence = value_payload.get("confidence")
-    if isinstance(confidence, int | float):
-        return float(confidence)
+    if isinstance(confidence, str) and confidence in ("low", "medium", "high"):
+        return confidence  # type: ignore[return-value]
     return None
 
 
@@ -621,8 +633,10 @@ def _is_monetary_target(target_field: str, recipe: FieldAcquisition) -> bool:
     return is_monetary_path(target_field)
 
 
-def _status_for(confidence: float) -> str:
-    if confidence < 0.4:
+def _status_for(confidence: ConfidenceLabel | None) -> str:
+    """Метка → статус. Числовых порогов в планнере больше нет — те же правила,
+    что у ``schema_adapter._status_for``: low ⇒ FOUND_LOW_CONFIDENCE, иначе FOUND."""
+    if confidence == "low":
         return ParameterStatus.FOUND_LOW_CONFIDENCE.value
     return ParameterStatus.FOUND.value
 
