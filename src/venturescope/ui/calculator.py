@@ -708,6 +708,23 @@ def _source_url(prov: ParamProvenance) -> str | None:
     return None
 
 
+def _format_source_cell(prov: ParamProvenance) -> str:
+    """Markdown для колонки «Source» в строке параметра.
+
+    Приоритет:
+    1. Если есть http(s)-URL — кликабельная ссылка ``[🔗 link](url)``.
+    2. Если URL нет, но известен ``SourceType`` (например, USER / CALCULATED /
+       DEFAULT) — выводим его в lowercase: ``user``, ``calculated`` и т.д.
+    3. Иначе — em-dash placeholder.
+    """
+    url = _source_url(prov)
+    if url:
+        return f"[🔗 link]({url})"
+    if prov.source:
+        return prov.source.lower()
+    return "—"
+
+
 def _format_confidence_cell(prov: ParamProvenance) -> str:
     """Метка уверенности из контракта: ``low`` / ``medium`` / ``high``.
 
@@ -765,11 +782,21 @@ def _render_formula_block(formula: Formula) -> None:
     for component in formula.components:
         value_text = _format_component_value(component.value, component.unit)
         if component.source_url:
-            st.markdown(
-                f"- `{component.label}` = {value_text} · [🔗 source]({component.source_url})"
-            )
+            st.markdown(f"- `{component.label}` = {value_text} · [🔗 link]({component.source_url})")
         else:
             st.markdown(f"- `{component.label}` = {value_text}")
+
+
+_CAPTION_STYLE = (
+    "color: var(--text-color-secondary, #9aa0a6); "
+    "font-size: 0.72rem; text-transform: uppercase; "
+    "letter-spacing: 0.04em; margin-bottom: 0.2rem;"
+)
+
+
+def _caption(text: str) -> str:
+    """Маленькая серая надпись-заголовок над значением колонки."""
+    return f"<div style='{_CAPTION_STYLE}'>{text}</div>"
 
 
 def _render_input_row(
@@ -781,67 +808,88 @@ def _render_input_row(
     version: int,
     active_currency: str,
 ) -> tuple[float | None, str | None]:
-    """Одна строка-карточка параметра + опциональный экспандер «как получено».
+    """Одна параметр-карточка + опциональный экспандер «breakdown».
+
+    Каждая строка обёрнута в ``st.container(border=True)`` — визуально это
+    отдельная карточка с рамкой. Внутри: имя параметра + редактируемое
+    значение слева, метаданные (unit / source / confidence) справа с мелкими
+    серыми caption'ами над ними, чтобы было видно, что есть что. Экспандер
+    «breakdown» сидит внутри той же карточки — наглядно прицеплен к строке.
 
     Возвращает ``(value_in_storage_scale, warning_or_none)``. ``seed_value``
     отдаётся в storage-масштабе; для отображения умножается на ``spec.scale``,
     после ввода — делится обратно. ``active_currency`` подменяет ``USD`` в
     отображаемой единице для не-USD документов.
     """
-    cols = st.columns([3, 2, 2, 1.4, 1])
+    with st.container(border=True):
+        cols = st.columns([3, 2, 2.2, 1.4, 1])
 
-    cols[0].markdown(f"**{spec.label}**")
+        cols[0].markdown(f"**{spec.label}**")
+        if spec.description:
+            # Пояснение под названием параметра — мелким серым шрифтом, без
+            # отдельного caption-лейбла. Дублирует tooltip у number_input, но
+            # глаз видит сразу, не нужно тянуться к «?».
+            cols[0].markdown(
+                f"<div style='color: var(--text-color-secondary, #9aa0a6); "
+                f"font-size: 0.78rem; margin-top: -0.4rem;'>{spec.description}</div>",
+                unsafe_allow_html=True,
+            )
 
-    display_value = _scaled_for_display(seed_value, spec.scale)
-    widget_key = f"ui_calc_in_{spec.key}_v{version}"
-    common_kwargs: dict[str, Any] = {
-        "label": spec.label,
-        "key": widget_key,
-        "label_visibility": "collapsed",
-        "help": spec.description or None,
-    }
-    if spec.is_int:
-        seeded_int = int(round(display_value)) if display_value is not None else None
-        raw_input = cols[1].number_input(
-            value=seeded_int,
-            step=1,
-            min_value=int(spec.min_value),
-            **common_kwargs,
-        )
-    else:
-        seeded_float = float(display_value) if display_value is not None else None
-        raw_input = cols[1].number_input(
-            value=seeded_float,
-            step=0.1,
-            min_value=float(spec.min_value),
-            format="%.4g",
-            **common_kwargs,
-        )
+        display_value = _scaled_for_display(seed_value, spec.scale)
+        widget_key = f"ui_calc_in_{spec.key}_v{version}"
+        common_kwargs: dict[str, Any] = {
+            "label": spec.label,
+            "key": widget_key,
+            "label_visibility": "collapsed",
+            "help": spec.description or None,
+        }
+        if spec.is_int:
+            seeded_int = int(round(display_value)) if display_value is not None else None
+            raw_input = cols[1].number_input(
+                value=seeded_int,
+                step=1,
+                min_value=int(spec.min_value),
+                **common_kwargs,
+            )
+        else:
+            seeded_float = float(display_value) if display_value is not None else None
+            raw_input = cols[1].number_input(
+                value=seeded_float,
+                step=0.1,
+                min_value=float(spec.min_value),
+                format="%.4g",
+                **common_kwargs,
+            )
 
-    cols[2].markdown(_localized_unit(spec.unit, active_currency))
-    src_url = _source_url(prov)
-    cols[3].markdown(f"[🔗 source]({src_url})" if src_url else "—")
-    cols[4].markdown(_format_confidence_cell(prov) or "—")
+        # ВАЖНО: caption и значение рендерим РАЗДЕЛЬНО. ``unsafe_allow_html=True``
+        # в одном вызове ломает markdown-ссылку соседнего текста (Streamlit
+        # перестаёт парсить ``[label](url)`` рядом с raw HTML).
+        cols[2].markdown(_caption("unit"), unsafe_allow_html=True)
+        cols[2].markdown(_localized_unit(spec.unit, active_currency))
+        cols[3].markdown(_caption("source"), unsafe_allow_html=True)
+        cols[3].markdown(_format_source_cell(prov))
+        cols[4].markdown(_caption("conf."), unsafe_allow_html=True)
+        cols[4].markdown(_format_confidence_cell(prov) or "—")
 
-    warning: str | None = None
-    final_value: float | None
-    if raw_input is None:
-        final_value = None
-    else:
-        try:
-            numeric = float(raw_input)
-        except (TypeError, ValueError):
-            warning = f"{spec.label}: ignored non-numeric input."
+        warning: str | None = None
+        final_value: float | None
+        if raw_input is None:
             final_value = None
         else:
-            if numeric < spec.min_value:
-                warning = f"{spec.label} raised to minimum {spec.min_value:g}."
-                numeric = spec.min_value
-            final_value = numeric / spec.scale
+            try:
+                numeric = float(raw_input)
+            except (TypeError, ValueError):
+                warning = f"{spec.label}: ignored non-numeric input."
+                final_value = None
+            else:
+                if numeric < spec.min_value:
+                    warning = f"{spec.label} raised to minimum {spec.min_value:g}."
+                    numeric = spec.min_value
+                final_value = numeric / spec.scale
 
-    if formula is not None:
-        with st.expander("как получено", expanded=False):
-            _render_formula_block(formula)
+        if formula is not None:
+            with st.expander("breakdown", expanded=False):
+                _render_formula_block(formula)
 
     return final_value, warning
 
@@ -891,18 +939,6 @@ def render_input_editor(
         unsafe_allow_html=True,
     )
 
-    cols = st.columns([1, 1, 4])
-    with cols[0]:
-        if st.button("Reload from dialog", key="ui_calc_reload"):
-            st.session_state[_PARAMS_KEY] = dict(initial_params)
-            st.session_state[_EDITOR_VERSION_KEY] += 1
-            st.rerun()
-    with cols[1]:
-        if st.button("Clear all", key="ui_calc_clear"):
-            st.session_state[_PARAMS_KEY] = empty_params()
-            st.session_state[_EDITOR_VERSION_KEY] += 1
-            st.rerun()
-
     version = st.session_state[_EDITOR_VERSION_KEY]
     seed = st.session_state[_PARAMS_KEY]
     prov_map = provenance or {}
@@ -944,6 +980,22 @@ def render_input_editor(
     # Сохраняем актуальные значения, чтобы при следующем rerun без смены
     # fingerprint виджеты пересевались уже от текущего, а не от исходного seed.
     st.session_state[_PARAMS_KEY] = dict(params)
+
+    # Кнопки управления сидят внизу: после редактирования всех карточек
+    # пользователь видит «Reload from dialog» / «Clear all» прямо под последней
+    # строкой — не надо скроллить вверх.
+    st.markdown("")
+    cols = st.columns([1, 1, 4])
+    with cols[0]:
+        if st.button("Reload from dialog", key="ui_calc_reload"):
+            st.session_state[_PARAMS_KEY] = dict(initial_params)
+            st.session_state[_EDITOR_VERSION_KEY] += 1
+            st.rerun()
+    with cols[1]:
+        if st.button("Clear all", key="ui_calc_clear"):
+            st.session_state[_PARAMS_KEY] = empty_params()
+            st.session_state[_EDITOR_VERSION_KEY] += 1
+            st.rerun()
 
     return params
 
