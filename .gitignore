@@ -250,3 +250,5 @@ debug_last_conversation.json
 
 # Local Streamlit runtime logs from debug sessions
 .runtime/
+
+plans/
