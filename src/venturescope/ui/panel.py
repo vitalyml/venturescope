@@ -97,39 +97,60 @@ def _document_fingerprint(doc: BusinessDocument | None) -> str | None:
     return blake2s(doc.model_dump_json().encode(), digest_size=12).hexdigest()
 
 
-def render_calculator_panel(
+def _document_for(
+    manager: ConversationManager | None,
+    conversation_id: UUID | None,
+) -> BusinessDocument | None:
+    if manager is None or conversation_id is None:
+        return None
+    return manager.latest_business_document(conversation_id)
+
+
+def render_data_panel(
     manager: ConversationManager | None = None,
     conversation_id: UUID | None = None,
 ) -> None:
-    """Render the full calculator UI in the current Streamlit container.
+    """Карточный редактор параметров — отдельная вкладка «Data».
 
-    When ``manager`` and ``conversation_id`` are provided, inputs are seeded
-    from the conversation's latest SchemaSnapshot; otherwise all inputs render
-    empty and must be filled manually.
+    Правки пишутся в ``st.session_state`` (через ``calc.render_input_editor``),
+    вкладка Calculator подхватывает их через ``calc.current_params``.
     """
-    document = (
-        manager.latest_business_document(conversation_id)
-        if manager is not None and conversation_id is not None
-        else None
-    )
+    document = _document_for(manager, conversation_id)
     initial_params = calc.params_from_document(document)
     provenance = calc.provenance_from_document(document)
+    formulas = calc.formulas_from_document(document)
+    active_currency = calc.active_currency_from_document(document)
 
     if document is not None:
         filled = sum(1 for value in initial_params.values() if value is not None)
         st.caption(
             f"Loaded {filled}/{len(initial_params)} inputs from the dialog. "
-            "Edit any cell to override; empty cells must be filled manually."
+            "Edit any value to override; empty cells must be filled manually."
         )
     else:
         st.caption("No dialog data yet. Fill the inputs manually or continue the conversation.")
 
-    st.subheader("Inputs")
-    params = calc.render_input_editor(
+    calc.render_input_editor(
         initial_params,
         provenance=provenance,
+        formulas=formulas,
+        active_currency=active_currency,
         source_fingerprint=_document_fingerprint(document),
     )
+
+
+def render_calculator_panel(
+    manager: ConversationManager | None = None,
+    conversation_id: UUID | None = None,
+) -> None:
+    """Render the calculation results (settings, summary, charts) in the current
+    Streamlit container.
+
+    Параметры берутся из ``st.session_state`` (заполняются вкладкой Data) либо,
+    если пользователь ещё не открывал Data, из последнего SchemaSnapshot.
+    """
+    document = _document_for(manager, conversation_id)
+    params = calc.current_params(document)
 
     st.subheader("Run settings")
     projection_months, monte_carlo_runs, random_seed = _runtime_controls()

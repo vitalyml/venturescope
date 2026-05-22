@@ -25,11 +25,13 @@ from venturescope.contracts.field_docs import (
 from venturescope.contracts.ownership import SchemaActor
 from venturescope.contracts.parameters import (
     AtomicParameter,
+    ConfidenceLabel,
     Parameter,
     ParameterAggregation,
     ParameterComponent,
     ParameterStatus,
     SourceType,
+    confidence_label_to_float,
 )
 from venturescope.contracts.patches import (
     BusinessSchemaPatch,
@@ -76,6 +78,7 @@ __all__ = [
     "FieldPatch",
     "FieldPolicy",
     "AtomicParameter",
+    "ConfidenceLabel",
     "PROFILE_FIELD_DOCS",
     "Parameter",
     "ParameterAggregation",
@@ -100,6 +103,7 @@ __all__ = [
     "apply_schema_patch",
     "build_uncertainty_range",
     "combine_confidences",
+    "confidence_label_to_float",
     "confidence_to_relative_width",
     "field_doc_for",
     "load_all_profile_specs",

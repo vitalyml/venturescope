@@ -6,6 +6,26 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
 from math import isfinite
+from typing import Literal
+
+ConfidenceInput = Literal["low", "medium", "high"] | float | None
+"""Контракт хранит ``confidence`` как метку; калькулятор внутри сводит её к
+числу через ``confidence_label_to_float``. Эти helpers принимают и метку, и
+float (back-compat для старых снапшотов / прямых вызовов)."""
+
+
+def _to_float(confidence: ConfidenceInput) -> float | None:
+    """Привести метку (или float) к числу. ``None`` пробрасывается."""
+    if confidence is None:
+        return None
+    if isinstance(confidence, str):
+        from venturescope.contracts.parameters import confidence_label_to_float
+
+        normalized = confidence.strip().lower()
+        if normalized not in ("low", "medium", "high"):
+            raise ValueError(f"confidence label must be one of low/medium/high, got {confidence!r}")
+        return confidence_label_to_float(normalized)  # type: ignore[arg-type]
+    return float(confidence)
 
 
 class UncertaintyRangeSource(str, Enum):
@@ -49,20 +69,21 @@ inputs with missing confidence before reaching uncertainty analysis.
 """
 
 
-def confidence_to_relative_width(confidence: float | None) -> float | None:
+def confidence_to_relative_width(confidence: ConfidenceInput) -> float | None:
     """Return relative range half-width for confidence.
 
     The return value is a fraction. For example, 0.25 means the inferred range is
     base * (1 - 0.25) to base * (1 + 0.25).
     """
 
-    if confidence is None:
+    numeric = _to_float(confidence)
+    if numeric is None:
         return None
-    if not 0.0 <= confidence <= 1.0:
+    if not 0.0 <= numeric <= 1.0:
         raise ValueError("confidence must be between 0.0 and 1.0")
 
     for min_confidence, relative_width in CONFIDENCE_WIDTH_BANDS:
-        if confidence >= min_confidence:
+        if numeric >= min_confidence:
             return relative_width
 
     raise AssertionError("confidence band policy must cover confidence >= 0.0")
@@ -71,7 +92,7 @@ def confidence_to_relative_width(confidence: float | None) -> float | None:
 def build_uncertainty_range(
     *,
     base: float | None,
-    confidence: float | None = None,
+    confidence: ConfidenceInput = None,
     valid_range: tuple[float, float] | None = None,
     lower_bound: float | None = None,
     upper_bound: float | None = None,
@@ -126,16 +147,30 @@ def build_uncertainty_range(
     )
 
 
-def combine_confidences(confidences: Iterable[float | None]) -> float | None:
-    """Return output confidence as the weakest available input confidence."""
+def combine_confidences(
+    confidences: Iterable[ConfidenceInput],
+) -> Literal["low", "medium", "high"] | None:
+    """Return output confidence as the weakest input — метка ``low/medium/high``.
 
-    values = [confidence for confidence in confidences if confidence is not None]
+    Принимает либо метки, либо числа (back-compat). Внутри сводит к числу,
+    берёт ``min``, конвертирует обратно в метку через те же пороги, что и
+    Pydantic-валидатор в ``contracts.parameters``: high ≥ 0.75, medium ≥ 0.45,
+    иначе low.
+    """
+
+    floats = [_to_float(c) for c in confidences]
+    values = [v for v in floats if v is not None]
     if not values:
         return None
-    for confidence in values:
-        if not 0.0 <= confidence <= 1.0:
+    for value in values:
+        if not 0.0 <= value <= 1.0:
             raise ValueError("confidence must be between 0.0 and 1.0")
-    return min(values)
+    weakest = min(values)
+    if weakest >= 0.75:
+        return "high"
+    if weakest >= 0.45:
+        return "medium"
+    return "low"
 
 
 def _normalize_valid_range(valid_range: tuple[float, float]) -> tuple[float, float]:

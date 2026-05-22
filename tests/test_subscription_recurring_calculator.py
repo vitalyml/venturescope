@@ -58,7 +58,8 @@ def test_subscription_recurring_base_case_populates_computed_result() -> None:
     assert computed.summary.ltv.value == 800.0
     assert computed.summary.ltv_to_cac_ratio.value == 8.0
     assert computed.summary.cac_payback_months.value == 2.5
-    assert computed.summary.ending_cash.confidence == 0.8
+    # combine_confidences берёт минимальную метку; 0.8 (high) и 0.9 (high) → high.
+    assert computed.summary.ending_cash.confidence == "high"
     assert computed.summary.runway_months.status == ParameterStatus.UNAVAILABLE
     assert computed.summary.runway_months.notes == (
         "Cash does not run out within the projection horizon."
@@ -226,7 +227,7 @@ def test_subscription_recurring_treats_initial_subscribers_as_at_launch() -> Non
         value=3,
         unit="month",
         source=SourceType.USER,
-        confidence=0.9,
+        confidence="high",
         status=ParameterStatus.FOUND,
     )
 
@@ -256,7 +257,7 @@ def test_subscription_recurring_launch_horizon_pre_launch_months_have_no_revenue
         value=2,
         unit="month",
         source=SourceType.USER,
-        confidence=0.9,
+        confidence="high",
         status=ParameterStatus.FOUND,
     )
 
@@ -421,7 +422,7 @@ def test_subscription_recurring_monte_carlo_is_reproducible_with_seed() -> None:
         value=3,
         unit="month",
         source=SourceType.USER,
-        confidence=0.9,
+        confidence="high",
         status=ParameterStatus.FOUND,
     )
 
@@ -540,7 +541,7 @@ def test_subscription_recurring_blocks_target_runway_beyond_projection() -> None
         value=24,
         unit="month",
         source=SourceType.USER,
-        confidence=0.9,
+        confidence="high",
         status=ParameterStatus.FOUND,
     )
 
@@ -707,7 +708,7 @@ def _money(
                     unit=unit,
                     currency=currency,
                     source=SourceType.USER,
-                    confidence=0.9,
+                    confidence="high",
                 ),
             )
         ]
@@ -730,6 +731,6 @@ def _number(
         unit=unit,
         currency=currency,
         source=SourceType.USER,
-        confidence=0.8,
+        confidence="high",
         status=ParameterStatus.FOUND,
     )

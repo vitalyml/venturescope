@@ -23,6 +23,7 @@ from venturescope.contracts import (
     BusinessSchemaPatch,
     CalculationContext,
     CalculatorRunStatus,
+    ConfidenceLabel,
     FieldPatch,
     MonteCarloMetricSummary,
     Parameter,
@@ -1359,7 +1360,7 @@ def _metric_delta(
 
 def _runway_months_parameter(
     runway: float | None,
-    confidence: float | None,
+    confidence: ConfidenceLabel | None,
 ) -> Parameter[float]:
     if runway is None:
         return Parameter[float](
@@ -1372,7 +1373,7 @@ def _runway_months_parameter(
 
 def _cash_out_month_parameter(
     cash_out_month: int | None,
-    confidence: float | None,
+    confidence: ConfidenceLabel | None,
 ) -> Parameter[int]:
     if cash_out_month is None:
         return Parameter[int](
@@ -1387,7 +1388,7 @@ def _calculated_parameter(
     value: T | None,
     *,
     unit: str,
-    confidence: float | None,
+    confidence: ConfidenceLabel | None,
     currency: str | None = None,
 ) -> Parameter[T]:
     if value is None:

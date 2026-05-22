@@ -17,6 +17,7 @@ from venturescope.calculators.subscription_recurring import calculate_subscripti
 from venturescope.contracts import (
     AtomicParameter,
     BusinessDocument,
+    ConfidenceLabel,
     CoreSchema,
     CustomerDynamics,
     Parameter,
@@ -46,7 +47,7 @@ class InputSpec:
     group: str
     label: str
     unit: str
-    confidence: float
+    confidence: ConfidenceLabel
     valid_range: tuple[float, float] | None = None
     scale: float = 1.0
     min_value: float = 0.0
@@ -66,7 +67,7 @@ INPUT_SPECS: list[InputSpec] = [
         group="Revenue",
         label="Price per subscriber",
         unit="USD / subscriber / month",
-        confidence=0.92,
+        confidence="high",
         valid_range=(7.99, 12.99),
         currency=CURRENCY_DEFAULT,
         description="Monthly subscription price.",
@@ -76,7 +77,7 @@ INPUT_SPECS: list[InputSpec] = [
         group="Revenue",
         label="Starting subscribers",
         unit="subscribers",
-        confidence=1.0,
+        confidence="high",
         description=(
             "Active subscribers before month 1. Must be 0 when "
             "launch_horizon_months > 0 (V1 constraint)."
@@ -87,7 +88,7 @@ INPUT_SPECS: list[InputSpec] = [
         group="Revenue",
         label="Organic new subs / month",
         unit="subscribers / month",
-        confidence=0.90,
+        confidence="high",
         description="Flat monthly organic adds. 0 means pure paid acquisition.",
     ),
     InputSpec(
@@ -95,7 +96,7 @@ INPUT_SPECS: list[InputSpec] = [
         group="Revenue",
         label="Variable cost / subscriber",
         unit="USD / subscriber / month",
-        confidence=0.85,
+        confidence="high",
         valid_range=(2.80, 4.20),
         currency=CURRENCY_DEFAULT,
         description="Payment fees, infra, content licensing per active subscriber.",
@@ -106,7 +107,7 @@ INPUT_SPECS: list[InputSpec] = [
         group="Customer dynamics",
         label="CAC",
         unit="USD / new subscriber",
-        confidence=0.65,
+        confidence="medium",
         valid_range=(18.0, 45.0),
         currency=CURRENCY_DEFAULT,
         description="Blended paid CAC across channels.",
@@ -116,7 +117,7 @@ INPUT_SPECS: list[InputSpec] = [
         group="Customer dynamics",
         label="Monthly churn",
         unit="% / month",
-        confidence=0.70,
+        confidence="medium",
         valid_range=(5.0, 15.0),
         description="Share of subscribers cancelling per month.",
     ),
@@ -126,7 +127,7 @@ INPUT_SPECS: list[InputSpec] = [
         group="Monthly OPEX",
         label="Salaries",
         unit="USD / month",
-        confidence=0.78,
+        confidence="high",
         valid_range=(800.0, 4_000.0),
         currency=CURRENCY_DEFAULT,
         description="Founder draw and any payroll.",
@@ -136,7 +137,7 @@ INPUT_SPECS: list[InputSpec] = [
         group="Monthly OPEX",
         label="Rent and utilities",
         unit="USD / month",
-        confidence=0.90,
+        confidence="high",
         currency=CURRENCY_DEFAULT,
         description="Workspace, internet, mobile.",
     ),
@@ -145,7 +146,7 @@ INPUT_SPECS: list[InputSpec] = [
         group="Monthly OPEX",
         label="Marketing",
         unit="USD / month",
-        confidence=0.70,
+        confidence="medium",
         valid_range=(3_000.0, 7_000.0),
         currency=CURRENCY_DEFAULT,
         description="Paid acquisition budget. Drives new_paid = marketing / CAC.",
@@ -155,7 +156,7 @@ INPUT_SPECS: list[InputSpec] = [
         group="Monthly OPEX",
         label="Other OPEX",
         unit="USD / month",
-        confidence=0.85,
+        confidence="high",
         currency=CURRENCY_DEFAULT,
         description="Accounting, payment admin, insurance.",
     ),
@@ -165,7 +166,7 @@ INPUT_SPECS: list[InputSpec] = [
         group="Capital and timing",
         label="Initial CAPEX",
         unit="USD",
-        confidence=0.85,
+        confidence="high",
         valid_range=(8_000.0, 15_000.0),
         currency=CURRENCY_DEFAULT,
         description="One-off pre-launch spend (content, brand, legal, devices).",
@@ -175,7 +176,7 @@ INPUT_SPECS: list[InputSpec] = [
         group="Capital and timing",
         label="Starting capital",
         unit="USD",
-        confidence=0.90,
+        confidence="high",
         valid_range=(40_000.0, 70_000.0),
         currency=CURRENCY_DEFAULT,
         description="Cash on hand before month 1.",
@@ -185,7 +186,7 @@ INPUT_SPECS: list[InputSpec] = [
         group="Capital and timing",
         label="Launch horizon",
         unit="months",
-        confidence=0.85,
+        confidence="high",
         is_int=True,
         description="Pre-revenue months before first paying subscriber.",
     ),
@@ -194,7 +195,7 @@ INPUT_SPECS: list[InputSpec] = [
         group="Capital and timing",
         label="Target runway",
         unit="months",
-        confidence=0.85,
+        confidence="high",
         is_int=True,
         min_value=1.0,
         description="Survival target; used by Monte Carlo target-runway probabilities.",
@@ -204,7 +205,7 @@ INPUT_SPECS: list[InputSpec] = [
         group="Capital and timing",
         label="Effective tax rate",
         unit="%",
-        confidence=0.80,
+        confidence="high",
         valid_range=(15.0, 27.0),
         description="Tax applied only on positive monthly gross profit.",
     ),
@@ -230,15 +231,116 @@ class ParamProvenance:
 
     Carries the metadata the calculator itself does not need but the inputs
     table should show: where each number came from and how confident it is.
+    ``confidence`` хранит метку ``low/medium/high`` (как и в контракте) — UI
+    показывает её как есть, без обратного перевода из числа.
     """
 
     source: str | None = None
     source_ref: str | None = None
     source_refs: tuple[str, ...] = ()
-    confidence: float | None = None
+    confidence: ConfidenceLabel | None = None
 
 
 _EMPTY_PROVENANCE = ParamProvenance()
+
+
+@dataclass(frozen=True)
+class FormulaComponent:
+    """Один компонент в раскладке формулы под параметром.
+
+    ``label`` — лаконичное имя переменной для подстановки в формулу (как правило
+    ``ParameterComponent.key``, например ``fb_ads`` или ``stripe.com``).
+    """
+
+    label: str
+    value: float | None
+    unit: str | None
+    source_url: str | None
+
+
+@dataclass(frozen=True)
+class Formula:
+    """Plain-text формула с разложением по компонентам.
+
+    Рендерится под строкой параметра в `st.expander «как получено»`.
+    ``expression`` — самодостаточная текстовая запись, ``components`` —
+    значения и источники каждой переменной.
+    """
+
+    expression: str
+    components: tuple[FormulaComponent, ...]
+
+
+def _component_label(component: ParameterComponent) -> str:
+    """Лаконичное имя переменной для подстановки в формулу.
+
+    Используется именно ``component.key`` (snake_case-идентификатор), а не
+    ``label.value``: ``label`` хранит длинное человекочитаемое описание
+    (например, «App store commission on each paid subscription...»), которое
+    превращает формулу в нечитаемое полотно текста.
+    """
+    return component.key
+
+
+def _component_source_url(component: ParameterComponent) -> str | None:
+    """Первый http(s)-URL, прикреплённый к компоненту."""
+    atom = component.value
+    refs = list(atom.source_refs or ())
+    if atom.source_ref:
+        refs.append(atom.source_ref)
+    for ref in refs:
+        if isinstance(ref, str) and ref.startswith(("http://", "https://")):
+            return ref
+    return None
+
+
+_AGGREGATION_OPERATORS: dict[ParameterAggregation, str] = {
+    ParameterAggregation.SUM: " + ",
+    ParameterAggregation.AVERAGE: ", ",
+    ParameterAggregation.WEIGHTED_AVERAGE: ", ",
+    ParameterAggregation.MIN: ", ",
+    ParameterAggregation.MAX: ", ",
+}
+_AGGREGATION_WRAPPER: dict[ParameterAggregation, str] = {
+    ParameterAggregation.AVERAGE: "avg",
+    ParameterAggregation.WEIGHTED_AVERAGE: "weighted_avg",
+    ParameterAggregation.MIN: "min",
+    ParameterAggregation.MAX: "max",
+}
+
+
+def _formula_from_parameter(key: str, param: Parameter[Any] | None) -> Formula | None:
+    """Построить раскладку формулы из ``Parameter.components`` + ``aggregation``.
+
+    Покрывает два случая, оба из web-поиска:
+    - SUM-агрегат (например ``opex_marketing_monthly``): компоненты — слагаемые.
+    - AVERAGE (например ``acquisition_cost_per_customer``): компоненты —
+      источники, по которым считалось среднее.
+
+    Возвращает ``None``, если параметра нет, либо компонентов меньше двух,
+    либо ``aggregation`` не задан — раскладывать тут нечего.
+    """
+    if param is None or param.value is None:
+        return None
+    if not param.components or param.aggregation is None:
+        return None
+    if len(param.components) < 2:
+        return None
+
+    components = tuple(
+        FormulaComponent(
+            label=_component_label(c),
+            value=c.value.value if c.value else None,
+            unit=c.value.unit if c.value else None,
+            source_url=_component_source_url(c),
+        )
+        for c in param.components
+    )
+    separator = _AGGREGATION_OPERATORS.get(param.aggregation, " + ")
+    body = separator.join(c.label for c in components)
+    wrapper = _AGGREGATION_WRAPPER.get(param.aggregation)
+    rhs = f"{wrapper}({body})" if wrapper else body
+    return Formula(expression=f"{key} = {rhs}", components=components)
 
 
 def _params_by_key(doc: BusinessDocument | None) -> dict[str, Parameter[Any] | None]:
@@ -279,6 +381,21 @@ def params_from_document(doc: BusinessDocument | None) -> dict[str, float | None
     UI can render empty cells; the user can then fill them manually.
     """
     return {key: _param_value_or_none(param) for key, param in _params_by_key(doc).items()}
+
+
+def current_params(doc: BusinessDocument | None) -> dict[str, float | None]:
+    """Текущие значения параметров с учётом правок пользователя.
+
+    Если вкладка Data уже рендерилась в этом ран-сайкле — отдаст актуальные
+    значения из ``st.session_state`` (туда их пишет ``render_input_editor``).
+    Иначе вернёт seed из документа. Нужна, чтобы вкладка Calculator могла
+    читать параметры независимо от того, заходил пользователь во вкладку
+    Data или нет.
+    """
+    cached = st.session_state.get(_PARAMS_KEY)
+    if isinstance(cached, dict):
+        return {key: cached.get(key) for key in (spec.key for spec in INPUT_SPECS)}
+    return params_from_document(doc)
 
 
 def _collect_param_urls(param: Parameter[Any]) -> tuple[str | None, tuple[str, ...]]:
@@ -341,6 +458,16 @@ def provenance_from_document(doc: BusinessDocument | None) -> dict[str, ParamPro
     return {key: _provenance_of(param) for key, param in _params_by_key(doc).items()}
 
 
+def formulas_from_document(doc: BusinessDocument | None) -> dict[str, Formula | None]:
+    """Проекция «как получено» на ключи калькулятора.
+
+    Зеркало ``params_from_document``/``provenance_from_document`` по тем же
+    путям. Возвращает ``None`` для параметров без раскладки (одиночное
+    значение или ручной ввод).
+    """
+    return {key: _formula_from_parameter(key, param) for key, param in _params_by_key(doc).items()}
+
+
 def missing_input_specs(params: dict[str, float | None]) -> list[InputSpec]:
     return [spec for spec in INPUT_SPECS if params.get(spec.key) is None]
 
@@ -357,7 +484,7 @@ def _scalar_param(
     *,
     unit: str | None = None,
     currency: str | None = None,
-    confidence: float = 0.85,
+    confidence: ConfidenceLabel = "high",
     valid_range: tuple[float, float] | None = None,
 ) -> Parameter:
     return Parameter(
@@ -417,7 +544,7 @@ def _aggregate_param(
     *,
     unit: str | None,
     currency: str | None,
-    confidence: float,
+    confidence: ConfidenceLabel,
     valid_range: tuple[float, float] | None,
     label: str,
 ) -> Parameter:
@@ -473,8 +600,8 @@ def build_document(params: dict[str, float]) -> BusinessDocument:
         active_profile_name="subscription_recurring",
         domain_profile_name="subscription_recurring",
         core=CoreSchema(
-            region=_scalar_param(REGION_DEFAULT, confidence=0.85),
-            currency=_scalar_param(CURRENCY_DEFAULT, confidence=1.0),
+            region=_scalar_param(REGION_DEFAULT, confidence="high"),
+            currency=_scalar_param(CURRENCY_DEFAULT, confidence="high"),
             launch_horizon_months=_param_from_spec(
                 _spec_by_key("launch_horizon_months"), p["launch_horizon_months"]
             ),
@@ -503,7 +630,7 @@ def build_document(params: dict[str, float]) -> BusinessDocument:
         ),
         revenue_streams=[
             RevenueStream(
-                name=_scalar_param("Monthly subscription", confidence=0.95),
+                name=_scalar_param("Monthly subscription", confidence="high"),
                 price_per_unit=_param_from_spec(
                     _spec_by_key("price_per_unit"), p["price_per_unit"]
                 ),
@@ -581,81 +708,214 @@ def _source_url(prov: ParamProvenance) -> str | None:
     return None
 
 
-def _format_source_cell(prov: ParamProvenance) -> str | None:
-    """Source cell for the LinkColumn: a clickable URL, or empty.
+def _format_source_cell(prov: ParamProvenance) -> str:
+    """Markdown для колонки «Source» в строке параметра.
 
-    Non-URL provenance (user/dialog answers, defaults) renders blank here — the
-    Confidence column still marks those rows as gathered values, while purely
-    manual table entries stay blank in both columns.
+    Приоритет:
+    1. Если есть http(s)-URL — кликабельная ссылка ``[🔗 link](url)``.
+    2. Если URL нет, но известен ``SourceType`` (например, USER / CALCULATED /
+       DEFAULT) — выводим его в lowercase: ``user``, ``calculated`` и т.д.
+    3. Иначе — em-dash placeholder.
     """
-    return _source_url(prov)
+    url = _source_url(prov)
+    if url:
+        return f"[🔗 link]({url})"
+    if prov.source:
+        return prov.source.lower()
+    return "—"
 
 
 def _format_confidence_cell(prov: ParamProvenance) -> str:
-    if prov.confidence is None:
+    """Метка уверенности из контракта: ``low`` / ``medium`` / ``high``.
+
+    Защитная коэрция: если ``prov.confidence`` оказался float (например,
+    ``ParamProvenance`` сконструирован из legacy-снапшота, который Streamlit
+    подхватил из пула до того, как валидатор контракта успел отработать), —
+    приводим число к ближайшей метке теми же бакетами, что и контрактный
+    валидатор. ``frozen=True`` dataclass-уровневой проверки типов не даёт.
+    """
+    from venturescope.contracts.parameters import _coerce_confidence_label
+
+    raw = prov.confidence
+    if raw is None or raw == "":
         return ""
-    return f"{prov.confidence * 100:.0f}%"
+    try:
+        return _coerce_confidence_label(raw) or ""
+    except (TypeError, ValueError):
+        return ""
 
 
-def _input_rows(
-    params: dict[str, float | None],
-    provenance: dict[str, ParamProvenance] | None = None,
-) -> list[dict[str, Any]]:
-    prov_map = provenance or {}
-    return [
-        {
-            "Group": spec.group,
-            "Variable": spec.label,
-            "Value": _scaled_for_display(params.get(spec.key), spec.scale),
-            "Confidence": _format_confidence_cell(prov_map.get(spec.key, _EMPTY_PROVENANCE)),
-            "Source": _format_source_cell(prov_map.get(spec.key, _EMPTY_PROVENANCE)),
-            "Unit": spec.unit,
-            "Description": spec.description,
-            "key": spec.key,
+def active_currency_from_document(doc: BusinessDocument | None) -> str:
+    """Действующая валюта документа; ``USD`` по умолчанию для пустых документов."""
+    if doc is None or doc.core is None or doc.core.currency is None:
+        return CURRENCY_DEFAULT
+    value = doc.core.currency.value
+    if isinstance(value, str) and value.strip():
+        return value.strip().upper()
+    return CURRENCY_DEFAULT
+
+
+def _localized_unit(unit: str, active_currency: str) -> str:
+    """Подменить ``CURRENCY_DEFAULT`` (``USD``) в строке единицы на реальную."""
+    if active_currency == CURRENCY_DEFAULT:
+        return unit
+    return unit.replace(CURRENCY_DEFAULT, active_currency)
+
+
+def _format_component_value(value: float | None, unit: str | None) -> str:
+    """Короткое строковое представление числа компонента в раскладке формулы."""
+    if value is None:
+        return "n/a"
+    abs_value = abs(value)
+    if abs_value >= 1000:
+        body = f"{value:,.0f}"
+    elif abs_value >= 1:
+        body = f"{value:,.2f}"
+    else:
+        body = f"{value:.4g}"
+    return f"{body} {unit}" if unit else body
+
+
+def _render_formula_block(formula: Formula) -> None:
+    """Содержимое экспандера «как получено» — формула + значения компонентов."""
+    st.markdown(f"`{formula.expression}`")
+    for component in formula.components:
+        value_text = _format_component_value(component.value, component.unit)
+        if component.source_url:
+            st.markdown(f"- `{component.label}` = {value_text} · [🔗 link]({component.source_url})")
+        else:
+            st.markdown(f"- `{component.label}` = {value_text}")
+
+
+_CAPTION_STYLE = (
+    "color: var(--text-color-secondary, #9aa0a6); "
+    "font-size: 0.72rem; text-transform: uppercase; "
+    "letter-spacing: 0.04em; margin-bottom: 0.2rem;"
+)
+
+
+def _caption(text: str) -> str:
+    """Маленькая серая надпись-заголовок над значением колонки."""
+    return f"<div style='{_CAPTION_STYLE}'>{text}</div>"
+
+
+def _render_input_row(
+    spec: InputSpec,
+    seed_value: float | None,
+    prov: ParamProvenance,
+    formula: Formula | None,
+    *,
+    version: int,
+    active_currency: str,
+) -> tuple[float | None, str | None]:
+    """Одна параметр-карточка + опциональный экспандер «breakdown».
+
+    Каждая строка обёрнута в ``st.container(border=True)`` — визуально это
+    отдельная карточка с рамкой. Внутри: имя параметра + редактируемое
+    значение слева, метаданные (unit / source / confidence) справа с мелкими
+    серыми caption'ами над ними, чтобы было видно, что есть что. Экспандер
+    «breakdown» сидит внутри той же карточки — наглядно прицеплен к строке.
+
+    Возвращает ``(value_in_storage_scale, warning_or_none)``. ``seed_value``
+    отдаётся в storage-масштабе; для отображения умножается на ``spec.scale``,
+    после ввода — делится обратно. ``active_currency`` подменяет ``USD`` в
+    отображаемой единице для не-USD документов.
+    """
+    with st.container(border=True):
+        cols = st.columns([3, 2, 2.2, 1.4, 1])
+
+        cols[0].markdown(f"**{spec.label}**")
+        if spec.description:
+            # Пояснение под названием параметра — мелким серым шрифтом, без
+            # отдельного caption-лейбла. Дублирует tooltip у number_input, но
+            # глаз видит сразу, не нужно тянуться к «?».
+            cols[0].markdown(
+                f"<div style='color: var(--text-color-secondary, #9aa0a6); "
+                f"font-size: 0.78rem; margin-top: -0.4rem;'>{spec.description}</div>",
+                unsafe_allow_html=True,
+            )
+
+        display_value = _scaled_for_display(seed_value, spec.scale)
+        widget_key = f"ui_calc_in_{spec.key}_v{version}"
+        common_kwargs: dict[str, Any] = {
+            "label": spec.label,
+            "key": widget_key,
+            "label_visibility": "collapsed",
+            "help": spec.description or None,
         }
-        for spec in INPUT_SPECS
-    ]
+        if spec.is_int:
+            seeded_int = int(round(display_value)) if display_value is not None else None
+            raw_input = cols[1].number_input(
+                value=seeded_int,
+                step=1,
+                min_value=int(spec.min_value),
+                **common_kwargs,
+            )
+        else:
+            seeded_float = float(display_value) if display_value is not None else None
+            raw_input = cols[1].number_input(
+                value=seeded_float,
+                step=0.1,
+                min_value=float(spec.min_value),
+                format="%.4g",
+                **common_kwargs,
+            )
 
+        # ВАЖНО: caption и значение рендерим РАЗДЕЛЬНО. ``unsafe_allow_html=True``
+        # в одном вызове ломает markdown-ссылку соседнего текста (Streamlit
+        # перестаёт парсить ``[label](url)`` рядом с raw HTML).
+        cols[2].markdown(_caption("unit"), unsafe_allow_html=True)
+        cols[2].markdown(_localized_unit(spec.unit, active_currency))
+        cols[3].markdown(_caption("source"), unsafe_allow_html=True)
+        cols[3].markdown(_format_source_cell(prov))
+        cols[4].markdown(_caption("conf."), unsafe_allow_html=True)
+        cols[4].markdown(_format_confidence_cell(prov) or "—")
 
-def _params_from_rows(rows: pd.DataFrame) -> tuple[dict[str, float | None], list[str]]:
-    params: dict[str, float | None] = empty_params()
-    warnings: list[str] = []
-    for _, row in rows.iterrows():
-        key = str(row["key"])
-        spec = _spec_by_key(key)
-        raw = row["Value"]
-        if raw is None or (isinstance(raw, float) and math.isnan(raw)) or raw == "":
-            params[key] = None
-            continue
-        try:
-            value = float(raw)
-        except (TypeError, ValueError):
-            warnings.append(f"{spec.label}: ignored non-numeric input.")
-            params[key] = None
-            continue
-        if value < spec.min_value:
-            warnings.append(f"{spec.label} raised to minimum {spec.min_value:g}.")
-            value = spec.min_value
-        params[key] = value / spec.scale
-    return params, warnings
+        warning: str | None = None
+        final_value: float | None
+        if raw_input is None:
+            final_value = None
+        else:
+            try:
+                numeric = float(raw_input)
+            except (TypeError, ValueError):
+                warning = f"{spec.label}: ignored non-numeric input."
+                final_value = None
+            else:
+                if numeric < spec.min_value:
+                    warning = f"{spec.label} raised to minimum {spec.min_value:g}."
+                    numeric = spec.min_value
+                final_value = numeric / spec.scale
+
+        if formula is not None:
+            with st.expander("breakdown", expanded=False):
+                _render_formula_block(formula)
+
+    return final_value, warning
 
 
 def render_input_editor(
     initial_params: dict[str, float | None],
     *,
     provenance: dict[str, ParamProvenance] | None = None,
+    formulas: dict[str, Formula | None] | None = None,
+    active_currency: str = CURRENCY_DEFAULT,
     source_fingerprint: str | None = None,
 ) -> dict[str, float | None]:
-    """Render the editable inputs table.
+    """Карточный редактор параметров калькулятора.
 
-    ``initial_params`` seeds the table on first render and whenever
-    ``source_fingerprint`` changes (e.g. a new SchemaSnapshot from the dialog).
-    User edits between reseeds are preserved.
+    Каждый параметр рендерится отдельной строкой (имя | редактируемое значение |
+    единица | source | confidence). Под строкой — `st.expander «как получено»`,
+    свёрнутый по умолчанию, если для параметра доступна раскладка формулы
+    (``formulas[key] is not None``).
 
-    ``provenance`` adds read-only Source / Confidence columns describing where
-    each seeded value came from. It is derived from the same document as
-    ``initial_params`` (constant per ``source_fingerprint``), so it never churns
-    the editor's identity between edits — only ``Value`` is editable.
+    ``active_currency`` подменяет ``USD`` (значение по умолчанию в ``INPUT_SPECS``)
+    на реальную валюту документа в отображаемой строке единицы.
+
+    ``initial_params`` пересевает виджеты при первом рендере и каждый раз, когда
+    ``source_fingerprint`` меняется (новая SchemaSnapshot из диалога). Между
+    пересевами правки пользователя сохраняются — каждый виджет хранит своё
+    значение в `st.session_state` по ключу с версией.
     """
     if (
         _PARAMS_KEY not in st.session_state
@@ -667,52 +927,44 @@ def render_input_editor(
     if _EDITOR_VERSION_KEY not in st.session_state:
         st.session_state[_EDITOR_VERSION_KEY] = 0
 
-    cols = st.columns([1, 1, 4])
-    with cols[0]:
-        if st.button("Reload from dialog", key="ui_calc_reload"):
-            st.session_state[_PARAMS_KEY] = dict(initial_params)
-            st.session_state[_EDITOR_VERSION_KEY] += 1
-            st.rerun()
-    with cols[1]:
-        if st.button("Clear all", key="ui_calc_clear"):
-            st.session_state[_PARAMS_KEY] = empty_params()
-            st.session_state[_EDITOR_VERSION_KEY] += 1
-            st.rerun()
-
-    edited = st.data_editor(
-        pd.DataFrame(_input_rows(st.session_state[_PARAMS_KEY], provenance)),
-        key=f"ui_calc_editor_{st.session_state[_EDITOR_VERSION_KEY]}",
-        use_container_width=True,
-        hide_index=True,
-        disabled=["Group", "Variable", "Confidence", "Source", "Unit", "Description", "key"],
-        column_order=["Group", "Variable", "Value", "Confidence", "Source", "Unit", "Description"],
-        column_config={
-            "Value": st.column_config.NumberColumn("Value", step=0.1, format="%.4g"),
-            "Confidence": st.column_config.TextColumn(
-                "Confidence",
-                width="small",
-                help=(
-                    "Confidence of the value gathered by the dialog / search. "
-                    "Empty for values entered manually here."
-                ),
-            ),
-            "Source": st.column_config.LinkColumn(
-                "Source",
-                width="small",
-                help=(
-                    "Source URL for the value (click to open). Empty for values "
-                    "provided in the dialog or typed here manually."
-                ),
-            ),
-            "Group": st.column_config.TextColumn("Group", width="small"),
-            "Variable": st.column_config.TextColumn("Variable", width="medium"),
-            "Unit": st.column_config.TextColumn("Unit", width="medium"),
-            "Description": st.column_config.TextColumn("Description", width="large"),
-            "key": None,
-        },
+    # Скрываем +/- степперы у `st.number_input`. CSS-инъекция один раз на
+    # рендер всей вкладки; data-testid у этих кнопок стабилен в Streamlit 1.30+.
+    st.markdown(
+        """
+        <style>
+        [data-testid="stNumberInputStepUp"],
+        [data-testid="stNumberInputStepDown"] { display: none !important; }
+        </style>
+        """,
+        unsafe_allow_html=True,
     )
 
-    params, warnings = _params_from_rows(edited)
+    version = st.session_state[_EDITOR_VERSION_KEY]
+    seed = st.session_state[_PARAMS_KEY]
+    prov_map = provenance or {}
+    formula_map = formulas or {}
+
+    groups: dict[str, list[InputSpec]] = {}
+    for spec in INPUT_SPECS:
+        groups.setdefault(spec.group, []).append(spec)
+
+    params: dict[str, float | None] = {}
+    warnings: list[str] = []
+    for group_name, specs in groups.items():
+        st.markdown(f"##### {group_name}")
+        for spec in specs:
+            value, warning = _render_input_row(
+                spec,
+                seed.get(spec.key),
+                prov_map.get(spec.key, _EMPTY_PROVENANCE),
+                formula_map.get(spec.key),
+                version=version,
+                active_currency=active_currency,
+            )
+            params[spec.key] = value
+            if warning:
+                warnings.append(warning)
+
     for message in warnings:
         st.warning(message)
 
@@ -724,6 +976,26 @@ def render_input_editor(
             "Forcing starting subscribers to 0 for the calculation."
         )
         params["units_per_month_initial"] = 0.0
+
+    # Сохраняем актуальные значения, чтобы при следующем rerun без смены
+    # fingerprint виджеты пересевались уже от текущего, а не от исходного seed.
+    st.session_state[_PARAMS_KEY] = dict(params)
+
+    # Кнопки управления сидят внизу: после редактирования всех карточек
+    # пользователь видит «Reload from dialog» / «Clear all» прямо под последней
+    # строкой — не надо скроллить вверх.
+    st.markdown("")
+    cols = st.columns([1, 1, 4])
+    with cols[0]:
+        if st.button("Reload from dialog", key="ui_calc_reload"):
+            st.session_state[_PARAMS_KEY] = dict(initial_params)
+            st.session_state[_EDITOR_VERSION_KEY] += 1
+            st.rerun()
+    with cols[1]:
+        if st.button("Clear all", key="ui_calc_clear"):
+            st.session_state[_PARAMS_KEY] = empty_params()
+            st.session_state[_EDITOR_VERSION_KEY] += 1
+            st.rerun()
 
     return params
 

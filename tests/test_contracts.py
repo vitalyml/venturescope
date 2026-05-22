@@ -47,7 +47,7 @@ def test_parameter_currency_and_dates_validation() -> None:
         unit="money/unit",
         currency="USD",
         source=SourceType.USER,
-        confidence=0.95,
+        confidence="high",
         updated_at=datetime(2026, 5, 5, 10, 30, tzinfo=UTC),
         effective_period_start=date(2024, 1, 1),
         effective_period_end=date(2024, 12, 31),
@@ -68,7 +68,7 @@ def test_parameter_rejects_invalid_currency(currency: str) -> None:
 
 def test_parameter_confidence_still_validates() -> None:
     with pytest.raises(ValidationError):
-        Parameter(confidence=1.5)
+        Parameter(confidence=1.5)  # type: ignore[arg-type]  # умышленно невалидный float
 
 
 def test_parameter_statuses_include_unavailable_and_not_applicable() -> None:
@@ -82,7 +82,7 @@ def test_parameter_can_store_one_level_components() -> None:
         unit="money",
         currency="EUR",
         source=SourceType.CALCULATED,
-        confidence=0.74,
+        confidence="medium",
         aggregation=ParameterAggregation.SUM,
         components_aggregation_valid=True,
         components=[
@@ -91,14 +91,14 @@ def test_parameter_can_store_one_level_components() -> None:
                 label=AtomicParameter[str](
                     value="Renovation",
                     source=SourceType.USER,
-                    confidence=0.95,
+                    confidence="high",
                 ),
                 value=AtomicParameter[float](
                     value=30_000,
                     unit="money",
                     currency="EUR",
                     source=SourceType.USER,
-                    confidence=0.8,
+                    confidence="high",
                 ),
             ),
             ParameterComponent(
@@ -110,13 +110,13 @@ def test_parameter_can_store_one_level_components() -> None:
                     currency="EUR",
                     source=SourceType.WEB,
                     source_ref="vendor_quote:coffee_machine",
-                    confidence=0.72,
+                    confidence="medium",
                 ),
                 attributes={
                     "vendor": AtomicParameter[str | int | float | bool](
                         value="La Marzocco",
                         source=SourceType.WEB,
-                        confidence=0.7,
+                        confidence="medium",
                     )
                 },
             ),
@@ -190,7 +190,8 @@ def test_acquisition_patch_can_decompose_capex_parameter() -> None:
     assert [component.key for component in capex.components] == ["renovation", "furniture"]
     assert capex.components[0].label.value == "Renovation"
     assert capex.components[0].value.value == 30_000
-    assert capex.components[0].value.confidence == 0.8
+    # Контракт хранит метку: float 0.8 пробросился через _coerce_confidence_label.
+    assert capex.components[0].value.confidence == "high"
     assert result.new_document.schema_revision == 1
     assert result.new_document.input_revision == 1
 
@@ -427,8 +428,12 @@ def test_uncertainty_range_can_apply_semantic_bounds() -> None:
 
 
 def test_combine_confidences_returns_weakest_available_input_confidence() -> None:
-    assert combine_confidences([0.95, 0.70, None, 0.80]) == 0.70
+    # Возвращает метку: floats бакетируются по тем же порогам, что и в Pydantic-
+    # валидаторе (high≥0.75, medium≥0.45, иначе low). 0.70 ниже 0.75 → medium.
+    assert combine_confidences([0.95, 0.70, None, 0.80]) == "medium"
     assert combine_confidences([None, None]) is None
+    assert combine_confidences(["high", "high", "low"]) == "low"
+    assert combine_confidences(["high", "medium"]) == "medium"
 
 
 def test_acquisition_patch_creates_optional_customer_dynamics_section() -> None:
@@ -497,7 +502,7 @@ def test_subscription_recurring_computed_models_store_bounded_result() -> None:
                 unit="money/month",
                 currency="USD",
                 source="USER",
-                confidence=0.9,
+                confidence="high",
                 status="FOUND",
                 has_components=False,
                 range_source=UncertaintyRangeSource.CONFIDENCE_POLICY,

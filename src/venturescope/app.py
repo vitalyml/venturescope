@@ -1312,11 +1312,13 @@ def main() -> None:
     has_user_messages = any(msg.role == "user" for msg in history.messages)
 
     chat_tab: Any
+    data_tab: Any | None
     calculator_tab: Any | None
     if has_user_messages:
-        chat_tab, calculator_tab = st.tabs(["Chat", "Calculator"])
+        chat_tab, data_tab, calculator_tab = st.tabs(["Chat", "Data", "Calculator"])
     else:
         chat_tab = st.container()
+        data_tab = None
         calculator_tab = None
 
     with chat_tab:
@@ -1529,6 +1531,12 @@ def main() -> None:
                 if prompt:
                     _queue_prompt(prompt)
                     st.rerun()
+
+    if data_tab is not None:
+        with data_tab:
+            from venturescope.ui import render_data_panel
+
+            render_data_panel(manager=manager, conversation_id=conv_id)
 
     if calculator_tab is not None:
         with calculator_tab:
