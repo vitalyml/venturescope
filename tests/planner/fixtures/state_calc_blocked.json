@@ -558,9 +558,8 @@
       ]
     },
     "revenue_streams[0].variable_cost_per_unit": {
-      "mode": "percent_of_reference_plus_sum",
+      "mode": "component_sum",
       "output_unit": "money/subscriber/month",
-      "reference_path": "revenue_streams[0].price_per_unit",
       "source_preference": [
         "WEB",
         "USER"

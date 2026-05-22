@@ -160,6 +160,19 @@ INPUT_SPECS: list[InputSpec] = [
         currency=CURRENCY_DEFAULT,
         description="Accounting, payment admin, insurance.",
     ),
+    InputSpec(
+        key="fixed_serving_cost_monthly",
+        group="Monthly OPEX",
+        label="Fixed serving cost",
+        unit="USD / month",
+        confidence="high",
+        currency=CURRENCY_DEFAULT,
+        description=(
+            "Baseline infra to run the service (cloud minimum, monitoring, base "
+            "licenses). Does NOT scale with subscribers — per-user costs go to "
+            "Variable cost / subscriber."
+        ),
+    ),
     # ── Capital and timing ─────────────────────────────────────────
     InputSpec(
         key="capex_initial",
@@ -366,6 +379,7 @@ def _params_by_key(doc: BusinessDocument | None) -> dict[str, Parameter[Any] | N
         "opex_rent_utilities_monthly": core.opex_rent_utilities_monthly,
         "opex_marketing_monthly": core.opex_marketing_monthly,
         "opex_other_monthly": core.opex_other_monthly,
+        "fixed_serving_cost_monthly": core.fixed_serving_cost_monthly,
         "capex_initial": core.capex_initial,
         "founding_capital": core.founding_capital,
         "launch_horizon_months": core.launch_horizon_months,
@@ -512,6 +526,7 @@ _UNIT_BY_KEY: dict[str, str] = {
     "opex_rent_utilities_monthly": "money/month",
     "opex_marketing_monthly": "money/month",
     "opex_other_monthly": "money/month",
+    "fixed_serving_cost_monthly": "money/month",
     "price_per_unit": "money/month",
     "variable_cost_per_unit": "money/subscriber/month",
     "acquisition_cost_per_customer": "money/subscriber",
@@ -623,6 +638,9 @@ def build_document(params: dict[str, float]) -> BusinessDocument:
             ),
             opex_other_monthly=_param_from_spec(
                 _spec_by_key("opex_other_monthly"), p["opex_other_monthly"]
+            ),
+            fixed_serving_cost_monthly=_param_from_spec(
+                _spec_by_key("fixed_serving_cost_monthly"), p["fixed_serving_cost_monthly"]
             ),
             effective_tax_rate=_param_from_spec(
                 _spec_by_key("effective_tax_rate"), p["effective_tax_rate"]

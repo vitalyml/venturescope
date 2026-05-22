@@ -240,7 +240,7 @@ def component_prompt_context(
     if component is None:
         return None
     unit = f", unit={component.unit}" if component.unit else ""
-    return f"{component.label} component (value_kind={component.value_kind}{unit})"
+    return f"{component.label} component{unit}"
 
 
 def _prioritized_paths(
@@ -371,26 +371,8 @@ def _component_payload(
         "status": _status_for(confidence_label),
         "notes": evidence.note,
     }
-    if monetary_target and component.value_kind != "percent" and expected_currency is not None:
+    if monetary_target and expected_currency is not None:
         value_payload["currency"] = expected_currency
-
-    # Метаданные компонента (value_kind, weight) — синтетика «DEFAULT»; ставим
-    # ``high`` как нейтральную метку (раньше тут было 1.0).
-    attributes: dict[str, Any] = {
-        "value_kind": {
-            "value": component.value_kind,
-            "source": "DEFAULT",
-            "confidence": "high",
-            "status": "FOUND",
-        }
-    }
-    if component.weight is not None:
-        attributes["weight"] = {
-            "value": component.weight,
-            "source": "DEFAULT",
-            "confidence": "high",
-            "status": "FOUND",
-        }
 
     return {
         "key": component.key,
@@ -401,7 +383,7 @@ def _component_payload(
             "status": "FOUND",
         },
         "value": value_payload,
-        "attributes": attributes,
+        "attributes": {},
     }
 
 
@@ -426,15 +408,6 @@ def _compose_payload_if_ready(
     if recipe.mode == "component_sum":
         value = _sum_components(recipe, component_map)
         aggregation = ParameterAggregation.SUM.value
-    elif recipe.mode == "percent_of_reference_plus_sum":
-        reference = _leaf_value(schema_dict, recipe.reference_path or "")
-        if reference is None:
-            return None
-        value = _sum_percent_and_money_components(recipe, component_map, reference)
-        aggregation = ParameterAggregation.SUM.value
-    elif recipe.mode == "weighted_average":
-        value = _weighted_average(recipe, component_map)
-        aggregation = ParameterAggregation.WEIGHTED_AVERAGE.value
     else:
         return None
 
@@ -487,51 +460,6 @@ def _sum_components(
             return None
         total += value
     return total
-
-
-def _sum_percent_and_money_components(
-    recipe: FieldAcquisition,
-    component_map: Mapping[str, Mapping[str, Any]],
-    reference: float,
-) -> float | None:
-    total = 0.0
-    for component in recipe.components:
-        if component.optional and component.key not in component_map:
-            continue
-        raw_value = _component_float(component_map.get(component.key))
-        if raw_value is None:
-            return None
-        if component.value_kind == "percent":
-            total += reference * _normalize_percent(raw_value)
-        else:
-            total += raw_value
-    return total
-
-
-def _weighted_average(
-    recipe: FieldAcquisition,
-    component_map: Mapping[str, Mapping[str, Any]],
-) -> float | None:
-    weighted_total = 0.0
-    total_weight = 0.0
-    equal_weight = 1.0 / max(len(recipe.components), 1)
-    for component in recipe.components:
-        if component.optional and component.key not in component_map:
-            continue
-        value = _component_float(component_map.get(component.key))
-        if value is None:
-            return None
-        weight = component.weight if component.weight is not None else equal_weight
-        weighted_total += value * weight
-        total_weight += weight
-    if total_weight == 0:
-        return None
-    return weighted_total / total_weight
-
-
-def _normalize_percent(value: float) -> float:
-    # Percent components are stored as 0-100 values by observer extraction rules.
-    return value / 100.0
 
 
 def _component_float(component_payload: Mapping[str, Any] | None) -> float | None:

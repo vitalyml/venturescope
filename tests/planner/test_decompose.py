@@ -47,12 +47,11 @@ def test_parent_source_preference_wins_when_component_unset() -> None:
 
 
 def test_build_dynamic_recipes_propagates_static_parent_metadata() -> None:
-    """Static profile metadata (mode/reference_path/output_unit/source_preference)
-    flows from JSON-style parent into the dynamic recipe."""
+    """Static profile metadata (mode/output_unit/source_preference) flows from
+    JSON-style parent into the dynamic recipe."""
     static_fa = {
         "revenue_streams[0].variable_cost_per_unit": {
-            "mode": "percent_of_reference_plus_sum",
-            "reference_path": "revenue_streams[0].price_per_unit",
+            "mode": "component_sum",
             "output_unit": "money/subscriber/month",
             "source_preference": ["WEB", "USER"],
         }
@@ -65,8 +64,7 @@ def test_build_dynamic_recipes_propagates_static_parent_metadata() -> None:
     }
     recipes = build_dynamic_recipes(specs, static_fa)
     recipe = recipes["revenue_streams[0].variable_cost_per_unit"]
-    assert recipe.mode == "percent_of_reference_plus_sum"
-    assert recipe.reference_path == "revenue_streams[0].price_per_unit"
+    assert recipe.mode == "component_sum"
     assert recipe.output_unit == "money/subscriber/month"
     assert recipe.source_preference == [SourceType.WEB, SourceType.USER]
     # Components inherit parent preference (their own is None).

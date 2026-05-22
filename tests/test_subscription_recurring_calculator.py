@@ -667,6 +667,7 @@ def _document() -> BusinessDocument:
         unit="money/month",
         components=True,
     )
+    document.core.fixed_serving_cost_monthly = _money(0.0, unit="money/month")
     document.core.founding_capital = _money(10_000.0, unit="money")
     document.core.capex_initial = _money(0.0, unit="money", components=False)
     document.core.effective_tax_rate = _rate(20.0)

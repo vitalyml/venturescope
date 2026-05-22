@@ -39,7 +39,7 @@
       "source_preference": ["WEB", "USER"]
     },
     "customer_dynamics.acquisition_cost_per_customer": {
-      "mode": "weighted_average",
+      "mode": "direct",
       "output_unit": "money/customer",
       "source_preference": ["WEB", "USER"]
     },

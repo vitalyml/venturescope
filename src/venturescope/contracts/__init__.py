@@ -42,7 +42,6 @@ from venturescope.contracts.patches import (
 from venturescope.contracts.profiles import (
     AcquisitionComponent,
     AcquisitionMode,
-    ComponentValueKind,
     FieldAcquisition,
     FieldImpact,
     FieldPolicy,
@@ -68,7 +67,6 @@ __all__ = [
     "AcquisitionMode",
     "CalculationContext",
     "CalculatorRunStatus",
-    "ComponentValueKind",
     "ComputedMetrics",
     "ContributingSource",
     "CoreSchema",

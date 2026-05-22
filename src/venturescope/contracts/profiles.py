@@ -39,11 +39,7 @@ class FieldPolicy(BaseModel):
 AcquisitionMode = Literal[
     "direct",
     "component_sum",
-    "percent_of_reference_plus_sum",
-    "weighted_average",
 ]
-
-ComponentValueKind = Literal["money", "percent", "number"]
 
 DEFAULT_SOURCE_PREFERENCE: tuple[SourceType, ...] = (SourceType.WEB, SourceType.USER)
 
@@ -56,8 +52,6 @@ class AcquisitionComponent(BaseModel):
     query_template: str | None = None
     question_template: str | None = None
     optional: bool = False
-    value_kind: ComponentValueKind = "money"
-    weight: float | None = None
 
     @field_validator("key")
     @classmethod
@@ -67,19 +61,11 @@ class AcquisitionComponent(BaseModel):
             raise ValueError("acquisition component key must not be empty")
         return normalized
 
-    @field_validator("weight")
-    @classmethod
-    def validate_weight(cls, value: float | None) -> float | None:
-        if value is not None and value < 0:
-            raise ValueError("component weight must be non-negative")
-        return value
-
 
 class FieldAcquisition(BaseModel):
     mode: AcquisitionMode = "direct"
     components: list[AcquisitionComponent] = Field(default_factory=list)
     source_preference: list[SourceType] | None = None
-    reference_path: str | None = None
     output_unit: str | None = None
     allow_direct: bool = False
     show_market_benchmark: bool = False
@@ -93,12 +79,6 @@ class FieldAcquisition(BaseModel):
     surfaces the same evidence. Replaces the hardcoded
     ``_U_PLUS_REF_FIELDS`` set so each profile can declare its own U+ref subset
     in JSON rather than in Python."""
-
-    @model_validator(mode="after")
-    def validate_recipe(self) -> FieldAcquisition:
-        if self.mode == "percent_of_reference_plus_sum" and not self.reference_path:
-            raise ValueError("percent_of_reference_plus_sum requires reference_path")
-        return self
 
     def effective_source_preference(self, component: AcquisitionComponent) -> list[SourceType]:
         if component.source_preference is not None:
@@ -173,7 +153,6 @@ __all__ = [
     "DEFAULT_SOURCE_PREFERENCE",
     "AcquisitionComponent",
     "AcquisitionMode",
-    "ComponentValueKind",
     "FieldAcquisition",
     "FieldImpact",
     "FieldPolicy",

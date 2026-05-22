@@ -8,6 +8,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from venturescope.contracts import SourceType
+from venturescope.contracts.field_docs import field_doc_for
 from venturescope.contracts.profiles import AcquisitionComponent, FieldAcquisition
 from venturescope.llm.client import LLMClient
 from venturescope.llm.errors import LLMError, LLMInvalidOutputError, LLMTimeoutError
@@ -21,9 +22,14 @@ _SYSTEM = """\
 You break down a composite financial parameter into 2 or 3 meaningful sub-components.
 
 Rules:
-- Generate 2 or 3 components whose values sum to the total. Prefer 3 only when the
-  third component is clearly distinct and not a redundant rephrasing.
+- Every component MUST satisfy the field's definition exactly (see "Field definition"
+  in the user message). If a candidate cost does not fit that definition — for example,
+  if the field is per-unit and the cost is a fixed monthly overhead — exclude it. Do
+  not stretch the definition to fit a familiar cost category.
 - Make component names specific to the actual business described.
+- Generate 2 or 3 components. Prefer 3 only when the third component is clearly distinct
+  and not a redundant rephrasing. If fewer than 2 candidates truly fit the definition,
+  return an empty list rather than padding with stretched ones.
 - Include web_query only when the value could be found from public benchmarks or industry data. \
   Otherwise set it to null.
 - key must be snake_case, unique within the list.
@@ -47,11 +53,15 @@ def generate_decomposition(
     idea: BusinessIdea,
     llm: LLMClient,
 ) -> list[dict[str, Any]]:
+    field_definition = field_doc_for(field_path)
     user = (
         f"Business: {idea.description}\n"
         f"Location: {idea.location}, Currency: {idea.currency}\n\n"
-        f"Decompose this monthly cost parameter into sub-components: {field_path}\n"
-        "Each component value will be asked separately (user can answer 0 if not applicable)."
+        f"Field path: {field_path}\n"
+        f"Field definition: {field_definition}\n\n"
+        "Decompose this parameter into sub-components that strictly satisfy the "
+        "field definition above. Each component value will be asked separately "
+        "(user can answer 0 if not applicable)."
     )
     try:
         result = llm.structured(_SYSTEM, user, schema=_DecompositionPlan, temperature=0.0)
@@ -67,7 +77,6 @@ def recipe_from_decomposition(
     specs: list[dict[str, Any]],
     *,
     mode: str = "component_sum",
-    reference_path: str | None = None,
     output_unit: str = "money/month",
     source_preference: list[SourceType] | None = None,
 ) -> FieldAcquisition | None:
@@ -89,7 +98,6 @@ def recipe_from_decomposition(
                 unit=output_unit,
                 query_template=web_query,
                 question_template=(f"How much per month for {label}? Enter 0 if not applicable."),
-                value_kind="money",
                 optional=False,
             )
         )
@@ -98,7 +106,6 @@ def recipe_from_decomposition(
     return FieldAcquisition(
         mode=mode,  # type: ignore[arg-type]
         components=components,
-        reference_path=reference_path,
         output_unit=output_unit,
         source_preference=source_preference,
     )
@@ -109,8 +116,8 @@ def build_dynamic_recipes(
     static_field_acquisition: Mapping[str, Any] | None = None,
 ) -> dict[str, FieldAcquisition]:
     """Combine LLM-generated component lists with the static parent metadata
-    declared in the profile JSON (mode, reference_path, output_unit,
-    source_preference). Paths without a static parent fall back to defaults.
+    declared in the profile JSON (mode, output_unit, source_preference). Paths
+    without a static parent fall back to defaults.
     """
     result: dict[str, FieldAcquisition] = {}
     static = static_field_acquisition or {}
@@ -120,12 +127,10 @@ def build_dynamic_recipes(
         parent = static.get(field_path) or {}
         if isinstance(parent, FieldAcquisition):
             mode = parent.mode
-            reference_path = parent.reference_path
             output_unit = parent.output_unit or "money/month"
             source_preference = parent.source_preference
         else:
             mode = parent.get("mode", "component_sum")
-            reference_path = parent.get("reference_path")
             output_unit = parent.get("output_unit", "money/month")
             raw_pref = parent.get("source_preference")
             source_preference = (
@@ -134,7 +139,6 @@ def build_dynamic_recipes(
         recipe = recipe_from_decomposition(
             specs,
             mode=mode,
-            reference_path=reference_path,
             output_unit=output_unit,
             source_preference=source_preference,
         )
