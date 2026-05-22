@@ -712,12 +712,16 @@ def _format_source_cell(prov: ParamProvenance) -> str:
     """Markdown для колонки «Source» в строке параметра.
 
     Приоритет:
-    1. Если есть http(s)-URL — кликабельная ссылка ``[🔗 link](url)``.
-    2. Если URL нет, но известен ``SourceType`` (например, USER / CALCULATED /
-       DEFAULT) — выводим его в lowercase: ``user``, ``calculated`` и т.д.
-    3. Иначе — em-dash placeholder.
+    1. ``USER`` + сохранённый web-URL → ``user · [🔗 link](url)``. Пользователь
+       подтвердил значение, ранее найденное web-поиском — показываем оба факта.
+    2. Есть http(s)-URL — кликабельная ссылка ``[🔗 link](url)``.
+    3. URL нет, но известен ``SourceType`` (``USER`` / ``CALCULATED`` /
+       ``DEFAULT``) — выводим его в lowercase: ``user``, ``calculated`` и т.д.
+    4. Иначе — em-dash placeholder.
     """
     url = _source_url(prov)
+    if prov.source == "USER" and url:
+        return f"user · [🔗 link]({url})"
     if url:
         return f"[🔗 link]({url})"
     if prov.source:
