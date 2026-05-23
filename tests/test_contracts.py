@@ -13,6 +13,8 @@ from venturescope.contracts import (
     CalculationContext,
     CalculatorRunStatus,
     FieldPatch,
+    Formula,
+    FormulaComponent,
     Parameter,
     ParameterAggregation,
     ParameterComponent,
@@ -130,6 +132,130 @@ def test_parameter_can_store_one_level_components() -> None:
     assert parameter.components[0].value.source == SourceType.USER
     assert parameter.components[1].attributes["vendor"].value == "La Marzocco"
     assert not hasattr(parameter.components[0].value, "components")
+
+
+def test_atomic_parameter_can_carry_level_2_formula() -> None:
+    """ADR-0006: direct-поле, посчитанное search-агентом через ``compute``,
+    сохраняет формулу + переменные с источниками."""
+    parameter = Parameter[float](
+        value=2000.0,
+        unit="EUR/month",
+        currency="EUR",
+        source=SourceType.WEB,
+        confidence="medium",
+        formula=Formula(
+            expression="area_sqm * price_per_sqm",
+            components=[
+                FormulaComponent(
+                    label="area_sqm",
+                    value=80.0,
+                    unit="m^2",
+                    source_url="https://example-coworking.de/berlin",
+                    confidence="high",
+                ),
+                FormulaComponent(
+                    label="price_per_sqm",
+                    value=25.0,
+                    unit="EUR/m^2/month",
+                    source_url="https://example-realty.de/berlin",
+                    source_refs=["https://example-realty.de/berlin"],
+                    confidence="medium",
+                    note="office grade B, Mitte",
+                ),
+            ],
+        ),
+    )
+
+    assert parameter.formula is not None
+    assert parameter.formula.expression == "area_sqm * price_per_sqm"
+    assert parameter.formula.components[0].value == 80.0
+    assert parameter.formula.components[1].confidence == "medium"
+    dumped = parameter.model_dump(mode="json")
+    assert dumped["formula"]["components"][1]["note"] == "office grade B, Mitte"
+
+
+def test_parameter_rejects_both_formula_and_components() -> None:
+    """ADR-0006 §C: validator запрещает одновременное наличие Level-1 SUM-разбивки
+    и Level-2 формулы — это два разных способа собрать число."""
+    with pytest.raises(ValidationError, match="formula"):
+        Parameter[float](
+            value=2000.0,
+            aggregation=ParameterAggregation.SUM,
+            components=[
+                ParameterComponent(
+                    key="x",
+                    value=AtomicParameter[float](value=2000.0, unit="EUR", source=SourceType.USER),
+                )
+            ],
+            formula=Formula(expression="x", components=[FormulaComponent(label="x", value=2000.0)]),
+        )
+
+
+def test_parameter_rejects_formula_with_aggregation_only() -> None:
+    """Aggregation без components всё равно считается Level-1 веткой —
+    нельзя совмещать с Level-2 формулой."""
+    with pytest.raises(ValidationError, match="formula"):
+        Parameter[float](
+            value=2000.0,
+            aggregation=ParameterAggregation.SUM,
+            formula=Formula(expression="x", components=[FormulaComponent(label="x", value=2000.0)]),
+        )
+
+
+def test_parameter_formula_alone_is_valid() -> None:
+    """Direct-поле с формулой и без components — валидно (rent case)."""
+    parameter = Parameter[float](
+        value=2000.0,
+        unit="EUR/month",
+        formula=Formula(expression="x", components=[FormulaComponent(label="x", value=2000.0)]),
+    )
+    assert parameter.formula is not None
+    assert parameter.components == []
+    assert parameter.aggregation is None
+
+
+def test_parameter_components_without_formula_is_valid() -> None:
+    """Level-1 SUM без Level-2 формулы — текущее поведение, не сломалось."""
+    parameter = Parameter[float](
+        value=100.0,
+        aggregation=ParameterAggregation.SUM,
+        components=[
+            ParameterComponent(
+                key="x", value=AtomicParameter[float](value=100.0, source=SourceType.USER)
+            )
+        ],
+    )
+    assert parameter.formula is None
+
+
+def test_component_value_can_carry_level_2_formula() -> None:
+    """ADR-0006: Level-2 формула живёт на ``AtomicParameter`` (база),
+    поэтому ``ParameterComponent.value`` (AtomicParameter[float]) тоже получает её."""
+    component = ParameterComponent(
+        key="equipment",
+        value=AtomicParameter[float](
+            value=4500.0,
+            unit="EUR",
+            source=SourceType.CALCULATED,
+            formula=Formula(
+                expression="price_per_laptop * team_size",
+                components=[
+                    FormulaComponent(label="price_per_laptop", value=1500.0, unit="EUR"),
+                    FormulaComponent(label="team_size", value=3, unit="people"),
+                ],
+            ),
+        ),
+    )
+    assert component.value.formula is not None
+    assert component.value.formula.components[0].value == 1500.0
+
+
+def test_atomic_parameter_formula_defaults_to_none() -> None:
+    """Existing snapshots без ``formula`` остаются валидными — Pydantic ставит ``None``."""
+    atom = AtomicParameter[float](value=10.0, source=SourceType.USER)
+    assert atom.formula is None
+    assert "formula" in atom.model_dump()
+    assert atom.model_dump()["formula"] is None
 
 
 def test_acquisition_patch_can_decompose_capex_parameter() -> None:

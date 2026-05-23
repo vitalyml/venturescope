@@ -76,6 +76,28 @@ def test_build_dynamic_recipes_propagates_static_parent_metadata() -> None:
         ]
 
 
+def test_decomposition_plan_accepts_empty_components() -> None:
+    """ADR-0006 §D: LLM может ответить пустым списком — это валидный ответ
+    «декомпозиция не нужна»."""
+    from venturescope.planner.decompose import _DecompositionPlan
+
+    plan = _DecompositionPlan.model_validate({"components": []})
+    assert plan.components == []
+
+
+def test_build_dynamic_recipes_skips_empty_specs() -> None:
+    """Пустой specs → recipe не создаётся, поле падает в direct."""
+    static_fa = {
+        "core.capex_initial": {
+            "mode": "component_sum",
+            "output_unit": "money",
+            "source_preference": ["WEB"],
+        }
+    }
+    recipes = build_dynamic_recipes({"core.capex_initial": []}, static_fa)
+    assert recipes == {}
+
+
 def test_proactive_decompositions_is_lazy_one_llm_call_per_tick(
     monkeypatch: Any,
 ) -> None:
@@ -101,7 +123,13 @@ def test_proactive_decompositions_is_lazy_one_llm_call_per_tick(
 
     call_log: list[str] = []
 
-    def fake_generate(path: str, _idea: Any, _llm: Any) -> list[dict[str, Any]]:
+    def fake_generate(
+        path: str,
+        _idea: Any,
+        _llm: Any,
+        *,
+        output_unit: str | None = None,
+    ) -> list[dict[str, Any]]:
         call_log.append(path)
         return [
             {"key": "a", "label": "Component A", "web_query": None},

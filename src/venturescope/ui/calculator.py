@@ -20,6 +20,8 @@ from venturescope.contracts import (
     ConfidenceLabel,
     CoreSchema,
     CustomerDynamics,
+    Formula,
+    FormulaComponent,
     Parameter,
     ParameterAggregation,
     ParameterComponent,
@@ -257,31 +259,8 @@ class ParamProvenance:
 _EMPTY_PROVENANCE = ParamProvenance()
 
 
-@dataclass(frozen=True)
-class FormulaComponent:
-    """Один компонент в раскладке формулы под параметром.
-
-    ``label`` — лаконичное имя переменной для подстановки в формулу (как правило
-    ``ParameterComponent.key``, например ``fb_ads`` или ``stripe.com``).
-    """
-
-    label: str
-    value: float | None
-    unit: str | None
-    source_url: str | None
-
-
-@dataclass(frozen=True)
-class Formula:
-    """Plain-text формула с разложением по компонентам.
-
-    Рендерится под строкой параметра в `st.expander «как получено»`.
-    ``expression`` — самодостаточная текстовая запись, ``components`` —
-    значения и источники каждой переменной.
-    """
-
-    expression: str
-    components: tuple[FormulaComponent, ...]
+# ``Formula`` / ``FormulaComponent`` (ADR-0006 §B): подняты в ``contracts/``,
+# чтобы лежать в снапшотах. Тот же shape, что был тут локальным dataclass-ом.
 
 
 def _component_label(component: ParameterComponent) -> str:
@@ -323,32 +302,40 @@ _AGGREGATION_WRAPPER: dict[ParameterAggregation, str] = {
 
 
 def _formula_from_parameter(key: str, param: Parameter[Any] | None) -> Formula | None:
-    """Построить раскладку формулы из ``Parameter.components`` + ``aggregation``.
+    """Построить раскладку формулы из параметра.
 
-    Покрывает два случая, оба из web-поиска:
-    - SUM-агрегат (например ``opex_marketing_monthly``): компоненты — слагаемые.
-    - AVERAGE (например ``acquisition_cost_per_customer``): компоненты —
-      источники, по которым считалось среднее.
-
-    Возвращает ``None``, если параметра нет, либо компонентов меньше двух,
-    либо ``aggregation`` не задан — раскладывать тут нечего.
+    Три случая (ADR-0006):
+    - **Level 1 SUM/AVERAGE**: компоненты + aggregation. Слагаемые/источники
+      рендерятся плоско; если у компонента есть собственная Level-2 формула
+      (``c.value.formula``), она прицепляется как ``sub_formula`` и раскрывается
+      в UI отдельным блоком.
+    - **Level 2 на direct-поле**: компонентов нет, но ``param.formula`` заполнен
+      (например, ``rent = area × price/m²`` от search-агента). Берём формулу
+      напрямую как раскладку поля.
+    - **Атом без формулы**: ничего раскладывать — возвращаем ``None``.
     """
     if param is None or param.value is None:
         return None
+
+    if param.formula is not None:
+        # Level-2 на direct-поле: формула уже готова, её и показываем.
+        return param.formula
+
     if not param.components or param.aggregation is None:
         return None
     if len(param.components) < 2:
         return None
 
-    components = tuple(
+    components = [
         FormulaComponent(
             label=_component_label(c),
             value=c.value.value if c.value else None,
             unit=c.value.unit if c.value else None,
             source_url=_component_source_url(c),
+            sub_formula=c.value.formula if c.value else None,
         )
         for c in param.components
-    )
+    ]
     separator = _AGGREGATION_OPERATORS.get(param.aggregation, " + ")
     body = separator.join(c.label for c in components)
     wrapper = _AGGREGATION_WRAPPER.get(param.aggregation)
@@ -798,15 +785,27 @@ def _format_component_value(value: float | None, unit: str | None) -> str:
     return f"{body} {unit}" if unit else body
 
 
-def _render_formula_block(formula: Formula) -> None:
-    """Содержимое экспандера «как получено» — формула + значения компонентов."""
-    st.markdown(f"`{formula.expression}`")
+def _render_formula_block(formula: Formula, *, depth: int = 0) -> None:
+    """Содержимое экспандера «как получено» — формула + значения компонентов.
+
+    ADR-0006: если у компонента есть собственная ``sub_formula`` (Level-2
+    внутри Level-1, например ``equipment = price_per_laptop × team_size``),
+    она рендерится с отступом сразу под строкой компонента.
+    ``depth`` ограничивает вложенность визуально (формул глубже двух уровней
+    в текущей системе не бывает, но защита от регресса дешёвая).
+    """
+    indent = "    " * depth  # markdown-визуальный отступ для вложенных формул
+    st.markdown(f"{indent}`{formula.expression}`")
     for component in formula.components:
         value_text = _format_component_value(component.value, component.unit)
         if component.source_url:
-            st.markdown(f"- `{component.label}` = {value_text} · [🔗 link]({component.source_url})")
+            st.markdown(
+                f"{indent}- `{component.label}` = {value_text} · [🔗 link]({component.source_url})"
+            )
         else:
-            st.markdown(f"- `{component.label}` = {value_text}")
+            st.markdown(f"{indent}- `{component.label}` = {value_text}")
+        if component.sub_formula is not None and depth < 2:
+            _render_formula_block(component.sub_formula, depth=depth + 1)
 
 
 _CAPTION_STYLE = (

@@ -19,22 +19,41 @@ from .schema import BusinessIdea
 log = get_logger(__name__)
 
 _SYSTEM = """\
-You break down a composite financial parameter into 2 or 3 meaningful sub-components.
+You decide whether a composite financial parameter benefits from being broken down
+into sub-components for SEPARATE collection, and if so propose 2-3 such components.
 
-Rules:
+Decomposition is a tool for CLARIFYING numbers that are hard to estimate directly
+but easy to assemble from concrete business sub-categories. It is NOT a default
+shape to fit every field into.
+
+When to return an EMPTY list (no decomposition):
+- A direct web-search benchmark for this field is reliable in the given location and
+  industry (e.g. a single well-defined market figure exists).
+- The field is naturally a single number a user/owner already knows.
+- You cannot identify 2-3 distinct sub-categories that are themselves verifiable.
+- The natural breakdown is arithmetic over OTHER parameters (e.g. office rent as
+  area × price/m², or fully-loaded salary as gross × (1 + payroll_tax)). That kind
+  of derivation belongs INSIDE one component as a formula, not as a Level-1 split.
+  Return an empty list and let the search agent handle the formula itself.
+
+When you DO propose components, follow these rules:
 - Every component MUST satisfy the field's definition exactly (see "Field definition"
-  in the user message). If a candidate cost does not fit that definition — for example,
-  if the field is per-unit and the cost is a fixed monthly overhead — exclude it. Do
-  not stretch the definition to fit a familiar cost category.
-- Make component names specific to the actual business described.
-- Generate 2 or 3 components. Prefer 3 only when the third component is clearly distinct
-  and not a redundant rephrasing. If fewer than 2 candidates truly fit the definition,
-  return an empty list rather than padding with stretched ones.
-- Include web_query only when the value could be found from public benchmarks or industry data. \
-  Otherwise set it to null.
+  in the user message). Excluding a candidate is always preferable to stretching the
+  definition to fit a familiar cost category.
+- Every component MUST be denominated in the SAME unit as the aggregate
+  (see "Output unit" in the user message). Do NOT mix percentages with absolute
+  amounts, or per-unit with per-month. If you naturally think of a component as
+  "X% of price", convert your mental model so the component value is the resulting
+  absolute amount — or omit it.
+- Component names must be specific to the actual business described.
+- Prefer 2 components; use 3 only when the third is clearly distinct and not a
+  redundant rephrasing.
+- Include web_query only when the component value could be found from public
+  benchmarks or industry data. Otherwise set it to null.
 - key must be snake_case, unique within the list.
 
 Return JSON matching: {"components": [{"key": "...", "label": "...", "web_query": "... or null"}]}
+An empty components array is a valid answer when no decomposition adds value.
 """
 
 
@@ -45,23 +64,41 @@ class _ComponentSpec(BaseModel):
 
 
 class _DecompositionPlan(BaseModel):
-    components: list[_ComponentSpec] = Field(min_length=2, max_length=3)
+    # ADR-0006 §D: allow empty list. LLM решает per-context, нужна ли декомпозиция;
+    # пустой ответ → поле падает в direct-режим, search-agent работает с ним
+    # как с атомарным значением (и опционально применяет Level-2 формулу через compute).
+    components: list[_ComponentSpec] = Field(
+        default_factory=list,
+        max_length=3,
+        description=(
+            "0-3 sub-components for separate collection. Empty list means "
+            "direct estimation is preferred over decomposition."
+        ),
+    )
 
 
 def generate_decomposition(
     field_path: str,
     idea: BusinessIdea,
     llm: LLMClient,
+    *,
+    output_unit: str | None = None,
 ) -> list[dict[str, Any]]:
     field_definition = field_doc_for(field_path)
+    unit_line = (
+        f"Output unit (each component must be in this unit): {output_unit}\n\n"
+        if output_unit
+        else "\n"
+    )
     user = (
         f"Business: {idea.description}\n"
         f"Location: {idea.location}, Currency: {idea.currency}\n\n"
         f"Field path: {field_path}\n"
-        f"Field definition: {field_definition}\n\n"
-        "Decompose this parameter into sub-components that strictly satisfy the "
-        "field definition above. Each component value will be asked separately "
-        "(user can answer 0 if not applicable)."
+        f"Field definition: {field_definition}\n"
+        f"{unit_line}"
+        "Decide whether decomposition adds value for this field in this business "
+        "context. Either return 2-3 sub-components in the output unit above, or "
+        "return an empty list when direct estimation is preferable (see system rules)."
     )
     try:
         result = llm.structured(_SYSTEM, user, schema=_DecompositionPlan, temperature=0.0)

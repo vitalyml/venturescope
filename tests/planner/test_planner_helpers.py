@@ -534,7 +534,7 @@ def test_acquisition_decision_blocked_calculator_without_recipe_triggers_decompo
     monkeypatch.setattr(
         planner_agent,
         "generate_decomposition",
-        lambda _path, _idea, _llm: [{"key": "part_a"}],
+        lambda _path, _idea, _llm, **_kw: [{"key": "part_a"}],
     )
     rebuilt = {"core.blocked.part_a": object()}
     monkeypatch.setattr(planner_agent, "build_dynamic_recipes", lambda _d, _s: rebuilt)
@@ -662,7 +662,7 @@ def test_acquisition_decision_preserves_event_emissions(
     monkeypatch.setattr(
         planner_agent,
         "generate_decomposition",
-        lambda _path, _idea, _llm: [],
+        lambda _path, _idea, _llm, **_kw: [],
     )
     monkeypatch.setattr(planner_agent, "_llm", lambda: object())
     monkeypatch.setattr(planner_agent, "iter_schema_leaves", lambda _s: [])

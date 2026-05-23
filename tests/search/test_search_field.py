@@ -21,6 +21,7 @@ from venturescope.llm.fake_client import FakeLLMClient
 from venturescope.llm.tools import ToolCall, ToolTurnResult
 from venturescope.planner.schema import BusinessIdea, FieldEvidence
 from venturescope.search import search_field
+from venturescope.search.agent import _build_formula_from_finish_args, _finish_to_evidence
 from venturescope.search.config import SearchSettings
 
 
@@ -367,3 +368,63 @@ class TestComputeToolRejectsBadFormula:
         assert telem.n_compute == 0
         assert telem.n_tool_calls == 2  # the bad compute + the finish
         assert telem.finish_reason == "finish"
+
+
+# ─── ADR-0006 §E: formula echoed in finish ────────────────────────────────────
+
+
+def test_build_formula_from_finish_args_none_when_no_formula() -> None:
+    assert _build_formula_from_finish_args({"value": 5.0}) is None
+    assert _build_formula_from_finish_args({"formula": None}) is None
+    assert _build_formula_from_finish_args({"formula": ""}) is None
+
+
+def test_build_formula_from_finish_args_wraps_compute_payload() -> None:
+    formula = _build_formula_from_finish_args(
+        {
+            "formula": "area * price_per_sqm",
+            "variables": [
+                {"name": "area", "value": 80, "unit": "m^2", "source_url": "https://a.com"},
+                {
+                    "name": "price_per_sqm",
+                    "value": 25.0,
+                    "unit": "EUR/m^2/month",
+                    "confidence": "medium",
+                    "note": "office grade B",
+                },
+            ],
+        }
+    )
+    assert formula is not None
+    assert formula.expression == "area * price_per_sqm"
+    assert [c.label for c in formula.components] == ["area", "price_per_sqm"]
+    assert formula.components[0].source_refs == ["https://a.com"]
+    assert formula.components[1].note == "office grade B"
+
+
+def test_finish_to_evidence_attaches_formula() -> None:
+    evidence = _finish_to_evidence(
+        {
+            "value": 2000.0,
+            "unit": "EUR/month",
+            "confidence": "medium",
+            "note": "area × price/m²",
+            "formula": "area * price_per_sqm",
+            "variables": [
+                {"name": "area", "value": 80},
+                {"name": "price_per_sqm", "value": 25.0},
+            ],
+        },
+        observations=[],
+    )
+    assert evidence.formula is not None
+    assert evidence.formula.expression == "area * price_per_sqm"
+    assert evidence.value == 2000.0
+
+
+def test_finish_to_evidence_no_formula_when_compute_unused() -> None:
+    evidence = _finish_to_evidence(
+        {"value": 5.0, "unit": "people", "confidence": "high", "note": "team"},
+        observations=[],
+    )
+    assert evidence.formula is None

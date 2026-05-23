@@ -339,6 +339,17 @@ def merge_evidence(
     payload["status"] = status.value
     payload["notes"] = evidence.note
 
+    # ADR-0006 §E: Level-2 formula for direct-fields (rent case). Кладём только
+    # когда не пишем components+aggregation ниже — Parameter validator запрещает
+    # одновременное наличие формулы и SUM-разбивки. В average-кейсе компоненты
+    # обязательны → формулу не сохраняем (там её и нет — это среднее, не формула).
+    if evidence.formula is not None and evidence.aggregation != "average":
+        payload["formula"] = evidence.formula.model_dump(mode="json")
+    elif "formula" in payload:
+        # USER-confirm не должен оставлять stale formula из предыдущего web-поиска
+        # на leaf (мы не пересчитываем формулу при user-edit).
+        payload["formula"] = None
+
     # Раскладка усреднённого значения: если значение получено как среднее по
     # нескольким источникам — пишем компоненты, чтобы UI калькулятора показывал
     # «как получено: cac = avg(stripe, baremetrics, profitwell)» с источниками.

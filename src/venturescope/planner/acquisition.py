@@ -373,6 +373,11 @@ def _component_payload(
     }
     if monetary_target and expected_currency is not None:
         value_payload["currency"] = expected_currency
+    # ADR-0006 §E: Level-2 formula travels from search-agent → FieldEvidence →
+    # AtomicParameter.formula. ``model_dump`` so apply_schema_patch accepts the
+    # whole component as plain JSON.
+    if evidence.formula is not None:
+        value_payload["formula"] = evidence.formula.model_dump(mode="json")
 
     return {
         "key": component.key,

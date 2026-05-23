@@ -6,7 +6,7 @@ from datetime import date, datetime
 from enum import Enum
 from typing import Generic, Literal, TypeVar
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 ConfidenceLabel = Literal["low", "medium", "high"]
 """Лаконичная метка уверенности.
@@ -119,6 +119,48 @@ T = TypeVar("T")
 ComponentAttributeValue = str | int | float | bool
 
 
+class FormulaComponent(BaseModel):
+    """Одна переменная внутри Level-2 формулы (или один слагаемый Level-1 SUM-а).
+
+    Аналог ``ui.calculator.FormulaComponent``, но Pydantic — чтобы лежать в
+    снапшотах и `Parameter.formula`. Поднят сюда из UI-слоя (ADR-0006 §B),
+    расширен provenance-полями для per-variable аудита (ADR-0006 §C).
+
+    ``sub_formula`` опционально хранит «формулу-внутри-компонента» — нужно для
+    UI, чтобы breakdown Level-1 SUM показывал, что внутри одного компонента
+    значение получено формулой (``equipment = price_per_laptop × team_size``).
+    Не сериализуется как часть Level-2 формулы поля (там вложенности нет),
+    но допустимо в проекциях ``_formula_from_parameter`` для UI.
+    """
+
+    label: str
+    value: float | None = None
+    unit: str | None = None
+    source_url: str | None = None
+    source_refs: list[str] = Field(default_factory=list)
+    confidence: ConfidenceLabel | None = None
+    note: str | None = None
+    sub_formula: Formula | None = None
+
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def _validate_confidence(cls, value: object) -> ConfidenceLabel | None:
+        return _coerce_confidence_label(value)
+
+
+class Formula(BaseModel):
+    """Plain-text формула + значения её переменных с источниками.
+
+    ``expression`` — самодостаточная строка вида ``area * price_per_sqm``
+    (только ``+ - * / ()`` и имена переменных, см. ``search/compute.py``).
+    ``components`` — переменные формулы со значениями и источниками,
+    те самые, что прошли grounding-проверку в search-агенте.
+    """
+
+    expression: str
+    components: list[FormulaComponent] = Field(default_factory=list)
+
+
 class AtomicParameter(BaseModel, Generic[T]):
     """Parameter metadata without nested components.
 
@@ -146,6 +188,10 @@ class AtomicParameter(BaseModel, Generic[T]):
     effective_period_end: date | None = None
     period_label: str | None = None
     notes: str | None = None
+    # ADR-0006: Level-2 derivation. Когда значение получено арифметической
+    # формулой (search-agent ``compute``), здесь лежит формула + её переменные
+    # с источниками. ``None`` — значение атомарное, без формулы.
+    formula: Formula | None = None
 
     @field_validator("confidence", mode="before")
     @classmethod
@@ -184,11 +230,25 @@ class Parameter(AtomicParameter[T], Generic[T]):
     components_aggregation_valid: bool | None = None
     components: list[ParameterComponent] = Field(default_factory=list)
 
+    @model_validator(mode="after")
+    def _formula_xor_components(self) -> Parameter[T]:
+        """ADR-0006 §C: `formula` (Level 2) и `components+aggregation` (Level 1)
+        — это разные способы сборки одного числа. Одновременно — противоречие.
+        """
+        if self.formula is not None and (self.components or self.aggregation is not None):
+            raise ValueError(
+                "Parameter cannot carry both `formula` (Level-2 derivation) and "
+                "`components`/`aggregation` (Level-1 SUM); pick one path"
+            )
+        return self
+
 
 __all__ = [
     "AtomicParameter",
     "ComponentAttributeValue",
     "ConfidenceLabel",
+    "Formula",
+    "FormulaComponent",
     "Parameter",
     "ParameterAggregation",
     "ParameterComponent",

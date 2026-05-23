@@ -25,7 +25,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from venturescope.contracts.field_docs import ContributingSource
-from venturescope.contracts.parameters import SourceType
+from venturescope.contracts.parameters import Formula, FormulaComponent, SourceType
 from venturescope.llm.client import LLMClient
 from venturescope.llm.tools import ToolCall, ToolParam
 from venturescope.observability.logging import get_logger
@@ -120,6 +120,39 @@ TOOLS: list[ToolParam] = [
                 "note": {
                     "type": "string",
                     "description": "One-line explanation of how you computed the result.",
+                },
+                "formula": {
+                    "type": ["string", "null"],
+                    "description": (
+                        "ADR-0006 §E: if you used `compute` to derive the final value, "
+                        "pass the exact `formula` string here (same as in the `compute` "
+                        "call). Null when the value came from a single search without "
+                        "arithmetic."
+                    ),
+                },
+                "variables": {
+                    "type": ["array", "null"],
+                    "description": (
+                        "Variables used in `formula`, one per name referenced. Each "
+                        "variable's value must equal the corresponding value passed to "
+                        "`compute.variables`. Include unit and source so the UI breakdown "
+                        "stays attributable per variable. Null when `formula` is null."
+                    ),
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string"},
+                            "value": {"type": "number"},
+                            "unit": {"type": ["string", "null"]},
+                            "source_url": {"type": ["string", "null"]},
+                            "confidence": {
+                                "type": ["string", "null"],
+                                "enum": ["high", "medium", "low", None],
+                            },
+                            "note": {"type": ["string", "null"]},
+                        },
+                        "required": ["name", "value"],
+                    },
                 },
             },
             "required": ["value", "unit", "confidence", "note"],
@@ -218,6 +251,21 @@ you need a sub-component value, search for it FIRST. If the search returns null
 or you cannot afford the search, drop that term from the formula entirely. The
 runtime rejects compute calls with ungrounded variables — you will see the
 denial as a tool result and have to retry.
+
+=== ECHO FORMULA AND VARIABLES IN FINISH ===
+
+If — and only if — you used `compute` to derive the final value, you MUST
+echo both `formula` and `variables` into `finish`:
+- `formula` = the exact same expression string you passed to `compute`.
+- `variables` = one entry per variable name in the formula, each carrying
+  `name`, `value`, `unit`, `source_url` (the URL where the sub-metric value
+  came from), `confidence`, and a brief `note`. The value must equal what
+  you passed to `compute.variables`.
+This is what the UI uses to render the breakdown the user sees ("rent =
+area_sqm × price_per_sqm" with sources per variable). If you skip it, the
+breakdown disappears even though the math worked.
+If you did NOT use `compute` (single-search atomic answer), set both
+`formula` and `variables` to null.
 
 === RULES ===
 
@@ -613,6 +661,10 @@ def _finish_to_evidence(
     the final evidence to its web sources. Without this, ``FieldEvidence``
     falls back to the default ``source=USER`` and downstream schema patches
     mark web search results as if the user provided them.
+
+    ADR-0006 §E: if the agent declared a ``formula`` and ``variables`` in
+    ``finish``, we wrap them into a :class:`Formula` so downstream code (planner
+    → ``AtomicParameter.formula`` → UI breakdown) can render the derivation.
     """
     contribs: list[ContributingSource] = []
     seen: set[str] = set()
@@ -647,7 +699,37 @@ def _finish_to_evidence(
         source=SourceType.WEB if contribs else SourceType.USER,
         source_url=contribs[0].url if contribs else None,
         contributing_sources=contribs,
+        formula=_build_formula_from_finish_args(args),
     )
+
+
+def _build_formula_from_finish_args(args: dict[str, Any]) -> Formula | None:
+    """ADR-0006 §E: преобразовать ``formula`` + ``variables`` из finish-args
+    в pydantic-Formula. None если LLM не использовал compute."""
+    expression = args.get("formula")
+    if not expression:
+        return None
+    raw_vars = args.get("variables") or []
+    components: list[FormulaComponent] = []
+    for entry in raw_vars:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("name")
+        if not name:
+            continue
+        url = entry.get("source_url")
+        components.append(
+            FormulaComponent(
+                label=str(name),
+                value=entry.get("value"),
+                unit=entry.get("unit"),
+                source_url=url,
+                source_refs=[url] if url else [],
+                confidence=entry.get("confidence"),
+                note=entry.get("note"),
+            )
+        )
+    return Formula(expression=str(expression), components=components)
 
 
 def _domain_from_url(url: str | None) -> str:

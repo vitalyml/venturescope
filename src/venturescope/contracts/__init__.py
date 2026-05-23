@@ -26,6 +26,8 @@ from venturescope.contracts.ownership import SchemaActor
 from venturescope.contracts.parameters import (
     AtomicParameter,
     ConfidenceLabel,
+    Formula,
+    FormulaComponent,
     Parameter,
     ParameterAggregation,
     ParameterComponent,
@@ -75,6 +77,8 @@ __all__ = [
     "FieldImpact",
     "FieldPatch",
     "FieldPolicy",
+    "Formula",
+    "FormulaComponent",
     "AtomicParameter",
     "ConfidenceLabel",
     "PROFILE_FIELD_DOCS",
