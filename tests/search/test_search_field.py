@@ -21,7 +21,13 @@ from venturescope.llm.fake_client import FakeLLMClient
 from venturescope.llm.tools import ToolCall, ToolTurnResult
 from venturescope.planner.schema import BusinessIdea, FieldEvidence
 from venturescope.search import search_field
-from venturescope.search.agent import _build_formula_from_finish_args, _finish_to_evidence
+from venturescope.search.agent import (
+    _build_formula_from_finish_args,
+    _execute_finish,
+    _finish_to_evidence,
+    _prefix_note_with_broadening_badge,
+    _validate_finish_reflection,
+)
 from venturescope.search.config import SearchSettings
 
 
@@ -100,6 +106,8 @@ class TestHappyPath:
                         unit="GBP/month",
                         confidence="medium",
                         note="from RICS commercial rent data",
+                        broadening_attempted=False,
+                        applies_to_target_scope="exact",
                     )
                 ]
             ),
@@ -194,6 +202,8 @@ class TestSemanticNoData:
                         unit="USD/month",
                         confidence="low",
                         note="no usable sources found",
+                        broadening_attempted=False,
+                        applies_to_target_scope="exact",
                     )
                 ]
             ),
@@ -280,6 +290,8 @@ class TestParallelSearchesInOneTurn:
                         unit="USD/customer",
                         confidence="medium",
                         note="CAC from adspend / paid customers",
+                        broadening_attempted=False,
+                        applies_to_target_scope="exact",
                     )
                 ]
             ),
@@ -344,6 +356,8 @@ class TestComputeToolRejectsBadFormula:
                         unit="x",
                         confidence="low",
                         note="compute failed, no fallback",
+                        broadening_attempted=False,
+                        applies_to_target_scope="exact",
                     )
                 ]
             ),
@@ -428,3 +442,151 @@ def test_finish_to_evidence_no_formula_when_compute_unused() -> None:
         observations=[],
     )
     assert evidence.formula is None
+
+
+# ─── PROGRESSIVE BROADENING reflection (finish validator) ─────────────────────
+
+
+def test_finish_validator_accepts_exact_when_not_broadened() -> None:
+    errors = _validate_finish_reflection(
+        {
+            "value": 9.0,
+            "unit": "EUR/month",
+            "confidence": "high",
+            "note": "single primary source",
+            "broadening_attempted": False,
+            "applies_to_target_scope": "exact",
+        }
+    )
+    assert errors == []
+
+
+def test_finish_validator_accepts_broadened_with_full_reflection() -> None:
+    errors = _validate_finish_reflection(
+        {
+            "value": 12.0,
+            "unit": "EUR",
+            "confidence": "medium",
+            "note": "from subscription mobile app benchmark",
+            "broadening_attempted": True,
+            "original_query": "meditation app CAC indie Berlin",
+            "broadening_dropped": "industry",
+            "applies_to_target_scope": "broader_category",
+        }
+    )
+    assert errors == []
+
+
+def test_finish_validator_rejects_broadened_with_high_confidence() -> None:
+    errors = _validate_finish_reflection(
+        {
+            "value": 12.0,
+            "unit": "EUR",
+            "confidence": "high",
+            "note": "x",
+            "broadening_attempted": True,
+            "original_query": "x",
+            "broadening_dropped": "industry",
+            "applies_to_target_scope": "broader_category",
+        }
+    )
+    assert any("cap confidence" in e for e in errors)
+
+
+def test_finish_validator_rejects_broadened_missing_dropped_qualifier() -> None:
+    errors = _validate_finish_reflection(
+        {
+            "value": 12.0,
+            "unit": "EUR",
+            "confidence": "medium",
+            "note": "x",
+            "broadening_attempted": True,
+            "original_query": "x",
+            "applies_to_target_scope": "broader_category",
+        }
+    )
+    assert any("broadening_dropped" in e for e in errors)
+
+
+def test_finish_validator_rejects_broadened_with_exact_scope() -> None:
+    errors = _validate_finish_reflection(
+        {
+            "broadening_attempted": True,
+            "original_query": "x",
+            "broadening_dropped": "tier",
+            "confidence": "medium",
+            "applies_to_target_scope": "exact",
+        }
+    )
+    assert any("exact" in e and "broader_category" in e for e in errors)
+
+
+def test_finish_validator_rejects_non_broadened_with_broader_scope() -> None:
+    errors = _validate_finish_reflection(
+        {
+            "broadening_attempted": False,
+            "applies_to_target_scope": "broader_category",
+        }
+    )
+    assert any("broader_category" in e for e in errors)
+
+
+def test_finish_validator_rejects_bad_scope_value() -> None:
+    errors = _validate_finish_reflection(
+        {"broadening_attempted": False, "applies_to_target_scope": "nonsense"}
+    )
+    assert any("applies_to_target_scope" in e for e in errors)
+
+
+def test_execute_finish_returns_error_observation_on_invalid_reflection() -> None:
+    obs = _execute_finish(
+        {
+            "value": 12.0,
+            "unit": "EUR",
+            "confidence": "high",  # invalid with broadening
+            "note": "x",
+            "broadening_attempted": True,
+            "original_query": "x",
+            "broadening_dropped": "industry",
+            "applies_to_target_scope": "broader_category",
+        }
+    )
+    assert "error" in obs
+    assert "fix_hint" in obs
+
+
+def test_execute_finish_passes_through_when_valid() -> None:
+    args = {
+        "value": 9.0,
+        "unit": "EUR/month",
+        "confidence": "high",
+        "note": "single primary",
+        "broadening_attempted": False,
+        "applies_to_target_scope": "exact",
+    }
+    obs = _execute_finish(args)
+    assert "error" not in obs
+    assert obs["value"] == 9.0
+
+
+def test_prefix_note_badge_when_broadened() -> None:
+    note = _prefix_note_with_broadening_badge(
+        {
+            "note": "from subscription mobile app benchmark",
+            "broadening_attempted": True,
+            "broadening_dropped": "industry",
+            "original_query": "meditation app CAC indie Berlin",
+        }
+    )
+    assert note is not None
+    assert note.startswith(
+        "[broader-category · dropped=industry · from «meditation app CAC indie Berlin»]"
+    )
+    assert "subscription mobile app benchmark" in note
+
+
+def test_prefix_note_unchanged_when_no_broadening() -> None:
+    note = _prefix_note_with_broadening_badge(
+        {"note": "exact match from primary source", "broadening_attempted": False}
+    )
+    assert note == "exact match from primary source"

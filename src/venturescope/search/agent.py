@@ -154,8 +154,57 @@ TOOLS: list[ToolParam] = [
                         "required": ["name", "value"],
                     },
                 },
+                # ── R2: structured reflection on PROGRESSIVE BROADENING ──
+                # These fields force the agent to be explicit when it had to
+                # widen the query to find any data. The runtime validator
+                # (see ``_execute_finish``) rejects inconsistent combinations
+                # and asks the agent to retry.
+                "broadening_attempted": {
+                    "type": "boolean",
+                    "description": (
+                        "True if you had to drop a qualifier from your original "
+                        "query (industry / tier / geography / year) because the "
+                        "first search returned null with the 'try broader' HINT. "
+                        "False for a single-search answer."
+                    ),
+                },
+                "original_query": {
+                    "type": ["string", "null"],
+                    "description": (
+                        "Required when broadening_attempted=true — the FIRST "
+                        "(narrow) query you ran before broadening. Lets the user "
+                        "see what scope you had to give up. Null otherwise."
+                    ),
+                },
+                "broadening_dropped": {
+                    "type": ["string", "null"],
+                    "enum": ["industry", "tier", "geography", "year", None],
+                    "description": (
+                        "Required when broadening_attempted=true — which "
+                        "qualifier you dropped to broaden the scope. Null "
+                        "otherwise."
+                    ),
+                },
+                "applies_to_target_scope": {
+                    "type": "string",
+                    "enum": ["exact", "broader_category"],
+                    "description": (
+                        "'exact' if the value is from a source that matches the "
+                        "target business scope (industry + tier + geography). "
+                        "'broader_category' if broadening_attempted=true and the "
+                        "value is a parent-category estimate, not an exact-fit "
+                        "benchmark for this specific business."
+                    ),
+                },
             },
-            "required": ["value", "unit", "confidence", "note"],
+            "required": [
+                "value",
+                "unit",
+                "confidence",
+                "note",
+                "broadening_attempted",
+                "applies_to_target_scope",
+            ],
         },
     ),
 ]
@@ -204,8 +253,50 @@ Each tool result will include "_budget_remaining" — watch it shrink and finish
 
 Before your first search, decompose the metric into the minimum set of atomic sub-metrics
 needed. Combine related facts into one query if a single search can answer them — don't
-split what doesn't need splitting. If a value is not found (null), use a reasonable default
-and note it in finish — don't waste searches chasing marginal values.
+split what doesn't need splitting. If a value is not found (null), prefer ONE broader
+retry over giving up — see "PROGRESSIVE BROADENING ON NULL" below — and only then fall
+back to a defaulted value with a note in finish. Don't waste searches chasing marginal
+values, but don't bail at the first null either.
+
+=== PROGRESSIVE BROADENING ON NULL ===
+
+When `search_sub_metric` returns `value=null` (especially with a HINT in the tool note
+about query being too niche), do NOT immediately finish with null. Try ONE broader
+retry first, then finish.
+
+Broadening rule — drop the SINGLE most-narrowing qualifier from your original query.
+Pick whichever qualifier was most likely the reason the open web had no primary source:
+
+- Niche industry → parent category. "meditation app CAC" → "subscription mobile app CAC".
+- Tier marker → drop it. "indie freelance MVP cost" → "small startup MVP cost".
+- Specific geography → wider scope. "rent per sqm Berlin Mitte" → "rent per sqm Berlin".
+- Specific year → drop it. "2024 churn benchmark" → "churn benchmark".
+
+Drop ONLY ONE qualifier per retry. Do not collapse to a vague catch-all in a single
+step. Do not broaden more than once for the same metric — if the broader query also
+returns null, finish with `value=null` and a clear note about both attempts.
+
+For EVERY finish call (whether you broadened or not) you MUST fill these structured
+fields — the runtime validator rejects the call and asks you to retry if they are
+inconsistent:
+
+- `broadening_attempted`: true if you dropped a qualifier and re-ran, false if a
+  single query produced the answer (or if you finish with null without broadening).
+- `applies_to_target_scope`: "exact" when the value matches the full target scope
+  (industry + tier + geography), "broader_category" when broadening_attempted=true
+  and the value is a parent-category estimate.
+- When `broadening_attempted=true` you ALSO MUST set:
+  - `original_query`: the narrow phrase you started with;
+  - `broadening_dropped`: one of "industry" | "tier" | "geography" | "year";
+  - `confidence`: at most "medium" (never "high") — broader scope means the value
+    is approximate for the target business even if the source itself was primary;
+  - `applies_to_target_scope`: must be "broader_category", not "exact".
+
+If the value still came up null after a broader retry, finish with value=null,
+confidence=low, applies_to_target_scope="broader_category" (you DID try the
+broader scope), broadening_attempted=true, and explain both attempts in note.
+
+Broadening counts against your search budget like any other search — plan it in.
 
 === PARALLEL SEARCHES ===
 
@@ -636,7 +727,70 @@ def _execute_compute(
 
 
 def _execute_finish(args: dict[str, Any]) -> dict[str, Any]:
+    """Validate the structured PROGRESSIVE BROADENING reflection fields.
+
+    The agent MUST be self-consistent about whether it broadened the query and
+    what that implies for confidence and target-scope. Inconsistent finishes are
+    rejected with an ``error`` so the agent retries (the main loop does NOT
+    break out on ``finish`` when the observation contains an ``error``).
+    """
+    errors = _validate_finish_reflection(args)
+    if errors:
+        return {
+            "error": "finish rejected: " + "; ".join(errors),
+            "received": dict(args),
+            "fix_hint": (
+                "Re-call finish with consistent broadening fields. If you did "
+                "broaden, set broadening_attempted=true, fill original_query + "
+                "broadening_dropped, cap confidence at medium, and set "
+                "applies_to_target_scope='broader_category'. If you did NOT "
+                "broaden, set broadening_attempted=false and "
+                "applies_to_target_scope='exact'."
+            ),
+        }
     return dict(args)
+
+
+def _validate_finish_reflection(args: dict[str, Any]) -> list[str]:
+    """Return a list of consistency errors in finish args; empty if OK."""
+    errors: list[str] = []
+    attempted = bool(args.get("broadening_attempted", False))
+    scope = args.get("applies_to_target_scope")
+    confidence = args.get("confidence")
+    if scope not in ("exact", "broader_category"):
+        errors.append(
+            f"applies_to_target_scope must be 'exact' or 'broader_category', got {scope!r}"
+        )
+    if attempted:
+        if not args.get("original_query"):
+            errors.append("broadening_attempted=true requires non-empty original_query")
+        dropped = args.get("broadening_dropped")
+        if dropped not in ("industry", "tier", "geography", "year"):
+            errors.append(
+                "broadening_attempted=true requires broadening_dropped ∈ "
+                "{industry, tier, geography, year}; got " + repr(dropped)
+            )
+        if confidence == "high":
+            errors.append(
+                "broadening_attempted=true must cap confidence at 'medium' "
+                "(broader scope ⇒ approximate for target)"
+            )
+        if scope == "exact":
+            errors.append(
+                "broadening_attempted=true is inconsistent with "
+                "applies_to_target_scope='exact'; use 'broader_category'"
+            )
+    else:
+        if args.get("original_query") or args.get("broadening_dropped"):
+            errors.append(
+                "broadening_attempted=false must NOT set original_query or broadening_dropped"
+            )
+        if scope == "broader_category":
+            errors.append(
+                "broadening_attempted=false is inconsistent with "
+                "applies_to_target_scope='broader_category'; use 'exact'"
+            )
+    return errors
 
 
 # ─── Main loop ───────────────────────────────────────────────────────────────
@@ -712,12 +866,27 @@ def _finish_to_evidence(
         value=args.get("value"),
         unit=args.get("unit"),
         confidence=args.get("confidence", "low"),
-        note=args.get("note"),
+        note=_prefix_note_with_broadening_badge(args),
         source=SourceType.WEB if contribs else SourceType.USER,
         source_url=contribs[0].url if contribs else None,
         contributing_sources=contribs,
         formula=_build_formula_from_finish_args(args),
     )
+
+
+def _prefix_note_with_broadening_badge(args: dict[str, Any]) -> str | None:
+    """Prepend a short structured badge to ``note`` when broadening was used.
+
+    Keeps the LLM's free-text reasoning intact but ensures the UI/audit trail
+    can spot a broader-category answer at a glance, without parsing the note.
+    """
+    note = args.get("note")
+    if not args.get("broadening_attempted"):
+        return note
+    dropped = args.get("broadening_dropped") or "unknown"
+    original = args.get("original_query") or "<not given>"
+    badge = f"[broader-category · dropped={dropped} · from «{original}»]"
+    return f"{badge} {note}" if note else badge
 
 
 def _build_formula_from_finish_args(args: dict[str, Any]) -> Formula | None:
@@ -924,7 +1093,10 @@ def run_search_agent(
                 }
             )
 
-            if tc.name == "finish":
+            if tc.name == "finish" and "error" not in obs:
+                # Validator passed (see ``_execute_finish``). On rejected finish
+                # the loop keeps going so the agent can re-call with consistent
+                # broadening reflection fields.
                 final_args = obs
                 finish_reason = "finish"
                 break
