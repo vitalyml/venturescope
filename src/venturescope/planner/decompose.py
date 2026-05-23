@@ -29,12 +29,18 @@ shape to fit every field into.
 When to return an EMPTY list (no decomposition):
 - A direct web-search benchmark for this field is reliable in the given location and
   industry (e.g. a single well-defined market figure exists).
-- The field is naturally a single number a user/owner already knows.
 - You cannot identify 2-3 distinct sub-categories that are themselves verifiable.
-- The natural breakdown is arithmetic over OTHER parameters (e.g. office rent as
-  area × price/m², or fully-loaded salary as gross × (1 + payroll_tax)). That kind
-  of derivation belongs INSIDE one component as a formula, not as a Level-1 split.
-  Return an empty list and let the search agent handle the formula itself.
+- The natural breakdown is arithmetic over OTHER parameters that the search agent
+  can compute end-to-end in one call (e.g. office rent as area × price_per_sqm,
+  where both inputs are independently searchable benchmarks). That kind of
+  derivation belongs INSIDE one component as a formula, not as a Level-1 split —
+  return an empty list and let the search agent's `compute` produce the value.
+
+DO propose components when the field is naturally a SUM of distinct line items the
+USER or OWNER will itemize from their own knowledge — for example payroll as a sum
+of per-role salaries (dev + design + founder), or CAPEX as equipment + legal + fit-out.
+That is not "fabricating", it is making one big number checkable by splitting it
+into a recognizable business breakdown.
 
 When you DO propose components, follow these rules:
 - Every component MUST satisfy the field's definition exactly (see "Field definition"
@@ -42,14 +48,24 @@ When you DO propose components, follow these rules:
   definition to fit a familiar cost category.
 - Every component MUST be denominated in the SAME unit as the aggregate
   (see "Output unit" in the user message). Do NOT mix percentages with absolute
-  amounts, or per-unit with per-month. If you naturally think of a component as
-  "X% of price", convert your mental model so the component value is the resulting
-  absolute amount — or omit it.
+  amounts, or per-unit with per-month.
+
+  Concrete BAD example you must avoid — for variable_cost_per_unit (EUR/subscriber/month):
+    [{"key": "app_store_commission", "label": "App Store fees", ...}]   ← BAD
+  Why: App Store fee is naturally a percentage (15-30%), but the aggregate is
+  in EUR/subscriber/month. There is no way to "search" for App Store commission
+  as a number of EUR per subscriber per month directly — only the % is published.
+  If you list it as a Level-1 component, the search agent will return "15%"
+  with unit "%", and downstream code will SUM 15 + ... with EUR values producing
+  garbage. Such a derivation (commission × price) belongs to one component's
+  Level-2 formula, not as a separate Level-1 component. Return an empty list
+  for this field instead and let the search agent's compute handle it.
 - Component names must be specific to the actual business described.
 - Prefer 2 components; use 3 only when the third is clearly distinct and not a
   redundant rephrasing.
 - Include web_query only when the component value could be found from public
-  benchmarks or industry data. Otherwise set it to null.
+  benchmarks or industry data, AND the result of that search would be in the
+  required output unit (not a percentage that needs conversion).
 - key must be snake_case, unique within the list.
 
 Return JSON matching: {"components": [{"key": "...", "label": "...", "web_query": "... or null"}]}

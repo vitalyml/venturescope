@@ -277,9 +277,26 @@ If you did NOT use `compute` (single-search atomic answer), set both
 === UNITS — TWO RULES FOR TWO PLACES ===
 
 (1) FINAL ANSWER in `finish`:
-    Pass the value through with the unit as the source provided. Do NOT scale
-    it. If a sub-metric came back as "5" with unit "%", finish with value=5,
-    unit="%". The user's target uses the same convention as source data.
+    The metric definition shown above ("Compute this metric: …") sets the
+    REQUIRED final unit. Your finish value MUST be in that unit.
+
+    - For SIMPLE metrics (the metric definition itself names a percentage,
+      e.g. "monthly churn rate" or "effective tax rate"), pass the value
+      through with the unit as the source provided ("5", "%").
+    - For METRICS DENOMINATED IN MONEY-PER-UNIT, MONEY-PER-MONTH, OR
+      ABSOLUTE QUANTITIES (e.g. "EUR/subscriber/month", "USD/month",
+      "people", "count"), you MUST NOT finish with `value=N, unit="%"`.
+      A percentage rate is never the final answer for a monetary or
+      absolute target. Either:
+        (a) use the `compute` tool to multiply the rate by the
+            corresponding absolute value (e.g. `commission_rate * price`),
+            so the result is in the required unit, OR
+        (b) if you cannot find the absolute reference value, finish with
+            `value=null, confidence="low", note="only percentage rate
+            available, cannot convert without <reference>"` so the planner
+            falls back to the user.
+      A garbage finish (% where money is expected) propagates downstream
+      and corrupts the breakdown the user sees.
 
 (2) ARITHMETIC inside `compute`:
     Percentages and fractions MUST be normalized to fractions BEFORE
