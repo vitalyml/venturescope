@@ -668,11 +668,34 @@ def _proactive_decompositions(
     # still does free reuse for every path; only LLM calls are rate-limited so the
     # decomposition checklist grows incrementally as the planner walks paths.
     for path in needs_decomp:
-        specs = generate_decomposition(path, idea, _llm())
+        specs = generate_decomposition(
+            path,
+            idea,
+            _llm(),
+            output_unit=_output_unit_for(static_field_acquisition, path),
+        )
+        # Store sentinel for empty too — иначе на след тике опять полезем спрашивать LLM.
+        updated[path] = specs
         if specs:
-            updated[path] = specs
             break
     return updated
+
+
+def _output_unit_for(
+    static_field_acquisition: Mapping[str, Any] | None,
+    path: str,
+) -> str | None:
+    """ADR-0006 §D: единица агрегата нужна в prompt декомпозиции, чтобы LLM
+    не плодил компоненты в чужой единице (15 % внутри EUR/sub/month)."""
+    if not static_field_acquisition:
+        return None
+    raw = static_field_acquisition.get(path)
+    if raw is None:
+        return None
+    unit = getattr(raw, "output_unit", None)
+    if unit is None and isinstance(raw, Mapping):
+        unit = raw.get("output_unit")
+    return str(unit) if unit else None
 
 
 def _specs_from_schema_components(
@@ -1152,7 +1175,14 @@ def _acquisition_decision(
                 state.get("last_calculation_errors", []), prepared.all_recipes
             )
             if blocked_path and blocked_path not in prepared.dynamic_decomps:
-                specs = generate_decomposition(blocked_path, state["idea"], _llm())
+                specs = generate_decomposition(
+                    blocked_path,
+                    state["idea"],
+                    _llm(),
+                    output_unit=_output_unit_for(
+                        state.get("static_field_acquisition"), blocked_path
+                    ),
+                )
                 # Store even empty specs as sentinel to prevent retrying on next iteration.
                 prepared.dynamic_decomps = {
                     **prepared.dynamic_decomps,
@@ -1297,7 +1327,14 @@ def plan_node(state: State) -> State:
         in _requires_components_paths(state.get("static_field_acquisition") or {})
         and decision.target_field not in dynamic_decomps
     ):
-        specs = generate_decomposition(decision.target_field, state["idea"], _llm())
+        specs = generate_decomposition(
+            decision.target_field,
+            state["idea"],
+            _llm(),
+            output_unit=_output_unit_for(
+                state.get("static_field_acquisition"), decision.target_field
+            ),
+        )
         # Store even empty specs as sentinel to prevent retrying on next iteration.
         dynamic_decomps = {**dynamic_decomps, decision.target_field: specs or []}
 

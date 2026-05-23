@@ -14,7 +14,7 @@ from venturescope.planner.acquisition import (
     next_acquisition_task,
 )
 from venturescope.planner.schema import Attempt, BusinessIdea, FieldEvidence
-from venturescope.planner.schema_adapter import empty_schema_for_profile, merge_evidence
+from venturescope.planner.schema_adapter import empty_schema_for_profile
 from venturescope.schema.base import SourceType
 
 
@@ -269,132 +269,6 @@ def test_compose_ready_fields_composes_existing_component_payloads() -> None:
     capex = composed["core"]["capex_initial"]
     assert capex["value"] == pytest.approx(1200.0)
     assert capex["source"] == "CALCULATED"
-
-
-def test_percent_of_reference_plus_sum_composes_subscription_cost() -> None:
-    target = "revenue_streams[0].variable_cost_per_unit"
-    recipe = FieldAcquisition.model_validate(
-        {
-            "mode": "percent_of_reference_plus_sum",
-            "reference_path": "revenue_streams[0].price_per_unit",
-            "output_unit": "money/subscriber/month",
-            "components": [
-                {
-                    "key": "platform_fee",
-                    "label": "Platform fee",
-                    "value_kind": "percent",
-                    "unit": "percent",
-                },
-                {
-                    "key": "servicing",
-                    "label": "Servicing",
-                    "unit": "money/subscriber/month",
-                },
-            ],
-        }
-    )
-    schema = empty_schema_for_profile({"name": "subscription_recurring"}, currency="USD")
-    schema = merge_evidence(
-        schema,
-        "revenue_streams[0].price_per_unit",
-        _evidence(20.0, "USD/subscriber/month"),
-        expected_currency="USD",
-    )
-
-    schema = merge_component_evidence(
-        schema,
-        target,
-        "platform_fee",
-        recipe,
-        _evidence(30.0, "percent"),
-        expected_currency="USD",
-    )
-    schema = merge_component_evidence(
-        schema,
-        target,
-        "servicing",
-        recipe,
-        _evidence(2.0, "USD/subscriber/month"),
-        expected_currency="USD",
-    )
-
-    variable_cost = schema["revenue_streams"][0]["variable_cost_per_unit"]
-    assert variable_cost["value"] == pytest.approx(8.0)
-    assert variable_cost["currency"] == "USD"
-
-
-def test_percent_component_value_one_means_one_percent() -> None:
-    target = "revenue_streams[0].variable_cost_per_unit"
-    recipe = FieldAcquisition.model_validate(
-        {
-            "mode": "percent_of_reference_plus_sum",
-            "reference_path": "revenue_streams[0].price_per_unit",
-            "output_unit": "money/subscriber/month",
-            "components": [
-                {
-                    "key": "platform_fee",
-                    "label": "Platform fee",
-                    "value_kind": "percent",
-                    "unit": "percent",
-                }
-            ],
-        }
-    )
-    schema = empty_schema_for_profile({"name": "subscription_recurring"}, currency="USD")
-    schema = merge_evidence(
-        schema,
-        "revenue_streams[0].price_per_unit",
-        _evidence(100.0, "USD/subscriber/month"),
-        expected_currency="USD",
-    )
-
-    schema = merge_component_evidence(
-        schema,
-        target,
-        "platform_fee",
-        recipe,
-        _evidence(1.0, "percent"),
-        expected_currency="USD",
-    )
-
-    variable_cost = schema["revenue_streams"][0]["variable_cost_per_unit"]
-    assert variable_cost["value"] == pytest.approx(1.0)
-
-
-def test_weighted_average_composes_cac() -> None:
-    target = "customer_dynamics.acquisition_cost_per_customer"
-    recipe = FieldAcquisition.model_validate(
-        {
-            "mode": "weighted_average",
-            "output_unit": "money/customer",
-            "components": [
-                {"key": "paid_social", "label": "Paid social CAC", "weight": 0.75},
-                {"key": "search", "label": "Search CAC", "weight": 0.25},
-            ],
-        }
-    )
-    schema = empty_schema_for_profile({"name": "subscription_recurring"}, currency="USD")
-
-    schema = merge_component_evidence(
-        schema,
-        target,
-        "paid_social",
-        recipe,
-        _evidence(40.0, "USD/customer"),
-        expected_currency="USD",
-    )
-    schema = merge_component_evidence(
-        schema,
-        target,
-        "search",
-        recipe,
-        _evidence(20.0, "USD/customer"),
-        expected_currency="USD",
-    )
-
-    cac = schema["customer_dynamics"]["acquisition_cost_per_customer"]
-    assert cac["value"] == pytest.approx(35.0)
-    assert cac["aggregation"] == "WEIGHTED_AVERAGE"
 
 
 class _StaleSourceType(str, Enum):

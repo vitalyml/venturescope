@@ -37,6 +37,7 @@ class CoreSchema(BaseModel):
     opex_rent_utilities_monthly: Parameter[float] = _empty_param(float)
     opex_marketing_monthly: Parameter[float] = _empty_param(float)
     opex_other_monthly: Parameter[float] = _empty_param(float)
+    fixed_serving_cost_monthly: Parameter[float] = _empty_param(float)
 
     effective_tax_rate: Parameter[float] = _empty_param(float)
 

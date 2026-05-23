@@ -55,6 +55,12 @@ PROFILE_FIELD_DOCS: dict[str, str] = {
         "All other monthly operating expenses not captured by salaries/rent/marketing: "
         "software subscriptions, insurance, accounting, admin, misc. Plug for residual OPEX."
     ),
+    "core.fixed_serving_cost_monthly": (
+        "Monthly fixed cost of running the product/service infrastructure that does NOT "
+        "scale with the number of customers or units sold. "
+        "NOT per-unit costs (those go to revenue_streams[0].variable_cost_per_unit), "
+        "NOT office rent (opex_rent_utilities), NOT general admin tooling (opex_other)."
+    ),
     "revenue_streams[0].price_per_unit": (
         "Price the customer pays per unit/transaction (per cup, per subscription, per order)."
     ),
@@ -66,7 +72,8 @@ PROFILE_FIELD_DOCS: dict[str, str] = {
         "each additional unit and is subtracted from price to yield gross margin per "
         "unit. The breakdown depends entirely on the business described in the context; "
         "do NOT use a generic component list — derive applicable cost categories from "
-        "the actual product type."
+        "the actual product type. ONLY include costs that scale per-unit; costs that "
+        "do not scale with N belong to core.fixed_serving_cost_monthly, NOT here."
     ),
     "customer_dynamics.acquisition_cost_per_customer": (
         "Cost to acquire one PAYING customer (full CAC across paid + organic channels, "

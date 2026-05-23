@@ -528,19 +528,47 @@ the business tier, cap it at relevance="supporting" and prefer same-tier
 sources as primary. When business tier is unknown, prefer the lower / freelance
 end and note the assumption.
 
+Off-tier is NOT a fallback (HARD): if EVERY primary candidate was demoted to
+supporting specifically because of tier mismatch (not domain or scope), do NOT
+promote an off-tier source back to primary by selection rule #4 below. Off-tier
+quotes carry systematic 10-100× bias that "lean bias" picking a lower bound
+cannot correct — the lower bound of an agency range is still agency pricing,
+not freelance. In that case prefer value=null + note="no tier-matched source
+found" so the planner falls back to the user instead of recording a biased
+number as authoritative. Selection rule #4 only applies when sources were
+demoted for domain or scope, not for tier.
+
+Indie DIY baseline (HARD): when business tier is "indie" AND the target field
+or measurement scope describes work a solo founder could plausibly do
+themselves with off-the-shelf tools (MVP app development, web design, logo /
+branding, landing-page copy, app-store listing assets, basic legal templates),
+AND no same-tier (freelance/indie/marketplace) primary source remains after
+tier-fit capping, return value=0 with confidence="medium" and
+note="indie tier; founder builds in-house, cash cost ≈ tooling only — no
+external quote needed". This matches realistic indie cash-out behavior and is
+strictly preferred over selecting an off-tier (agency/enterprise) source.
+For ongoing per-month services or hardware (hosting, payment fees, devices),
+the DIY rule does NOT apply — those are real cash outflows even at indie tier.
+
 Lean bias: among same-tier, same-domain, same-scope sources, prefer the LOWER
 plausible value. When averaging, take the bottom-of-range when a range is
-given. Do not pad results for safety.
+given. Do not pad results for safety. NOTE: lean bias never converts an
+off-tier source into a same-tier one — see "Off-tier is NOT a fallback".
 
 Selection rules:
 1. primary > supporting (after domain-fit override).
 2. ≥2 primary within ±20% → AVERAGE: aggregation="average", averaged_from_count=N,
    primary_source_url = the most-recently-dated one.
 3. Exactly one primary → use it.
-4. No primary after domain-fit → best supporting; note the limitation.
+4. No primary after domain-fit → best supporting; note the limitation. Does
+   NOT apply when the demotion reason was tier mismatch — see "Off-tier is
+   NOT a fallback" and "Indie DIY baseline".
 5. kept empty → value=null, confidence=low, explain.
 6. Copy primary_source_date/primary_source_quote from the chosen source.
-7. Note: which source, domain fit assessment, freshness, why."""
+7. Note: which source, domain fit assessment, freshness, why. When tier-fit
+   filtering removed every primary candidate, the note MUST explicitly state
+   that fact so downstream code knows the value is either null or the DIY
+   baseline, not a biased agency quote dressed as primary."""
 
     def item(c: SourceExtractionConverted) -> dict[str, Any]:
         rec: dict[str, Any] = {

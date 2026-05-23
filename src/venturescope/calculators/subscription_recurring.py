@@ -77,6 +77,7 @@ class _Inputs:
     opex_rent_utilities: _InputValue
     opex_marketing: _InputValue  # monthly_marketing_spend
     opex_other: _InputValue
+    fixed_serving_cost: _InputValue | None
     founding_capital: _InputValue  # starting_capital
     capex_initial: _InputValue
     launch_horizon_months: int
@@ -313,6 +314,13 @@ def _collect_inputs(
     assert founding_capital is not None
     assert capex_initial is not None
 
+    fixed_serving_cost = _optional_float(
+        "core.fixed_serving_cost_monthly",
+        document.core.fixed_serving_cost_monthly,
+        errors=errors,
+        is_money=True,
+    )
+
     _validate_positive(price_per_unit, errors)
     _validate_non_negative(subscribers_initial, errors)
     _validate_non_negative(variable_cost_per_unit, errors)
@@ -322,6 +330,8 @@ def _collect_inputs(
     _validate_non_negative(opex_other, errors)
     _validate_non_negative(founding_capital, errors)
     _validate_non_negative(capex_initial, errors)
+    if fixed_serving_cost is not None:
+        _validate_non_negative(fixed_serving_cost, errors)
 
     churn_rate_monthly = _resolve_churn(customer_dynamics, errors=errors)
     if churn_rate_monthly is not None:
@@ -412,6 +422,7 @@ def _collect_inputs(
             founding_capital,
             capex_initial,
             cac,
+            fixed_serving_cost,
         ],
         errors=errors,
     )
@@ -439,6 +450,8 @@ def _collect_inputs(
         founding_capital,
         capex_initial,
     ]
+    if fixed_serving_cost is not None:
+        used_parameters.append(fixed_serving_cost)
     if organic_new_subscribers is not None:
         used_parameters.append(organic_new_subscribers)
     if cac is not None:
@@ -460,6 +473,7 @@ def _collect_inputs(
         opex_rent_utilities=opex_rent_utilities,
         opex_marketing=opex_marketing,
         opex_other=opex_other,
+        fixed_serving_cost=fixed_serving_cost,
         founding_capital=founding_capital,
         capex_initial=capex_initial,
         launch_horizon_months=launch_horizon_months,
@@ -654,6 +668,7 @@ def _build_monthly_rows(
         + inputs.opex_rent_utilities.value
         + inputs.opex_marketing.value
         + inputs.opex_other.value
+        + (inputs.fixed_serving_cost.value if inputs.fixed_serving_cost is not None else 0.0)
     )
     previous_mrr_end = 0.0
     operating_started = False
@@ -761,6 +776,7 @@ def _build_summary(
         + inputs.opex_rent_utilities.value
         + inputs.opex_marketing.value
         + inputs.opex_other.value
+        + (inputs.fixed_serving_cost.value if inputs.fixed_serving_cost is not None else 0.0)
     )
     gross_margin_per_subscriber = inputs.price_per_unit.value - inputs.variable_cost_per_unit.value
     gross_margin_pct = (
@@ -1281,6 +1297,8 @@ def _analysis_inputs(inputs: _Inputs) -> list[_InputValue]:
         inputs.opex_other,
         inputs.capex_initial,
     ]
+    if inputs.fixed_serving_cost is not None:
+        values.append(inputs.fixed_serving_cost)
     if inputs.cac is not None:
         values.append(inputs.cac)
     if inputs.effective_tax_rate is not None:
@@ -1341,6 +1359,7 @@ def _input_field_name(path: str) -> str | None:
         "core.opex_rent_utilities_monthly": "opex_rent_utilities",
         "core.opex_marketing_monthly": "opex_marketing",
         "core.opex_other_monthly": "opex_other",
+        "core.fixed_serving_cost_monthly": "fixed_serving_cost",
         "core.founding_capital": "founding_capital",
         "core.capex_initial": "capex_initial",
         "core.effective_tax_rate": "effective_tax_rate",

@@ -116,6 +116,22 @@ def _status_for(confidence_label: ConfidenceLabel | None) -> ParameterStatus:
     return ParameterStatus.FOUND
 
 
+def _values_match(prior: Any, current: Any) -> bool:
+    """True, если значение, которое пользователь подтверждает, совпадает с тем,
+    что уже лежит в leaf. Для float — допуск 1e-6 в относительной величине,
+    чтобы 3.99 vs 3.990000001 не считались разными.
+    """
+    if prior is None or current is None:
+        return False
+    if isinstance(prior, int | float) and isinstance(current, int | float):
+        a, b = float(prior), float(current)
+        if a == b:
+            return True
+        scale = max(abs(a), abs(b), 1.0)
+        return abs(a - b) / scale < 1e-6
+    return prior == current
+
+
 def navigate_schema_path(
     schema_dict: dict[str, Any],
     path: str,
@@ -255,7 +271,12 @@ def merge_evidence(
     else:
         source_value = str(raw_source)
     source = SourceType(source_value)
-    status = _status_for(evidence.confidence)
+
+    # «USER подтверждает то, что мы уже нашли»: source становится USER, но число
+    # не меняется. В этом случае метаданные исходного источника (web-ссылки и
+    # исходную ``confidence``) сохраняем — USER-подтверждение не делает значение
+    # достовернее, чем то, что подсунул web-поиск, и не должно стирать grounding.
+    user_confirmed = source == SourceType.USER and _values_match(leaf.get("value"), evidence.value)
 
     # ADR-0005 §A: ``source_urls`` (when supplied) is the authoritative
     # cleaned list. The caller (``_collect_source_urls``) has already filtered
@@ -272,10 +293,31 @@ def merge_evidence(
         # Back-compat: only fall back when caller didn't pass the list at all.
         if not refs and not caller_supplied_urls and evidence.source_url:
             refs.append(evidence.source_url)
+    elif user_confirmed:
+        # Сохраняем web-ссылки из старого leaf — чтобы UI показал
+        # «user · 🔗 link» и пользователь видел оригинальный источник.
+        prior_refs = leaf.get("source_refs") or []
+        if isinstance(prior_refs, list):
+            for url in prior_refs:
+                if isinstance(url, str) and url and url not in refs:
+                    refs.append(url)
+
+    # Confidence для USER-confirm берём из исходного leaf'а: уверенность web-поиска
+    # к моменту подтверждения уже была вычислена и зафиксирована — пользовательское
+    # «да» её не повышает.
+    effective_confidence = evidence.confidence
+    if user_confirmed:
+        prior_confidence = leaf.get("confidence")
+        if prior_confidence is not None:
+            effective_confidence = prior_confidence  # type: ignore[assignment]
+    status = _status_for(effective_confidence)
 
     source_ref: str | None
     if source == SourceType.USER:
-        source_ref = "planner:user_answer"
+        # Для USER-подтверждённых значений в primary ref кладём первую сохранённую
+        # web-ссылку, если она есть — UI берёт её для рендера кликабельной ссылки.
+        # Иначе — sentinel "planner:user_answer".
+        source_ref = refs[0] if refs else "planner:user_answer"
     elif refs:
         source_ref = refs[0]
     else:
@@ -290,12 +332,23 @@ def merge_evidence(
     payload["source"] = source_value
     payload["source_ref"] = source_ref
     payload["source_refs"] = refs
-    # Контракт хранит метку «low/medium/high» — float ``confidence_value``
-    # вычислен только для определения ``status`` ниже и для downstream-кода,
-    # который ещё может ожидать число; на сам Parameter ложится метка.
-    payload["confidence"] = evidence.confidence
+    # Контракт хранит метку «low/medium/high». Для USER-подтверждения берём
+    # исходную confidence из leaf (через ``effective_confidence``), чтобы
+    # подтверждение не подменяло уверенность поиска.
+    payload["confidence"] = effective_confidence
     payload["status"] = status.value
     payload["notes"] = evidence.note
+
+    # ADR-0006 §E: Level-2 formula for direct-fields (rent case). Кладём только
+    # когда не пишем components+aggregation ниже — Parameter validator запрещает
+    # одновременное наличие формулы и SUM-разбивки. В average-кейсе компоненты
+    # обязательны → формулу не сохраняем (там её и нет — это среднее, не формула).
+    if evidence.formula is not None and evidence.aggregation != "average":
+        payload["formula"] = evidence.formula.model_dump(mode="json")
+    elif "formula" in payload:
+        # USER-confirm не должен оставлять stale formula из предыдущего web-поиска
+        # на leaf (мы не пересчитываем формулу при user-edit).
+        payload["formula"] = None
 
     # Раскладка усреднённого значения: если значение получено как среднее по
     # нескольким источникам — пишем компоненты, чтобы UI калькулятора показывал

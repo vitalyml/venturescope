@@ -35,9 +35,13 @@
   },
   "field_acquisition": {
     "revenue_streams[0].variable_cost_per_unit": {
-      "mode": "percent_of_reference_plus_sum",
-      "reference_path": "revenue_streams[0].price_per_unit",
+      "mode": "component_sum",
       "output_unit": "money/subscriber/month",
+      "source_preference": ["WEB", "USER"]
+    },
+    "core.fixed_serving_cost_monthly": {
+      "mode": "component_sum",
+      "output_unit": "money/month",
       "source_preference": ["WEB", "USER"]
     },
     "core.opex_salaries_monthly": {

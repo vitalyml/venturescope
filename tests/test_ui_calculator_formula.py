@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from venturescope.contracts import (
     AtomicParameter,
+    Formula,
+    FormulaComponent,
     Parameter,
     ParameterAggregation,
     ParameterComponent,
@@ -16,7 +18,6 @@ from venturescope.contracts import (
     SourceType,
 )
 from venturescope.ui.calculator import (
-    FormulaComponent,
     _formula_from_parameter,
 )
 
@@ -64,11 +65,23 @@ def test_formula_for_sum_aggregate_renders_plus_separated_expression() -> None:
 
     assert formula is not None
     assert formula.expression == "opex_marketing_monthly = fb_ads + google_ads + content_team"
-    assert formula.components == (
-        FormulaComponent("fb_ads", 1500.0, "USD/month", "https://fb.example.com"),
-        FormulaComponent("google_ads", 1800.0, "USD/month", "https://google.example.com"),
-        FormulaComponent("content_team", 900.0, "USD/month", "https://contently.example.com"),
-    )
+    assert formula.components == [
+        FormulaComponent(
+            label="fb_ads", value=1500.0, unit="USD/month", source_url="https://fb.example.com"
+        ),
+        FormulaComponent(
+            label="google_ads",
+            value=1800.0,
+            unit="USD/month",
+            source_url="https://google.example.com",
+        ),
+        FormulaComponent(
+            label="content_team",
+            value=900.0,
+            unit="USD/month",
+            source_url="https://contently.example.com",
+        ),
+    ]
 
 
 def test_formula_for_average_renders_avg_wrapper() -> None:
@@ -157,3 +170,66 @@ def test_formula_none_for_parameter_without_aggregation() -> None:
 
 def test_formula_none_for_missing_parameter() -> None:
     assert _formula_from_parameter("x", None) is None
+
+
+def test_formula_picks_up_level_2_formula_on_direct_parameter() -> None:
+    """ADR-0006: для direct-поля с собственной formula раскладку берём её,
+    а не строим из (несуществующих) компонент."""
+    param = Parameter[float](
+        value=2000.0,
+        unit="EUR/month",
+        status=ParameterStatus.FOUND,
+        source=SourceType.WEB,
+        formula=Formula(
+            expression="area_sqm * price_per_sqm",
+            components=[
+                FormulaComponent(label="area_sqm", value=80.0, unit="m^2"),
+                FormulaComponent(label="price_per_sqm", value=25.0, unit="EUR/m^2/month"),
+            ],
+        ),
+    )
+    formula = _formula_from_parameter("core.opex_rent_utilities_monthly", param)
+    assert formula is not None
+    assert formula.expression == "area_sqm * price_per_sqm"
+    assert [c.label for c in formula.components] == ["area_sqm", "price_per_sqm"]
+
+
+def test_formula_nests_level_2_inside_level_1_component() -> None:
+    """ADR-0006: Level-1 SUM-компонент со своей Level-2 формулой
+    несёт её через ``sub_formula`` — UI развернёт вложенно."""
+    sub = Formula(
+        expression="price_per_laptop * team_size",
+        components=[
+            FormulaComponent(label="price_per_laptop", value=1500.0, unit="EUR"),
+            FormulaComponent(label="team_size", value=3, unit="people"),
+        ],
+    )
+    equipment = ParameterComponent(
+        key="equipment",
+        label=AtomicParameter[str](value="Equipment", status=ParameterStatus.FOUND),
+        value=AtomicParameter[float](
+            value=4500.0,
+            unit="EUR",
+            status=ParameterStatus.FOUND,
+            source=SourceType.CALCULATED,
+            formula=sub,
+        ),
+    )
+    legal = _component("legal", value=800.0, unit="EUR")
+    legal.label = AtomicParameter[str](value="Legal", status=ParameterStatus.FOUND)
+    param = Parameter[float](
+        value=5300.0,
+        unit="EUR",
+        status=ParameterStatus.FOUND,
+        source=SourceType.CALCULATED,
+        aggregation=ParameterAggregation.SUM,
+        components=[equipment, legal],
+    )
+    formula = _formula_from_parameter("core.capex_initial", param)
+    assert formula is not None
+    assert formula.expression == "core.capex_initial = equipment + legal"
+    equipment_component = next(c for c in formula.components if c.label == "equipment")
+    assert equipment_component.sub_formula is not None
+    assert equipment_component.sub_formula.expression == "price_per_laptop * team_size"
+    legal_component = next(c for c in formula.components if c.label == "legal")
+    assert legal_component.sub_formula is None

@@ -6,6 +6,7 @@ from typing import Any, Literal, NotRequired, TypedDict
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from venturescope.contracts.field_docs import ContributingSource
+from venturescope.contracts.parameters import Formula
 from venturescope.schema.base import SourceType
 
 FieldSource = Literal["web", "user", "either"]
@@ -52,6 +53,11 @@ class FieldEvidence(BaseModel):
     aggregation: Literal["single", "average"] = "single"
     averaged_from_count: int = 1
     contributing_sources: list[ContributingSource] = Field(default_factory=list)
+    # ADR-0006 §E: Level-2 формула, если search-агент посчитал значение
+    # через ``compute`` (rent = area × price_per_sqm, salary = gross × (1+tax)).
+    # ``None`` — значение атомарное, без формулы. Дальше планер кладёт это
+    # на ``AtomicParameter.formula`` соответствующего Parameter/ParameterComponent.value.
+    formula: Formula | None = None
 
 
 class Attempt(BaseModel):

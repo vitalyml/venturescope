@@ -47,12 +47,11 @@ def test_parent_source_preference_wins_when_component_unset() -> None:
 
 
 def test_build_dynamic_recipes_propagates_static_parent_metadata() -> None:
-    """Static profile metadata (mode/reference_path/output_unit/source_preference)
-    flows from JSON-style parent into the dynamic recipe."""
+    """Static profile metadata (mode/output_unit/source_preference) flows from
+    JSON-style parent into the dynamic recipe."""
     static_fa = {
         "revenue_streams[0].variable_cost_per_unit": {
-            "mode": "percent_of_reference_plus_sum",
-            "reference_path": "revenue_streams[0].price_per_unit",
+            "mode": "component_sum",
             "output_unit": "money/subscriber/month",
             "source_preference": ["WEB", "USER"],
         }
@@ -65,8 +64,7 @@ def test_build_dynamic_recipes_propagates_static_parent_metadata() -> None:
     }
     recipes = build_dynamic_recipes(specs, static_fa)
     recipe = recipes["revenue_streams[0].variable_cost_per_unit"]
-    assert recipe.mode == "percent_of_reference_plus_sum"
-    assert recipe.reference_path == "revenue_streams[0].price_per_unit"
+    assert recipe.mode == "component_sum"
     assert recipe.output_unit == "money/subscriber/month"
     assert recipe.source_preference == [SourceType.WEB, SourceType.USER]
     # Components inherit parent preference (their own is None).
@@ -76,6 +74,28 @@ def test_build_dynamic_recipes_propagates_static_parent_metadata() -> None:
             SourceType.WEB,
             SourceType.USER,
         ]
+
+
+def test_decomposition_plan_accepts_empty_components() -> None:
+    """ADR-0006 §D: LLM может ответить пустым списком — это валидный ответ
+    «декомпозиция не нужна»."""
+    from venturescope.planner.decompose import _DecompositionPlan
+
+    plan = _DecompositionPlan.model_validate({"components": []})
+    assert plan.components == []
+
+
+def test_build_dynamic_recipes_skips_empty_specs() -> None:
+    """Пустой specs → recipe не создаётся, поле падает в direct."""
+    static_fa = {
+        "core.capex_initial": {
+            "mode": "component_sum",
+            "output_unit": "money",
+            "source_preference": ["WEB"],
+        }
+    }
+    recipes = build_dynamic_recipes({"core.capex_initial": []}, static_fa)
+    assert recipes == {}
 
 
 def test_proactive_decompositions_is_lazy_one_llm_call_per_tick(
@@ -103,7 +123,13 @@ def test_proactive_decompositions_is_lazy_one_llm_call_per_tick(
 
     call_log: list[str] = []
 
-    def fake_generate(path: str, _idea: Any, _llm: Any) -> list[dict[str, Any]]:
+    def fake_generate(
+        path: str,
+        _idea: Any,
+        _llm: Any,
+        *,
+        output_unit: str | None = None,
+    ) -> list[dict[str, Any]]:
         call_log.append(path)
         return [
             {"key": "a", "label": "Component A", "web_query": None},
