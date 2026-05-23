@@ -11,6 +11,7 @@ import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 
 from venturescope import config as app_config
+from venturescope.conversation import graph as graph_module
 from venturescope.conversation.graph import (
     SOFT_NOTICE_PREFIX,
     CompiledConversationGraph,
@@ -41,6 +42,18 @@ def _reset_planner_caches() -> Iterator[None]:
     planner_agent._llm.cache_clear()
     get_planner_settings.cache_clear()
     app_config.get_settings.cache_clear()
+
+
+@pytest.fixture
+def allow_generic_profile(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Widen the supported-profile gate so planner tests can drive the generic
+    stand-in profile end-to-end. Real routing never emits ``generic``; tests use
+    it as a profile-agnostic fixture to exercise planner mechanics."""
+    monkeypatch.setattr(
+        graph_module,
+        "SUPPORTED_PROFILES",
+        graph_module.SUPPORTED_PROFILES | {"generic"},
+    )
 
 
 @pytest.fixture
@@ -490,7 +503,9 @@ def test_first_turn_routes_then_planner_asks_field(
     _assert_english(state_out["assistant_reply"])
 
 
-def test_soft_extraction_retry_prefixes_notice(install_fake_llm: Any) -> None:
+def test_soft_extraction_retry_prefixes_notice(
+    install_fake_llm: Any, allow_generic_profile: None
+) -> None:
     """Two consecutive ask_user calls with the same target → soft-retry banner."""
     target = "revenue_streams[0].price_per_unit"
     install_fake_llm(
@@ -556,7 +571,9 @@ def test_soft_extraction_retry_prefixes_notice(install_fake_llm: Any) -> None:
     _assert_english(third["assistant_reply"])
 
 
-def test_finalizes_when_planner_decides_finish(install_fake_llm: Any) -> None:
+def test_finalizes_when_planner_decides_finish(
+    install_fake_llm: Any, allow_generic_profile: None
+) -> None:
     """Planner returns finish → outer graph reports finalized + bullet summary."""
     target = "revenue_streams[0].price_per_unit"
     install_fake_llm(
@@ -624,7 +641,7 @@ def test_finalizes_when_planner_decides_finish(install_fake_llm: Any) -> None:
 
 
 def test_run_turn_supports_implicit_conversation_id_from_thread_id(
-    install_fake_llm: Any,
+    install_fake_llm: Any, allow_generic_profile: None
 ) -> None:
     """When state_in omits conversation_id, run_turn derives it from thread_id."""
     target = "revenue_streams[0].price_per_unit"
