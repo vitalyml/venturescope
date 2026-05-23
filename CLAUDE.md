@@ -142,6 +142,7 @@ User browser
        │        │   │    └─ SchemaDialogRouter ← delegates to router/
        │        │   ├─ planner_step
        │        │   │    └─ Planner subgraph   ← planner/ (plan / search / calculate)
+       │        │   │         ├─ search/       ← web-research subagent (search_field)
        │        │   │         ├─ calculators/  ← deterministic calculator engine
        │        │   │         └─ extraction/   ← prompts + deep-merge helpers
        │        │   └─ persist
@@ -184,8 +185,9 @@ Before reading files broadly, use code-review-graph MCP.
 | Change DB schema | `db/models.py`, `alembic/` |
 | Change business document contract | `src/venturescope/contracts/IMPLEMENTATION.md`, `docs/adr/adr-0002-business-document-contracts.md` |
 | Change planner agent / decision policy | `planner/agent.py` |
-| Change planner search / acquisition tools | `planner/search.py`, `planner/acquisition.py`, `planner/lightpanda.py` |
+| Change planner acquisition (decision → user/search/calc) | `planner/acquisition.py` |
 | Change planner prompts / decomposition | `planner/prompts.py`, `planner/decompose.py` |
+| Change web-search subagent (loop, map-reduce, cache) | `search/` |
 | Change calculator engine | `calculators/subscription_recurring.py`, `calculators/SIMPLE_SUBSCRIPTION_V1.md` |
 | Change extraction prompts / merge helpers | `extraction/` (prompts + deep-merge; main extraction loop lives in planner) |
 | Change schema fields | `contracts/` first; `schema/` is a compatibility re-export layer |
@@ -213,6 +215,9 @@ Before reading files broadly, use code-review-graph MCP.
 | `SchemaDialogRouter` | `conversation/router_adapter.py` | Wraps `router/` into `ConversationRouter` protocol |
 | `run_planner_step` / `build_planner_graph` | `planner/__init__.py`, `planner/agent.py` | Outer-turn entry to the planner subgraph; returns `PlannerStepResult`. |
 | `BusinessIdea` / `PlannerDecision` / `FieldEvidence` | `planner/schema.py` | Planner state, decision, and evidence records. |
+| `search_field` | `search/public.py` | Sole public entry to the web-research subagent — resolves one `target_field` to `(FieldEvidence \| None, SearchTelemetry)`. |
+| `SearchBudget` / `SearchTelemetry` | `search/schema.py` | Per-call search budget override and always-returned diagnostics. |
+| `Formula` / `FormulaComponent` | `contracts/parameters.py` | Level-2 derivation stored on the `formula` field of `AtomicParameter` — arithmetic expression plus grounded components (ADR-0006). |
 | `calculate_subscription_recurring` | `calculators/subscription_recurring.py` | Deterministic Simple Subscription V1 calculator: monthly rows, summary KPIs, tornado, Monte Carlo. |
 | `render_calculator_panel` | `ui/panel.py` | Renders the Streamlit Calculator tab (inputs, KPIs, charts) |
 | `MSGPACK_ALLOWLIST` | `checkpoint_serde.py` | Single source of truth for LangGraph msgpack-serializable types across both checkpointers. |
@@ -280,12 +285,39 @@ Owns the inner LangGraph subgraph that drives evidence search, structured propos
 | `schema.py` | Pydantic models for planner state: `PlannerState`, `State`, `Attempt`, `FieldEvidence`, `PlannerDecision`, `BusinessIdea`, `SearchHit`, `SearchResult`. |
 | `schema_adapter.py` | Translates between the planner's evidence/decisions and `BusinessDocument` patches. |
 | `prompts.py` | Agent prompts for plan/search/decompose turns. |
-| `decompose.py` | Splits an aggregate field into one-level components when the user-supplied total is unexplained. |
-| `acquisition.py` | Helpers that turn a planner decision into a question for the outer graph. |
-| `search.py`, `lightpanda.py` | Search backends and the Lightpanda HTTP fetcher used during evidence gathering. |
+| `decompose.py` | Splits an aggregate field into one-level components when the user-supplied total is unexplained. Per ADR-0006 §D, the LLM may return an empty component list (decomposition is opt-out); the field then behaves as `direct` and is passed to the search subagent. |
+| `acquisition.py` | Helpers that turn a planner decision into a question for the outer graph; also composes component payloads into `Parameter` patches once all sub-values are collected. |
 | `config.py` | `PlannerSettings` / `get_planner_settings()` — model names, iteration limits, max ask-user attempts. |
 
+Web search is delegated to the top-level `search/` package via `search_field(...)` — the planner does not own search backends or HTTP fetching anymore. See `search/` below and ADR-0005.
+
 The planner's checkpointed state is co-serialized with the outer graph's state via `checkpoint_serde.MSGPACK_ALLOWLIST`; any new Pydantic type stored in planner state must be added there.
+
+---
+
+### `search/` — web-research subagent
+
+Standalone subagent that resolves a single `target_field` to a `FieldEvidence` by orchestrating grounded web search, per-source extraction (map), and final reduction. Called from the planner's `search_node`; never imports from `venturescope.planner.*` (planner depends on search, not vice versa). See ADR-0005 (subsystem + per-parameter acquisition policy) and ADR-0006 (two-layer formula model: Level-1 component SUM × Level-2 arithmetic formula).
+
+| File | Role |
+|---|---|
+| `public.py` | `search_field(*, target_field, idea, conversation_context, budget, on_event, ...)` — the only entry point the planner uses. Builds strong + weak LLM clients, ADK client, optional Postgres cache, then hands off to `agent.run_search_agent`. Returns `(FieldEvidence \| None, SearchTelemetry)`. |
+| `agent.py` | LLM agent loop with three tools: `search_sub_metric` (delegates to `subsearch.execute_sub_search`), `compute` (safe arithmetic via `compute.evaluate_formula`), `finish` (returns final value + optional Level-2 `formula` + `variables`). Multiple `search_sub_metric` calls in one turn run in parallel. |
+| `subsearch.py` | Map-reduce pipeline for one `search_sub_metric` call: cache lookup → grounded ADK call → HEAD-resolve redirect URLs → fetch top-K via lightpanda + trafilatura → per-source map (weak LLM) → FX convert → filter → synthesis gate → reduce (strong LLM) → cache write. Rejects off-tier fallback in reduce. |
+| `compute.py` | `evaluate_formula(expression, variables)` — `simpleeval`-backed evaluator restricted to `+ - * / ()` and supplied numeric variables. No functions, no magic numbers in the expression. |
+| `engine.py` | `GoogleAdkSearch` — sync adapter over `GeminiClient.grounded_web_search`. `ADK_SYNTHESIS_URL` constant filters synthesis-only "sources" from user-facing attribution (ADR-0005 §A). |
+| `cache.py` | Postgres-backed cache for `search_sub_metric`. Key = `sha256(query\|measurement_spec\|location\|currency)`; `conversation_context` is intentionally excluded so two conversations reuse cached lookups. A row with `evidence_json IS NULL` is a negative cache entry. |
+| `lightpanda.py` | Subprocess wrapper around the `lightpanda` headless-browser binary used for page rendering during fetch. |
+| `events.py` | `ResearchEvent` Pydantic payload + `emit()` helper — structured progress events forwarded to the planner's `on_event` callback for UI cards. |
+| `schema.py` | Public data types: `SearchBudget` (per-call override of `SearchSettings`) and `SearchTelemetry` (always returned, even on technical failure). |
+| `config.py` | `SearchSettings` / `get_search_settings()` — agent + weak + ADK model names, tool-call ceiling, parallelism, top-K, cache TTL, transient-retry knobs. All overridable via `VENTURESCOPE_SEARCH_*` env vars. |
+
+Failure modes (mirror `docs/search-integration/plan.md`):
+
+- A: agent calls `finish` → `FieldEvidence` populated.
+- B: `max_tool_calls` exhausted without `finish` → `(None, telemetry)`.
+- C: upstream LLM/ADK error after transient retries → `(None, telemetry)`.
+- D: agent finishes with `value=null` → `FieldEvidence(value=None, confidence="low")`.
 
 ---
 
@@ -409,6 +441,20 @@ Current direction:
 - Patch paths target whole parameters or document-level fields, not parameter
 
   subfields such as `.value`, `.confidence`, or component internals.
+
+- **Two-layer formula model (ADR-0006).** A single number on a parameter can be
+  assembled in two orthogonal ways: **Level 1** — `Parameter.components +
+  aggregation` (SUM of unit-consistent components, owned by the planner); **Level
+  2** — `AtomicParameter.formula` of type `Formula | None` (free arithmetic
+  `+ - * / ()` over grounded variables, owned by the search subagent's `compute`
+  tool). Level 2 may appear inside a Level-1 component or directly on a
+  parameter with no Level-1 decomposition. A `Parameter` validator forbids
+  carrying both `formula` and `components` / `aggregation` simultaneously.
+
+- **Provenance lists.** `AtomicParameter.source_refs: list[str]` (ADR-0005)
+  holds the full list of supporting URLs (e.g. all grounding URLs from a web
+  search). `source_ref` (singular) is kept as the primary URL — typically
+  `source_refs[0]` — for back-compat with existing snapshots and UI.
 
 ### `schema/` — compatibility exports and profile JSON
 

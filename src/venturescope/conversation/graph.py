@@ -37,6 +37,8 @@ from .state import ConversationState, Msg
 
 SOFT_NOTICE_PREFIX = "I couldn't fully parse that — let's try again. "
 
+SUPPORTED_PROFILES: frozenset[str] = frozenset({"subscription_recurring"})
+
 logger = get_logger(__name__)
 
 type CompiledConversationGraph = CompiledStateGraph[
@@ -121,6 +123,22 @@ def build_graph(
             routing_result.profile_name,
             routing_result.confidence,
         )
+
+        if routing_result.profile_name not in SUPPORTED_PROFILES:
+            display = _display_name(load_profile(routing_result.profile_name))
+            updates.update(
+                {
+                    "assistant_reply": (
+                        f'This looks like the "{display}" profile. '
+                        "Financial analysis for this profile is still in development — "
+                        "only the Subscription / Recurring Model is available right now."
+                    ),
+                    "router_session": None,
+                    "router_rationale": routing_result.rationale,
+                    "status": "finalized",
+                }
+            )
+            return updates
 
         idea = _build_business_idea(state)
         updates.update(

@@ -123,6 +123,7 @@ All Python commands in this repository are expected to run through Poetry.
 
 - For a normal run, set `OPENAI_API_KEY` in `.env`.
 - For deterministic local or test-style runs, enable fake mode with `VENTURESCOPE_FAKE_LLM=1` and `VENTURESCOPE_FAKE_ROUTER_CLIENT=1`.
+- The web-search subagent is configured via `VENTURESCOPE_SEARCH_*` variables (model tiers, parallelism, tool-call ceiling, cache TTL). All defaults live in `src/venturescope/search/config.py` (`SearchSettings`); see `.env.example` for the full list. `GOOGLE_API_KEY` (and optional `GOOGLE_API_KEY_FALLBACK[_N]` rotation slots) powers the grounded web search through Gemini ADK.
 
 ## Common development commands
 
@@ -147,7 +148,8 @@ poetry run venturescope-router-eval  # router calibration dataset
 
 ## Key project docs
 
-- `docs/c4/README.md` — C4 architecture diagrams and rendering notes. Don't forget to `make c4-render` to see diagrams. 
+- `docs/c4/README.md` — C4 architecture diagrams and rendering notes. Don't forget to `make c4-render` to see diagrams.
 - `src/venturescope/contracts/IMPLEMENTATION.md` — canonical business-document implementation guide
+- `docs/adr/` — Architecture Decision Records
 
 If you are changing the business document, profiles, planner flow, or conversation persistence, start with those documents before editing code.
