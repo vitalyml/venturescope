@@ -832,12 +832,21 @@ def execute_sub_search(
     real_kept = [c for c in kept if "gemini.google.com" not in c.raw.source_url]
     if not real_kept:
         telemetry["synthesis_only"] = True
+        # Actionable hint for the agent loop: synthesis-only commonly means the
+        # query was too niche for the open web. Prefer ONE broader retry over
+        # giving up — see "PROGRESSIVE BROADENING" in search/agent.py system
+        # prompt. The agent reads this note and decides whether to broaden.
         evidence = FieldEvidence(
             value=None,
             confidence="low",
             note=(
                 "No real sources kept — only AI synthesis available. "
-                "Cannot produce a reliable estimate."
+                "Cannot produce a reliable estimate. "
+                "HINT: query may be too niche; try ONE broader query "
+                "(drop the most-specific qualifier — industry, tier, "
+                "geography, or year — pick whichever is most narrowing) "
+                "before falling back to user. Mark `finish.note` as "
+                "'broadened from <original>' and cap confidence at 'medium'."
             ),
             contributing_sources=[
                 ContributingSource(
