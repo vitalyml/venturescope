@@ -255,6 +255,7 @@ def _fetch_clean(url: str) -> tuple[str, str | None, str | None]:
     try:
         html = lightpanda_fetch(url, dump="html", strip_mode=None, timeout_s=LIGHTPANDA_TIMEOUT_S)
     except (LightpandaTimeoutError, LightpandaError) as exc:
+        log.warning("lightpanda fetch failed for %s: %s: %s", url, type(exc).__name__, exc)
         return "", None, f"lightpanda: {type(exc).__name__}"
     page_date = _extract_html_date(html)
     try:
