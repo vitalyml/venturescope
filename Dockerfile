@@ -2,7 +2,13 @@ FROM python:3.12-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
+    ca-certificates \
     && rm -rf /var/lib/apt/lists/*
+
+ARG LIGHTPANDA_URL=https://github.com/lightpanda-io/browser/releases/download/nightly/lightpanda-x86_64-linux
+RUN curl -fSL "$LIGHTPANDA_URL" -o /usr/local/bin/lightpanda && \
+    chmod +x /usr/local/bin/lightpanda && \
+    /usr/local/bin/lightpanda version
 
 RUN pip install poetry==2.1.1
 
