@@ -894,12 +894,24 @@ def _redirect_derived_direct_decision(
     recipes: Mapping[str, FieldAcquisition],
     decision: PlannerDecision,
 ) -> PlannerDecision:
-    if (
-        decision.action not in {"search", "ask_user"}
-        or not decision.target_field
-        or decision.target_component is not None
-        or not is_derived_field(decision.target_field, recipes)
-    ):
+    target_field = decision.target_field
+    if decision.action not in {"search", "ask_user"} or not target_field:
+        return decision
+
+    # LLM may hallucinate a component key for a composite field — drop it when it
+    # doesn't match any real recipe component, so the next_acquisition_task
+    # redirect below can pick a valid one. Без этого мерж после поиска падает с
+    # "field acquisition recipe not found" или "Acquisition component not found".
+    if decision.target_component is not None:
+        recipe = recipes.get(target_field)
+        valid = recipe is not None and any(
+            c.key == decision.target_component for c in recipe.components
+        )
+        if valid:
+            return decision
+        decision = decision.model_copy(update={"target_component": None})
+
+    if not is_derived_field(target_field, recipes):
         return decision
 
     settings = get_planner_settings()
@@ -910,13 +922,13 @@ def _redirect_derived_direct_decision(
         idea=state["idea"],
         last_calculation_errors=state.get("last_calculation_errors", []),
         max_attempts_per_field=settings.max_attempts_per_field,
-        only_field=decision.target_field,
+        only_field=target_field,
     )
     if task is None:
         return PlannerDecision(
             action="reflect",
             reasoning=(
-                f"{decision.target_field} is component-derived; inspect component state before "
+                f"{target_field} is component-derived; inspect component state before "
                 "asking for the aggregate."
             ),
         )
@@ -1319,10 +1331,12 @@ def plan_node(state: State) -> State:
 
     # If LLM targeted a requires-components field without an existing decomposition,
     # generate one now so _redirect_derived_direct_decision can route to components.
+    # Включаем сюда и случай с уже выставленным target_component: LLM мог придумать
+    # ключ компонента, и без рецепта мерж после поиска падает с
+    # "field acquisition recipe not found".
     if (
         decision.action in {"search", "ask_user"}
         and decision.target_field
-        and decision.target_component is None
         and decision.target_field
         in _requires_components_paths(state.get("static_field_acquisition") or {})
         and decision.target_field not in dynamic_decomps
