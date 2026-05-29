@@ -285,15 +285,15 @@ def _drive_calc_blocked(graph: Any, conversation_id: Any) -> list[PlannerStepRes
 
 def scenario_calc_blocked() -> tuple[list[str], list[dict[str, Any]], dict[str, Any]]:
     """Planner asks a component question via the deterministic acquisition path."""
-    target = "revenue_streams[0].variable_cost_per_unit"
+    target = "core.opex_other_monthly"
     _install_fake_llm(
         FakeLLMClient(
             structured_responses=[
                 PlannerDecision(
                     action="ask_user",
                     target_field=target,
-                    user_question="What is the platform fee?",
-                    suggested_answers=["15%", "20%", "30%"],
+                    user_question="What is the software tooling cost?",
+                    suggested_answers=["100", "250", "500"],
                     reasoning="need component",
                 ),
             ]
