@@ -35,7 +35,7 @@
   },
   "field_acquisition": {
     "revenue_streams[0].variable_cost_per_unit": {
-      "mode": "component_sum",
+      "mode": "direct",
       "output_unit": "money/subscriber/month",
       "source_preference": ["WEB", "USER"]
     },

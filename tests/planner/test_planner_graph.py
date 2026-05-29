@@ -622,7 +622,7 @@ def test_acquisition_gate_sets_decision_origin_deterministic(
 
 
 def test_llm_plan_lazy_decomposition_still_fires(monkeypatch: pytest.MonkeyPatch) -> None:
-    target = "revenue_streams[0].variable_cost_per_unit"
+    target = "core.opex_other_monthly"
     profile_spec = load_profile_spec("subscription_recurring")
     state = _state(iterations=1)
     state["profile_name"] = "subscription_recurring"

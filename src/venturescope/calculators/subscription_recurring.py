@@ -243,7 +243,6 @@ def _collect_inputs(
             stream.variable_cost_per_unit,
             errors=errors,
             is_money=True,
-            requires_components=True,
         ),
         _required_float(
             "core.opex_salaries_monthly",
