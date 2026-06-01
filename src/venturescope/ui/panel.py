@@ -8,14 +8,16 @@ latest dialog SchemaSnapshot when a conversation is active.
 from __future__ import annotations
 
 from hashlib import blake2s
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import pandas as pd
 import streamlit as st
 
+from venturescope.config import get_settings
 from venturescope.ui import calculator as calc
 from venturescope.ui import charts
+from venturescope.ui import paywall_ui
 
 if TYPE_CHECKING:
     from venturescope.contracts import BusinessDocument
@@ -110,10 +112,10 @@ def render_data_panel(
     manager: ConversationManager | None = None,
     conversation_id: UUID | None = None,
 ) -> None:
-    """Карточный редактор параметров — отдельная вкладка «Data».
+    """Parameter editor - dedicated 'Data' tab.
 
-    Правки пишутся в ``st.session_state`` (через ``calc.render_input_editor``),
-    вкладка Calculator подхватывает их через ``calc.current_params``.
+    Edits are written to ``st.session_state`` (via ``calc.render_input_editor``),
+    the Calculator tab picks them up via ``calc.current_params``.
     """
     document = _document_for(manager, conversation_id)
     initial_params = calc.params_from_document(document)
@@ -142,13 +144,21 @@ def render_data_panel(
 def render_calculator_panel(
     manager: ConversationManager | None = None,
     conversation_id: UUID | None = None,
+    paywall_service: Any | None = None,
 ) -> None:
     """Render the calculation results (settings, summary, charts) in the current
     Streamlit container.
 
-    Параметры берутся из ``st.session_state`` (заполняются вкладкой Data) либо,
-    если пользователь ещё не открывал Data, из последнего SchemaSnapshot.
+    Parameters are taken from ``st.session_state`` (populated by the Data tab) or,
+    if the user hasn't opened Data yet, from the latest SchemaSnapshot.
     """
+    if (
+        st.session_state.get("paywall_modal_open") 
+        and paywall_service is not None 
+        and conversation_id is not None
+    ):
+        paywall_ui.render_payment_modal(paywall_service, conversation_id, get_settings())
+
     document = _document_for(manager, conversation_id)
     params = calc.current_params(document)
 
@@ -220,6 +230,14 @@ def render_calculator_panel(
         ]
     )
 
+    def _open_payment_modal() -> None:
+        st.session_state["paywall_modal_open"] = True
+        st.rerun()
+
+    is_unlocked = False
+    if paywall_service is not None and conversation_id is not None:
+        is_unlocked = paywall_service.is_unlocked(conversation_id)
+
     with cash_tab:
         st.altair_chart(
             charts.cash_balance_chart(
@@ -231,43 +249,61 @@ def render_calculator_panel(
             use_container_width=True,
         )
     with mrr_tab:
-        st.altair_chart(
-            charts.mrr_chart(monthly, launch_horizon=launch_horizon).properties(
-                height=chart_height
-            ),
-            use_container_width=True,
-        )
+        if is_unlocked:
+            st.altair_chart(
+                charts.mrr_chart(monthly, launch_horizon=launch_horizon).properties(
+                    height=chart_height
+                ),
+                use_container_width=True,
+            )
+        else:
+            paywall_ui.render_locked_panel("MRR", _open_payment_modal)
     with subs_tab:
-        st.altair_chart(
-            charts.subscribers_chart(monthly, launch_horizon=launch_horizon).properties(
-                height=chart_height
-            ),
-            use_container_width=True,
-        )
+        if is_unlocked:
+            st.altair_chart(
+                charts.subscribers_chart(monthly, launch_horizon=launch_horizon).properties(
+                    height=chart_height
+                ),
+                use_container_width=True,
+            )
+        else:
+            paywall_ui.render_locked_panel("Subscribers", _open_payment_modal)
     with flow_tab:
-        st.altair_chart(
-            charts.net_cash_flow_chart(monthly, launch_horizon=launch_horizon).properties(
-                height=chart_height
-            ),
-            use_container_width=True,
-        )
+        if is_unlocked:
+            st.altair_chart(
+                charts.net_cash_flow_chart(monthly, launch_horizon=launch_horizon).properties(
+                    height=chart_height
+                ),
+                use_container_width=True,
+            )
+        else:
+            paywall_ui.render_locked_panel("Net cash flow", _open_payment_modal)
     with tornado_capital_tab:
-        st.altair_chart(
-            charts.tornado_chart(
-                sr,
-                "minimum_capital_required",
-                x_title="Absolute impact on min capital (USD)",
-            ).properties(height=chart_height),
-            use_container_width=True,
-        )
+        if is_unlocked:
+            st.altair_chart(
+                charts.tornado_chart(
+                    sr,
+                    "minimum_capital_required",
+                    x_title="Absolute impact on min capital (USD)",
+                ).properties(height=chart_height),
+                use_container_width=True,
+            )
+        else:
+            paywall_ui.render_locked_panel("Tornado: min capital", _open_payment_modal)
     with tornado_cash_tab:
-        st.altair_chart(
-            charts.tornado_chart(
-                sr, "ending_cash", x_title="Absolute impact on ending cash (USD)"
-            ).properties(height=chart_height),
-            use_container_width=True,
-        )
+        if is_unlocked:
+            st.altair_chart(
+                charts.tornado_chart(
+                    sr, "ending_cash", x_title="Absolute impact on ending cash (USD)"
+                ).properties(height=chart_height),
+                use_container_width=True,
+            )
+        else:
+            paywall_ui.render_locked_panel("Tornado: ending cash", _open_payment_modal)
     with monte_carlo_tab:
-        _render_monte_carlo(sr)
+        if is_unlocked:
+            _render_monte_carlo(sr)
+        else:
+            paywall_ui.render_locked_panel("Monte Carlo", _open_payment_modal)
     with data_tab:
         _render_data(sr, monthly)
