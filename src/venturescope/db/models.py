@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
+    BigInteger,
     CheckConstraint,
     DateTime,
     Float,
@@ -23,6 +24,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 CONVERSATION_STATUSES = ("active", "finalized", "failed")
 MESSAGE_ROLES = ("user", "assistant", "system")
 TURN_STATUSES = ("processing", "complete", "failed")
+PAYWALL_STATUSES = ("pending", "confirmed", "failed", "expired", "orphaned")
 
 
 class Base(DeclarativeBase):
@@ -64,6 +66,11 @@ class Conversation(Base):
     title: Mapped[str | None] = mapped_column(String(80), nullable=True)
     detected_profile: Mapped[str | None] = mapped_column(String(128), nullable=True)
     detected_profile_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    unlocked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    payment_signature: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     messages: Mapped[list[Message]] = relationship(
         back_populates="conversation",
@@ -215,4 +222,85 @@ class SchemaSnapshot(Base):
         return (
             f"SchemaSnapshot(id={self.id!r}, conversation_id={self.conversation_id!r}, "
             f"message_id={self.message_id!r})"
+        )
+
+
+class PaywallPayment(Base):
+    """Solana USDC paywall intent + verification record.
+
+    One row per payment intent. ``reference_pubkey`` is the ephemeral
+    Solana Pay reference key that identifies which on-chain transaction
+    satisfies this intent; it is globally unique.
+
+    ``payment_signature`` is populated only after a transaction has been
+    verified against this intent and is enforced UNIQUE *only when not
+    NULL* by a partial index, so that many pending intents can coexist
+    with NULL signatures while still preventing the same signature from
+    unlocking two conversations.
+
+    ``conversation_id`` is nullable with ``ON DELETE SET NULL`` so that
+    confirmed payments survive their parent conversation being deleted
+    (they transition to status ``orphaned`` in the application layer).
+    """
+
+    __tablename__ = "paywall_payments"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'confirmed', 'failed', 'expired', 'orphaned')",
+            name="ck_paywall_payments_status",
+        ),
+        Index(
+            "ix_paywall_payments_reference_pubkey",
+            "reference_pubkey",
+            unique=True,
+        ),
+        Index(
+            "ix_paywall_payments_signature",
+            "payment_signature",
+            unique=True,
+            postgresql_where=("payment_signature IS NOT NULL"),
+        ),
+        Index("ix_paywall_payments_conversation_id", "conversation_id"),
+        {"schema": "public"},
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("public.conversations.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    reference_pubkey: Mapped[str] = mapped_column(String(64), nullable=False)
+    merchant_pubkey: Mapped[str] = mapped_column(String(64), nullable=False)
+    usdc_mint: Mapped[str] = mapped_column(String(64), nullable=False)
+    amount_atomic: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default="pending",
+        server_default="pending",
+    )
+    payment_signature: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+    confirmed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"PaywallPayment(id={self.id!r}, conversation_id={self.conversation_id!r}, "
+            f"status={self.status!r})"
         )
