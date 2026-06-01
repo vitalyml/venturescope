@@ -131,12 +131,14 @@ class ConversationManager:
         checkpointer_pool: Any,
         router: ConversationRouter,
         planner_graph: Any | None = None,
+        paywall_service: Any | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._graph = graph
         self._checkpointer_pool = checkpointer_pool
         self._router = router
         self._planner_graph = planner_graph
+        self._paywall_service = paywall_service
 
     # ------------------------------------------------------------------
     # Read-side API
@@ -167,6 +169,7 @@ class ConversationManager:
             return conversation.id if conversation is not None else None
 
     def load_history(self, conversation_id: UUID) -> ConversationView:
+        self._maybe_reconcile_late_payment(conversation_id)
         with self._session_factory() as session:
             conversation = ConversationRepo.get(session, conversation_id)
             if conversation is None:
@@ -639,6 +642,23 @@ class ConversationManager:
             ),
             snapshot_id=snapshot_id,
         )
+
+    def _maybe_reconcile_late_payment(self, conversation_id: UUID) -> None:
+        if self._paywall_service is None:
+            return
+        try:
+            with self._session_factory() as session:
+                already_unlocked = ConversationRepo.is_unlocked(session, conversation_id)
+            if already_unlocked:
+                return
+            self._paywall_service.reconcile_pending_for(conversation_id)
+        except Exception as exc:
+            logger.bind(
+                **{
+                    "conversation_id": str(conversation_id),
+                    "error_class": type(exc).__name__,
+                }
+            ).warning("conversation.paywall_reconcile_failed")
 
     def _conversation_view(
         self,
