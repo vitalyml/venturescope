@@ -244,6 +244,7 @@ notebooks/metrics/router_eval_archive/
 *.log
 .sisyphus/
 .opencode/
+.omc/
 .playwright-mcp/
 .omo/
 range/
