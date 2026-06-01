@@ -245,6 +245,7 @@ notebooks/metrics/router_eval_archive/
 .sisyphus/
 .opencode/
 .playwright-mcp/
+.omo/
 range/
 debug_last_conversation.json
 
