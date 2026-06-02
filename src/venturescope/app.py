@@ -1044,12 +1044,39 @@ def get_manager(_pool):
     )
     planner_graph = build_planner_graph(checkpointer)
 
+    import os
+
+    from venturescope.db.repositories import ConversationRepo, PaymentRepo
+    from venturescope.paywall import (
+        FakeSolanaClient,
+        LoggingSolanaClient,
+        PaywallService,
+        RpcSolanaClient,
+    )
+
+    use_real = os.getenv("VENTURESCOPE_SOLANA_REAL") == "1"
+    if use_real:
+        raw_client = RpcSolanaClient(rpc_url=settings.solana_rpc_url)
+    else:
+        raw_client = FakeSolanaClient()
+
+    client = LoggingSolanaClient(raw_client)
+
+    paywall_service = PaywallService(
+        client=client,
+        repo=PaymentRepo,
+        conv_repo=ConversationRepo,
+        settings=settings,
+        session_factory=SessionLocal,
+    )
+
     return ConversationManager(
         session_factory=SessionLocal,
         graph=graph,
         checkpointer_pool=_pool,
         router=router,
         planner_graph=planner_graph,
+        paywall_service=paywall_service,
     )
 
 
@@ -1542,7 +1569,11 @@ def main() -> None:
         with calculator_tab:
             from venturescope.ui import render_calculator_panel
 
-            render_calculator_panel(manager=manager, conversation_id=conv_id)
+            render_calculator_panel(
+                manager=manager,
+                conversation_id=conv_id,
+                paywall_service=manager._paywall_service,
+            )
 
 
 if __name__ == "__main__":

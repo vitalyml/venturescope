@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import Select, delete, func, select
@@ -10,7 +11,13 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
-from venturescope.db.models import Conversation, Message, SchemaSnapshot, SearchCache
+from venturescope.db.models import (
+    Conversation,
+    Message,
+    PaywallPayment,
+    SchemaSnapshot,
+    SearchCache,
+)
 
 
 class ConversationRepo:
@@ -94,6 +101,31 @@ class ConversationRepo:
         if conversation.title is None or conversation.title == "":
             conversation.title = title
             session.flush()
+
+    @staticmethod
+    def is_unlocked(session: Session, conversation_id: uuid.UUID) -> bool:
+        """Return ``True`` iff the conversation row exists and has ``unlocked_at`` set.
+
+        Simple PK-based read, no caching, no session-state coupling. Callers
+        own the transaction lifecycle and pass an explicit ``Session``.
+        """
+        stmt = select(Conversation.unlocked_at).where(Conversation.id == conversation_id)
+        row = session.execute(stmt).first()
+        if row is None:
+            return False
+        return row[0] is not None
+
+    @staticmethod
+    def get_unlock_signature(session: Session, conversation_id: uuid.UUID) -> str | None:
+        """Return the on-chain ``payment_signature`` that unlocked the conversation, or ``None``.
+
+        Returns ``None`` if the conversation does not exist or has not been unlocked.
+        """
+        stmt = select(Conversation.payment_signature).where(Conversation.id == conversation_id)
+        row = session.execute(stmt).first()
+        if row is None:
+            return None
+        return row[0]
 
 
 class MessageRepo:
@@ -316,6 +348,115 @@ class SearchCacheRepo:
 __all__ = [
     "ConversationRepo",
     "MessageRepo",
+    "PaymentRepo",
     "SearchCacheRepo",
     "SnapshotRepo",
 ]
+
+
+class PaymentRepo:
+    """Session-scoped repository for ``paywall_payments`` rows.
+
+    All methods are ``@staticmethod`` and take an explicit ``session`` as
+    their first argument; the caller owns the transaction lifecycle.
+    ``mark_confirmed`` mirrors the lock-then-update pattern from
+    :meth:`MessageRepo.next_seq` to serialise concurrent confirmations
+    against the same parent ``Conversation`` row.
+    """
+
+    @staticmethod
+    def create_intent(
+        session: Session,
+        *,
+        conversation_id: uuid.UUID,
+        reference_pubkey: str,
+        merchant_pubkey: str,
+        usdc_mint: str,
+        amount_atomic: int,
+        ttl_seconds: int,
+    ) -> PaywallPayment:
+        now = datetime.now(tz=UTC)
+        intent = PaywallPayment(
+            conversation_id=conversation_id,
+            reference_pubkey=reference_pubkey,
+            merchant_pubkey=merchant_pubkey,
+            usdc_mint=usdc_mint,
+            amount_atomic=amount_atomic,
+            status="pending",
+            expires_at=now + timedelta(seconds=ttl_seconds),
+        )
+        session.add(intent)
+        session.flush()
+        return intent
+
+    @staticmethod
+    def get_by_reference(
+        session: Session,
+        reference_pubkey: str,
+    ) -> PaywallPayment | None:
+        stmt = select(PaywallPayment).where(PaywallPayment.reference_pubkey == reference_pubkey)
+        return session.scalars(stmt).first()
+
+    @staticmethod
+    def get_pending_for_conversation(
+        session: Session,
+        conversation_id: uuid.UUID,
+    ) -> list[PaywallPayment]:
+        stmt = (
+            select(PaywallPayment)
+            .where(
+                PaywallPayment.conversation_id == conversation_id,
+                PaywallPayment.status == "pending",
+                PaywallPayment.expires_at > func.now(),
+            )
+            .order_by(PaywallPayment.created_at.asc())
+        )
+        return list(session.scalars(stmt).all())
+
+    @staticmethod
+    def mark_expired(session: Session, reference_pubkey: str) -> None:
+        payment = PaymentRepo.get_by_reference(session, reference_pubkey)
+        if payment is None or payment.status != "pending":
+            return
+        payment.status = "expired"
+        session.flush()
+
+    @staticmethod
+    def mark_confirmed(
+        session: Session,
+        reference_pubkey: str,
+        signature: str,
+    ) -> PaywallPayment:
+        """Atomically confirm ``reference_pubkey``'s intent with ``signature``.
+
+        Locks the parent ``Conversation`` row ``FOR UPDATE`` (mirroring
+        :meth:`MessageRepo.next_seq`) so two concurrent confirmations on
+        the same conversation serialise. Idempotent: a second call with
+        the same arguments returns the already-confirmed row unchanged
+        and never overwrites the conversation's ``unlocked_at``.
+        """
+        payment = PaymentRepo.get_by_reference(session, reference_pubkey)
+        if payment is None:
+            raise LookupError(f"paywall_payments row not found for reference {reference_pubkey!r}")
+
+        if payment.status == "confirmed":
+            return payment
+
+        conv_id = payment.conversation_id
+        if conv_id is not None:
+            lock_stmt = select(Conversation.id).where(Conversation.id == conv_id).with_for_update()
+            session.execute(lock_stmt).scalar_one()
+
+        now = datetime.now(tz=UTC)
+        payment.status = "confirmed"
+        payment.payment_signature = signature
+        payment.confirmed_at = now
+
+        if conv_id is not None:
+            conversation = session.get(Conversation, conv_id)
+            if conversation is not None and conversation.unlocked_at is None:
+                conversation.unlocked_at = now
+                conversation.payment_signature = signature
+
+        session.flush()
+        return payment

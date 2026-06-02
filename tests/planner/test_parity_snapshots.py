@@ -186,15 +186,15 @@ def _run_scenario(
         )
         return _capture_run(capture._drive_happy)
     if scenario == "calc_blocked":
-        target = "revenue_streams[0].variable_cost_per_unit"
+        target = "core.opex_other_monthly"
         _install_fake_llm(
             FakeLLMClient(
                 structured_responses=[
                     PlannerDecision(
                         action="ask_user",
                         target_field=target,
-                        user_question="What is the platform fee?",
-                        suggested_answers=["15%", "20%", "30%"],
+                        user_question="What is the software tooling cost?",
+                        suggested_answers=["100", "250", "500"],
                         reasoning="need component",
                     ),
                 ]

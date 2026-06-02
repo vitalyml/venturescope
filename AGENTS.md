@@ -46,6 +46,7 @@ VentureScope is a Poetry-managed Python 3.12 Streamlit app for explainable start
 | Change schema fields | `src/venturescope/contracts/`, `src/venturescope/schema/`, `schema/profiles/*.json` | Contracts are canonical; `schema/` keeps compatibility exports and profile JSON. |
 | Change DB schema | `src/venturescope/db/models.py`, `alembic/` | Alembic manages `public` only; checkpointer setup is separate. |
 | LLM behavior | `src/venturescope/llm/` | `GeminiClient` implements grounding; `FakeLLMClient` for tests; `LoggingLLMClient` for payloads. |
+| Paywall / Solana | `src/venturescope/paywall/`, `scripts/bootstrap_merchant_ata.py` | Devnet-only USDC paywall via Solana Pay. Includes merchant ATA bootstrap script and `docs/adr/adr-0003-devnet-usdc-paywall.md`. |
 | Browser smoke tests | `tests/e2e/` | Fixtures reset DB and run Streamlit on port `8799`; Chromium installed via `make browsers`. |
 
 ## CODE MAP
@@ -70,6 +71,9 @@ VentureScope is a Poetry-managed Python 3.12 Streamlit app for explainable start
 | `BusinessSchema` | alias | `schema/business.py` | Compatibility export for the canonical business document. |
 | `BusinessDocument` | model | `contracts/business.py` | Shared business document; `BusinessSchema` remains compatibility alias during migration. |
 | `BusinessSchemaExtractor` | class | `extraction/extractor.py` | Legacy structured extraction library; not called by production chat flow. |
+| `PaywallService` | class | `paywall/service.py` | Facade for intent creation, verification, and UI-agnostic unlock logic. |
+| `PaymentVerifier` | class | `paywall/verifier.py` | Stateless logic for verifying on-chain USDC transfers against an intent. |
+| `SolanaClient` | Protocol | `paywall/client.py` | Provider-neutral interface for Solana RPC; implemented by `RpcSolanaClient`, `FakeSolanaClient`, and `LoggingSolanaClient`. |
 
 ## CONVENTIONS
 
@@ -79,6 +83,7 @@ VentureScope is a Poetry-managed Python 3.12 Streamlit app for explainable start
 - Use Poetry for Python execution: `poetry run ...`; direct `python` is not the project command style.
 - Env defaults live in `Settings`; `.env.example` documents runtime variables.
 - Streamlit resources use `@st.cache_resource`; UI transient state stays in `st.session_state` IDs/flags.
+- Paywall log redaction: `LoggingSolanaClient` must only log pubkey/signature prefixes (first 8 chars) to avoid sensitive string leakage in JSONL logs.
 - Tests use `test_*.py`; `pyproject.toml` ignores `tests/e2e` unless invoked directly.
 - Full conversation/planner tests use real Postgres and LangGraph `PostgresSaver`; fake LLM mode uses `VENTURESCOPE_FAKE_LLM=1`.
 
@@ -89,6 +94,7 @@ VentureScope is a Poetry-managed Python 3.12 Streamlit app for explainable start
 - Do not let Alembic manage or autogenerate `langgraph.*` objects.
 - Do not emit full prompts, responses, or checkpoint payloads in subsystems; only the authorized LoggingLLMClient layer may record detailed invocation data (including user messages). All other code logs IDs/status/error classes only.
 - Do not bypass `client_message_id` idempotency or turn-in-progress checks.
+- Do not bypass paywall via mainnet or testnet RPC URLs; the implementation is strictly locked to devnet.
 - Do not call `google.genai` outside `src/venturescope/llm/gemini_client.py`.
 - Do not add Russian/Cyrillic text to UI, prompts, assistant replies, or agent docs; tests enforce English-only output.
 - Do not infer a revenue profile from product category alone; explicit monetization evidence is required.
