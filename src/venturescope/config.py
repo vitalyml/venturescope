@@ -124,6 +124,7 @@ class Settings(BaseModel):
     default_currency: str = "USD"
     default_language: str = "en"
     solana_cluster: Literal["devnet"] = "devnet"
+    solana_real: bool = False
     solana_rpc_url: str = "https://api.devnet.solana.com"
     usdc_mint: str = USDC_DEVNET_MINT
     merchant_pubkey: str | None = "8RHdv9fiuuam5Qzc2Tu96eLkskFBwk7FUYTn1SqseYgR"
@@ -215,6 +216,7 @@ def get_settings() -> Settings:
         default_currency=_validate_currency_code(os.getenv("VENTURESCOPE_DEFAULT_CURRENCY", "USD")),
         default_language=os.getenv("VENTURESCOPE_DEFAULT_LANGUAGE", "en"),
         solana_cluster=cast(Literal["devnet"], os.getenv("VENTURESCOPE_SOLANA_CLUSTER", "devnet")),
+        solana_real=_as_bool(os.getenv("VENTURESCOPE_SOLANA_REAL")),
         solana_rpc_url=os.getenv("VENTURESCOPE_SOLANA_RPC_URL", "https://api.devnet.solana.com"),
         usdc_mint=os.getenv("VENTURESCOPE_USDC_MINT", USDC_DEVNET_MINT),
         merchant_pubkey=os.getenv(
