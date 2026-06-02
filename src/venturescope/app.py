@@ -1045,8 +1045,14 @@ def get_manager(_pool):
     planner_graph = build_planner_graph(checkpointer)
 
     import os
+
     from venturescope.db.repositories import ConversationRepo, PaymentRepo
-    from venturescope.paywall import FakeSolanaClient, LoggingSolanaClient, PaywallService, RpcSolanaClient
+    from venturescope.paywall import (
+        FakeSolanaClient,
+        LoggingSolanaClient,
+        PaywallService,
+        RpcSolanaClient,
+    )
 
     use_real = os.getenv("VENTURESCOPE_SOLANA_REAL") == "1"
     if use_real:
@@ -1055,7 +1061,7 @@ def get_manager(_pool):
         raw_client = FakeSolanaClient()
 
     client = LoggingSolanaClient(raw_client)
-    
+
     paywall_service = PaywallService(
         client=client,
         repo=PaymentRepo,

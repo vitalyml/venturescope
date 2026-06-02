@@ -7,7 +7,6 @@ from venturescope.paywall import USDC_DEVNET_MINT
 from venturescope.paywall.client import FakeSolanaClient, TxRecord
 from venturescope.paywall.verifier import PaymentVerifier
 
-
 MERCHANT = "7EYnhQoR9YM3N7UoaKRoA44Uy8JeaZV3qyouov87awMs"
 REFERENCE = "Ref11111111111111111111111111111111111111111"
 SIGNATURE = "Sig11111111111111111111111111111111111111111"

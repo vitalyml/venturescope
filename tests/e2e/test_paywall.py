@@ -41,6 +41,7 @@ _FAKE_SIG = "FakeE2EPaywallSig1111111111111111111111111111111111111111111111111"
 # Page-level helpers
 # ---------------------------------------------------------------------------
 
+
 def _goto(page: Page, base_url: str, conv_id: str) -> None:
     page.goto(f"{base_url}/?conv={conv_id}")
 
@@ -75,6 +76,7 @@ def _wait_for_modal(page: Page, timeout_ms: int = 12_000) -> None:
 # ---------------------------------------------------------------------------
 # DB helper
 # ---------------------------------------------------------------------------
+
 
 def _mark_confirmed(conv_id: str, timeout: float = 20.0) -> None:
     """Poll for a pending paywall_payments row, then mark it confirmed.
@@ -116,6 +118,7 @@ def _mark_confirmed(conv_id: str, timeout: float = 20.0) -> None:
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
+
 
 def test_locked_panels_appear_before_payment(
     streamlit_server: str, seeded_conversation: str, page: Page

@@ -10,7 +10,6 @@ import pytest
 from venturescope.paywall import USDC_DEVNET_MINT
 from venturescope.paywall.client import FakeSolanaClient
 
-
 SCRIPT_PATH = Path(__file__).resolve().parents[2] / "scripts" / "bootstrap_merchant_ata.py"
 
 
@@ -84,7 +83,9 @@ def test_fake_mode_is_idempotent_across_runs(
     assert len(payload["atas"]) == 1
 
 
-def test_fake_state_seeded_returns_exists(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+def test_fake_state_seeded_returns_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
     module = _load_module()
     _write_settings(module, monkeypatch)
     state_file = tmp_path / "merchant_ata.json"
@@ -112,7 +113,9 @@ def test_fake_state_seeded_returns_exists(tmp_path: Path, monkeypatch: pytest.Mo
     assert "exists" in captured.out
 
 
-def test_real_mode_missing_ata_shows_spl_token_guidance(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+def test_real_mode_missing_ata_shows_spl_token_guidance(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
     module = _load_module()
     _write_settings(module, monkeypatch)
 
@@ -171,7 +174,9 @@ def test_settings_failure_stops_before_rpc(monkeypatch: pytest.MonkeyPatch, caps
     assert "settings error: bad settings" in captured.err
 
 
-def test_cli_overrides_cannot_bypass_settings_guards(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+def test_cli_overrides_cannot_bypass_settings_guards(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
     module = _load_module()
     _write_settings(module, monkeypatch)
 

@@ -8,6 +8,7 @@ Usage:
     VENTURESCOPE_MERCHANT_PUBKEY=... VENTURESCOPE_SOLANA_RPC_URL=... \\
         poetry run python scripts/demo_paywall_live.py
 """
+
 from __future__ import annotations
 
 import os
@@ -42,17 +43,31 @@ def _build_schema_json() -> str:
     )
     from venturescope.contracts.parameters import Parameter
 
-    def _p(value: float | int, *, unit: str, currency: str | None = None, with_component: bool = False) -> Parameter:  # type: ignore[type-arg]
+    def _p(  # type: ignore[type-arg]
+        value: float | int, *, unit: str, currency: str | None = None, with_component: bool = False
+    ) -> Parameter:
         p: Parameter = Parameter(  # type: ignore[type-arg]
-            value=value, unit=unit, currency=currency,
-            status=ParameterStatus.FOUND, source=SourceType.USER,
-            source_ref="demo-seed", confidence="high",
+            value=value,
+            unit=unit,
+            currency=currency,
+            status=ParameterStatus.FOUND,
+            source=SourceType.USER,
+            source_ref="demo-seed",
+            confidence="high",
         )
         if with_component:
-            p.components = [ParameterComponent(
-                key="line_item",
-                value=AtomicParameter(value=value, unit=unit, currency=currency, source=SourceType.USER, confidence="high"),  # type: ignore[type-arg]
-            )]
+            p.components = [
+                ParameterComponent(
+                    key="line_item",
+                    value=AtomicParameter(  # type: ignore[type-arg]
+                        value=value,
+                        unit=unit,
+                        currency=currency,
+                        source=SourceType.USER,
+                        confidence="high",
+                    ),
+                )
+            ]
         return p
 
     doc = BusinessDocument.empty()
@@ -60,7 +75,9 @@ def _build_schema_json() -> str:
     rs.price_per_unit = _p(50.0, unit="money/month", currency="USD")
     rs.units_per_month_initial = _p(100.0, unit="subscribers")
     rs.organic_new_subscribers_per_month = _p(10.0, unit="subscribers/month")
-    rs.variable_cost_per_unit = _p(10.0, unit="money/subscriber", currency="USD", with_component=True)
+    rs.variable_cost_per_unit = _p(
+        10.0, unit="money/subscriber", currency="USD", with_component=True
+    )
     cd = doc.customer_dynamics
     assert cd is not None
     cd.acquisition_cost_per_customer = _p(100.0, unit="money/subscriber", currency="USD")
@@ -102,8 +119,9 @@ def seed_conversation() -> str:
             (asst_msg_id, conv_id),
         )
         conn.execute(
-            "INSERT INTO schema_snapshots (id, conversation_id, message_id, created_at, business_schema) "
-            "VALUES (%s, %s, %s, now(), %s::jsonb)",
+            "INSERT INTO schema_snapshots"
+            " (id, conversation_id, message_id, created_at, business_schema)"
+            " VALUES (%s, %s, %s, now(), %s::jsonb)",
             (snap_id, conv_id, asst_msg_id, schema_json),
         )
         conn.commit()
@@ -125,8 +143,11 @@ def wait_for_health(url: str, timeout: float = 40.0) -> bool:
 
 def main() -> None:
     import argparse
+
     parser = argparse.ArgumentParser()
-    parser.add_argument("--conv", help="Reuse an existing conversation UUID instead of seeding a new one")
+    parser.add_argument(
+        "--conv", help="Reuse an existing conversation UUID instead of seeding a new one"
+    )
     args = parser.parse_args()
 
     for var in ("VENTURESCOPE_MERCHANT_PUBKEY", "VENTURESCOPE_SOLANA_RPC_URL"):
@@ -155,10 +176,21 @@ def main() -> None:
 
     print(f"Starting Streamlit on port {PORT} …")
     proc = subprocess.Popen(  # noqa: S603
-        [poetry_bin, "run", "streamlit", "run", "src/venturescope/app.py",
-         "--server.headless=true", f"--server.port={PORT}",
-         "--server.runOnSave=false", "--browser.gatherUsageStats=false"],
-        cwd=PROJECT_ROOT, env=env, stdout=log_handle, stderr=subprocess.STDOUT,
+        [
+            poetry_bin,
+            "run",
+            "streamlit",
+            "run",
+            "src/venturescope/app.py",
+            "--server.headless=true",
+            f"--server.port={PORT}",
+            "--server.runOnSave=false",
+            "--browser.gatherUsageStats=false",
+        ],
+        cwd=PROJECT_ROOT,
+        env=env,
+        stdout=log_handle,
+        stderr=subprocess.STDOUT,
     )
 
     try:
@@ -173,7 +205,9 @@ def main() -> None:
             page = ctx.new_page()
 
             page.goto(f"{BASE_URL}/?conv={conv_id}")
-            page.locator("[data-testid='history-loaded']").first.wait_for(state="attached", timeout=15_000)
+            page.locator("[data-testid='history-loaded']").first.wait_for(
+                state="attached", timeout=15_000
+            )
 
             page.get_by_role("tab", name="Calculator").click()
             mrr_tab = page.get_by_role("tab", name="MRR")
@@ -182,7 +216,9 @@ def main() -> None:
             page.get_by_text("🔒 MRR is locked").first.wait_for(state="visible", timeout=15_000)
 
             page.get_by_role("button", name="Unlock with USDC").first.click()
-            page.get_by_text("USDC on Solana Devnet", exact=False).first.wait_for(state="visible", timeout=12_000)
+            page.get_by_text("USDC on Solana Devnet", exact=False).first.wait_for(
+                state="visible", timeout=12_000
+            )
 
             print("=" * 60)
             print("Payment modal is open. Scan the QR with Phantom (devnet).")

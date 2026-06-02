@@ -7,16 +7,15 @@ import json
 import os
 import sys
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
 
+from solana.rpc.api import Client as RpcClient
 from solders.pubkey import Pubkey
 from solders.token.associated import get_associated_token_address
-from solana.rpc.api import Client as RpcClient
 
 from venturescope.config import get_settings
-from venturescope.paywall import USDC_DEVNET_MINT
 from venturescope.paywall.client import FakeSolanaClient, SignatureInfo, SolanaClient, TxRecord
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -95,7 +94,9 @@ def _write_fake_state(state_file: Path, atas: set[str]) -> None:
     os.replace(temp_name, state_file)
 
 
-def _bootstrap_fake(client: FakeSolanaClient, state_file: Path, merchant_pubkey: str, mint: str) -> BootstrapResult:
+def _bootstrap_fake(
+    client: FakeSolanaClient, state_file: Path, merchant_pubkey: str, mint: str
+) -> BootstrapResult:
     atas = _load_fake_state(state_file)
     ata = client.get_associated_token_account(merchant_pubkey, mint)
     if ata in atas:
@@ -105,11 +106,15 @@ def _bootstrap_fake(client: FakeSolanaClient, state_file: Path, merchant_pubkey:
     return BootstrapResult(created=True, ata=ata)
 
 
-def _bootstrap_real(client: SolanaClient, rpc_url: str, merchant_pubkey: str, mint: str) -> BootstrapResult:
+def _bootstrap_real(
+    client: SolanaClient, rpc_url: str, merchant_pubkey: str, mint: str
+) -> BootstrapResult:
     ata = client.get_associated_token_account(merchant_pubkey, mint)
     if client.account_exists(ata):
         return BootstrapResult(created=False, ata=ata)
-    raise RuntimeError(MISSING_ATA_GUIDANCE.format(mint=mint, merchant_pubkey=merchant_pubkey, rpc_url=rpc_url))
+    raise RuntimeError(
+        MISSING_ATA_GUIDANCE.format(mint=mint, merchant_pubkey=merchant_pubkey, rpc_url=rpc_url)
+    )
 
 
 def _resolve_locked_value(name: str, cli_value: str | None, settings_value: str) -> str:
@@ -154,7 +159,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         if args.client == "fake":
-            result = _bootstrap_fake(FakeSolanaClient(), args.fake_state_file, merchant_pubkey, mint)
+            result = _bootstrap_fake(
+                FakeSolanaClient(), args.fake_state_file, merchant_pubkey, mint
+            )
             status = "created (fake)" if result.created else "exists"
             print(f"{status}: {result.ata}")
             return 0

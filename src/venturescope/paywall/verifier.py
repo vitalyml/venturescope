@@ -7,7 +7,6 @@ from typing import Any, Literal
 
 from venturescope.paywall.client import SolanaClient, TxRecord
 
-
 Confirmation = Literal["confirmed", "finalized"]
 
 _TOKEN_PROGRAM_IDS = {
@@ -147,11 +146,15 @@ def _instruction_info(instruction: dict[str, Any]) -> dict[str, Any]:
 
 def _looks_like_token_transfer(instruction: dict[str, Any], info: dict[str, Any]) -> bool:
     program = _string_field(instruction, "program", "program_id", "programId")
-    transfer_type = _string_field(instruction, "type", "kind") or _string_field(info, "type", "kind")
+    transfer_type = _string_field(instruction, "type", "kind") or _string_field(
+        info, "type", "kind"
+    )
 
     program_matches = program is None or program in _TOKEN_PROGRAM_IDS
     type_matches = transfer_type is None or transfer_type in _TRANSFER_TYPES
-    has_transfer_fields = _string_field(info, "mint", "token_mint") is not None and _amount_field(info) is not None
+    has_transfer_fields = (
+        _string_field(info, "mint", "token_mint") is not None and _amount_field(info) is not None
+    )
     return program_matches and type_matches and has_transfer_fields
 
 

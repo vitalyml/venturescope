@@ -16,8 +16,7 @@ import streamlit as st
 
 from venturescope.config import get_settings
 from venturescope.ui import calculator as calc
-from venturescope.ui import charts
-from venturescope.ui import paywall_ui
+from venturescope.ui import charts, paywall_ui
 
 if TYPE_CHECKING:
     from venturescope.contracts import BusinessDocument
@@ -153,8 +152,8 @@ def render_calculator_panel(
     if the user hasn't opened Data yet, from the latest SchemaSnapshot.
     """
     if (
-        st.session_state.get("paywall_modal_open") 
-        and paywall_service is not None 
+        st.session_state.get("paywall_modal_open")
+        and paywall_service is not None
         and conversation_id is not None
     ):
         paywall_ui.render_payment_modal(paywall_service, conversation_id, get_settings())

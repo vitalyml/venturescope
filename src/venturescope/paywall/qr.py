@@ -5,8 +5,8 @@ from __future__ import annotations
 from io import BytesIO
 
 import qrcode
-from qrcode.image.pil import PilImage
 from qrcode.constants import ERROR_CORRECT_M
+from qrcode.image.pil import PilImage
 
 
 def render_qr_png(payload: str) -> bytes:

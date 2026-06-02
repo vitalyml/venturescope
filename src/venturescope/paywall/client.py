@@ -390,7 +390,7 @@ def _response_result(response: Any) -> Any:
     to_json = getattr(response, "to_json", None)
     if callable(to_json):
         raw = to_json()
-        if isinstance(raw, (str, bytes, bytearray)):
+        if isinstance(raw, str | bytes | bytearray):
             decoded = json.loads(raw)
             if isinstance(decoded, dict):
                 return decoded.get("result")

@@ -52,9 +52,12 @@ class _StubRpcClient:
         return outcome
 
 
+_SIG1 = "5j7s6NiJS3JAkvgkoc18WVAsiSaci2pxB2A6ueCJP4tprA2TFg9wSyTLeYouxPBJEMzJinENTkpA52YStRW5Dia7"
+_SIG2 = "2c4xWzCsCgYrXhVc4SqGtSAjDoFs8XRYG6BvW6dXqHpC8YRdmEKqfnudp1g8YfMP9NWWahkvNqA4DBExKWfm9cTd"
+
 SIGNATURE_PAYLOAD: list[dict[str, Any]] = [
     {
-        "signature": "5j7s6NiJS3JAkvgkoc18WVAsiSaci2pxB2A6ueCJP4tprA2TFg9wSyTLeYouxPBJEMzJinENTkpA52YStRW5Dia7",
+        "signature": _SIG1,
         "slot": 4242,
         "err": None,
         "memo": None,
@@ -62,7 +65,7 @@ SIGNATURE_PAYLOAD: list[dict[str, Any]] = [
         "confirmationStatus": "confirmed",
     },
     {
-        "signature": "2c4xWzCsCgYrXhVc4SqGtSAjDoFs8XRYG6BvW6dXqHpC8YRdmEKqfnudp1g8YfMP9NWWahkvNqA4DBExKWfm9cTd",
+        "signature": _SIG2,
         "slot": 4200,
         "err": None,
         "memo": None,
@@ -82,8 +85,18 @@ TX_PAYLOAD: dict[str, Any] = {
     "transaction": {
         "message": {
             "accountKeys": [
-                {"pubkey": REFERENCE_PUBKEY, "signer": False, "writable": False, "source": "transaction"},
-                {"pubkey": MERCHANT_OWNER, "signer": True, "writable": True, "source": "transaction"},
+                {
+                    "pubkey": REFERENCE_PUBKEY,
+                    "signer": False,
+                    "writable": False,
+                    "source": "transaction",
+                },  # noqa: E501
+                {
+                    "pubkey": MERCHANT_OWNER,
+                    "signer": True,
+                    "writable": True,
+                    "source": "transaction",
+                },  # noqa: E501
             ],
             "instructions": [
                 {
@@ -254,8 +267,18 @@ def test_rpc_client_account_exists_true_and_false() -> None:
         {"get_account_info": _make_response({"context": {"slot": 1}, "value": None})}
     )
 
-    assert RpcSolanaClient("https://api.devnet.example/", client=present).account_exists(REFERENCE_PUBKEY) is True
-    assert RpcSolanaClient("https://api.devnet.example/", client=absent).account_exists(REFERENCE_PUBKEY) is False
+    assert (
+        RpcSolanaClient("https://api.devnet.example/", client=present).account_exists(
+            REFERENCE_PUBKEY
+        )
+        is True
+    )
+    assert (
+        RpcSolanaClient("https://api.devnet.example/", client=absent).account_exists(
+            REFERENCE_PUBKEY
+        )
+        is False
+    )
 
 
 def test_rpc_client_ata_derivation_matches_fake_vector() -> None:

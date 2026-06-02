@@ -205,16 +205,10 @@ def _build_schema_json() -> str:
     cd.monthly_churn_rate = _p(5.0, unit="percent")
 
     c = doc.core
-    c.opex_salaries_monthly = _p(
-        2000.0, unit="money/month", currency="USD", with_component=True
-    )
+    c.opex_salaries_monthly = _p(2000.0, unit="money/month", currency="USD", with_component=True)
     c.opex_rent_utilities_monthly = _p(500.0, unit="money/month", currency="USD")
-    c.opex_marketing_monthly = _p(
-        1000.0, unit="money/month", currency="USD", with_component=True
-    )
-    c.opex_other_monthly = _p(
-        200.0, unit="money/month", currency="USD", with_component=True
-    )
+    c.opex_marketing_monthly = _p(1000.0, unit="money/month", currency="USD", with_component=True)
+    c.opex_other_monthly = _p(200.0, unit="money/month", currency="USD", with_component=True)
     c.fixed_serving_cost_monthly = _p(0.0, unit="money/month", currency="USD")
     c.capex_initial = _p(0.0, unit="money", currency="USD", with_component=True)
     c.founding_capital = _p(10_000.0, unit="money", currency="USD")

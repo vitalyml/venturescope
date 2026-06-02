@@ -16,11 +16,12 @@ def render_locked_panel(panel_name: str, on_unlock_click: Callable[[], None]) ->
     with st.container(border=True):
         st.subheader(f"🔒 {panel_name} is locked", anchor=False)
         st.caption("Unlock premium charts for this conversation with USDC on Solana devnet.")
-        
+
         if st.button("Unlock with USDC", type="primary", key=f"unlock_{panel_name}"):
             on_unlock_click()
-            
+
         st.warning("This is a devnet environment. Use devnet USDC only.", icon="⚠️")
+
 
 @st.dialog("Unlock with USDC")
 def render_payment_modal(
@@ -33,9 +34,7 @@ def render_payment_modal(
     intent = service.get_or_create_pending_intent(conversation_id)
     png = service.render_qr(intent)
 
-    st.image(
-        png, caption=f"Scan with Phantom or Solflare ({settings.paywall_price_usdc} USDC)"
-    )
+    st.image(png, caption=f"Scan with Phantom or Solflare ({settings.paywall_price_usdc} USDC)")
 
     with st.expander("Manual payment details"):
         st.write(f"Merchant pubkey: `{settings.merchant_pubkey}`")

@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING, Any
 
 from .constants import USDC_DECIMALS, USDC_DEVNET_MINT
 
-
 if TYPE_CHECKING:
     from venturescope.paywall.client import (
         FakeSolanaClient,

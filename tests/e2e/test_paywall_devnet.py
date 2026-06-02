@@ -129,11 +129,7 @@ def _read_reference_pubkey(page: Page) -> str:
 
     st.write(f"Reference pubkey: `{ref}`") renders as <p>...<code>ABC</code></p>.
     """
-    return (
-        page.locator("p", has_text="Reference pubkey:")
-        .locator("code")
-        .inner_text(timeout=5_000)
-    )
+    return page.locator("p", has_text="Reference pubkey:").locator("code").inner_text(timeout=5_000)
 
 
 def _send_devnet_usdc_payment(*, reference_pubkey: str, amount_atomic: int = 10_000) -> str:
@@ -186,7 +182,8 @@ def _send_devnet_usdc_payment(*, reference_pubkey: str, amount_atomic: int = 10_
     # Append reference pubkey as readonly non-signer (Solana Pay spec)
     ix = Instruction(
         program_id=base_ix.program_id,
-        accounts=list(base_ix.accounts) + [
+        accounts=list(base_ix.accounts)
+        + [
             AccountMeta(
                 pubkey=Pubkey.from_string(reference_pubkey),
                 is_signer=False,
