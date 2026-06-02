@@ -1,9 +1,9 @@
 {
   "events": [
     "🧠 planning step 1",
-    "↪ variable_cost_per_unit is web-preferred — forcing search first",
-    "→ search for «variable cost per subscriber for A subscription SaaS for design agencies in USA…»",
-    "🔍 search subagent → variable_cost_per_unit",
+    "↪ opex_other_monthly is web-preferred — forcing search first",
+    "→ search for «opex other monthly for A subscription SaaS for design agencies in USA priced in…»",
+    "🔍 search subagent → opex_other_monthly",
     "🧠 planning step 2",
     "✅ finishing turn"
   ],

@@ -70,6 +70,7 @@ def _idea() -> BusinessIdea:
         capex_budget_cap=10_000.0,
         time_horizon_months=12,
         today=date(2026, 5, 4),
+        business_tier="smb",
     )
 
 

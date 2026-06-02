@@ -143,7 +143,7 @@ def test_fixed_router_skips_confirmation_in_manager(
     settings = get_settings()
     pool = build_checkpointer_pool(settings)
     checkpointer = build_checkpointer(pool)
-    router = FixedProfileRouter("generic")
+    router = FixedProfileRouter("subscription_recurring")
     graph = build_graph(router, checkpointer)
     manager = ConversationManager(SessionLocal, graph, pool, router)
 
@@ -157,7 +157,7 @@ def test_fixed_router_skips_confirmation_in_manager(
         with SessionLocal() as session:
             conv = session.get(Conversation, conversation_id)
             assert conv is not None
-            assert conv.detected_profile == "generic"
+            assert conv.detected_profile == "subscription_recurring"
     finally:
         pool.close()
         if conversation_id is not None:
