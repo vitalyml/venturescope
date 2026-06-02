@@ -8,9 +8,11 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
 
+import psycopg
 import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -131,3 +133,137 @@ def browser_context_args(browser_context_args: dict[str, object]) -> dict[str, o
         "viewport": {"width": 1280, "height": 900},
         "ignore_https_errors": True,
     }
+
+
+# ---------------------------------------------------------------------------
+# Shared conversation seed
+# ---------------------------------------------------------------------------
+
+_E2E_DSN = "host=localhost port=5433 dbname=venturescope_e2e user=venture password=venture"
+
+
+def _build_schema_json() -> str:
+    """Return a BusinessDocument JSON string that makes the calculator succeed.
+
+    Mirrors the ``_document()`` fixture in ``test_subscription_recurring_calculator.py``
+    and adds the two fields that fixture omits (``launch_horizon_months``,
+    ``target_runway_months``) so all 16 ``INPUT_SPECS`` are non-None.
+    """
+    from venturescope.contracts import (
+        AtomicParameter,
+        BusinessDocument,
+        ParameterComponent,
+        ParameterStatus,
+        SourceType,
+    )
+    from venturescope.contracts.parameters import Parameter
+
+    def _p(
+        value: float | int,
+        *,
+        unit: str,
+        currency: str | None = None,
+        with_component: bool = False,
+    ) -> Parameter:  # type: ignore[type-arg]
+        p: Parameter = Parameter(  # type: ignore[type-arg]
+            value=value,
+            unit=unit,
+            currency=currency,
+            status=ParameterStatus.FOUND,
+            source=SourceType.USER,
+            source_ref="e2e-seed",
+            confidence="high",
+        )
+        if with_component:
+            p.components = [
+                ParameterComponent(
+                    key="line_item",
+                    value=AtomicParameter(  # type: ignore[type-arg]
+                        value=value,
+                        unit=unit,
+                        currency=currency,
+                        source=SourceType.USER,
+                        confidence="high",
+                    ),
+                )
+            ]
+        return p
+
+    doc = BusinessDocument.empty()
+
+    rs = doc.revenue_streams[0]
+    rs.price_per_unit = _p(50.0, unit="money/month", currency="USD")
+    rs.units_per_month_initial = _p(100.0, unit="subscribers")
+    rs.organic_new_subscribers_per_month = _p(10.0, unit="subscribers/month")
+    rs.variable_cost_per_unit = _p(
+        10.0, unit="money/subscriber", currency="USD", with_component=True
+    )
+
+    cd = doc.customer_dynamics
+    assert cd is not None
+    cd.acquisition_cost_per_customer = _p(100.0, unit="money/subscriber", currency="USD")
+    cd.monthly_churn_rate = _p(5.0, unit="percent")
+
+    c = doc.core
+    c.opex_salaries_monthly = _p(
+        2000.0, unit="money/month", currency="USD", with_component=True
+    )
+    c.opex_rent_utilities_monthly = _p(500.0, unit="money/month", currency="USD")
+    c.opex_marketing_monthly = _p(
+        1000.0, unit="money/month", currency="USD", with_component=True
+    )
+    c.opex_other_monthly = _p(
+        200.0, unit="money/month", currency="USD", with_component=True
+    )
+    c.fixed_serving_cost_monthly = _p(0.0, unit="money/month", currency="USD")
+    c.capex_initial = _p(0.0, unit="money", currency="USD", with_component=True)
+    c.founding_capital = _p(10_000.0, unit="money", currency="USD")
+    c.launch_horizon_months = _p(0, unit="months")
+    c.target_runway_months = _p(12, unit="months")
+    c.effective_tax_rate = _p(20.0, unit="percent")
+
+    return doc.model_dump_json()
+
+
+@pytest.fixture()
+def seeded_conversation(pg_ready: None) -> str:  # noqa: ARG001
+    """Insert a conversation with a user message and full schema snapshot.
+
+    Returns the conversation UUID string.  The Calculator tab only appears when
+    ``has_user_messages`` is True, so both a user and an assistant message are
+    seeded.  The schema snapshot is attached to the assistant message.
+    """
+    conv_id = str(uuid.uuid4())
+    user_msg_id = str(uuid.uuid4())
+    asst_msg_id = str(uuid.uuid4())
+    snap_id = str(uuid.uuid4())
+    schema_json = _build_schema_json()
+
+    with psycopg.connect(_E2E_DSN) as conn:
+        conn.execute(
+            "INSERT INTO conversations "
+            "  (id, created_at, updated_at, status, detected_profile) "
+            "VALUES (%s, now(), now(), 'active', 'generic')",
+            (conv_id,),
+        )
+        conn.execute(
+            "INSERT INTO messages "
+            "  (id, conversation_id, seq, role, content, created_at) "
+            "VALUES (%s, %s, 1, 'user', 'I run a subscription SaaS.', now())",
+            (user_msg_id, conv_id),
+        )
+        conn.execute(
+            "INSERT INTO messages "
+            "  (id, conversation_id, seq, role, content, created_at) "
+            "VALUES (%s, %s, 2, 'assistant', 'Got it. Let me analyse your business.', now())",
+            (asst_msg_id, conv_id),
+        )
+        conn.execute(
+            "INSERT INTO schema_snapshots "
+            "  (id, conversation_id, message_id, created_at, business_schema) "
+            "VALUES (%s, %s, %s, now(), %s::jsonb)",
+            (snap_id, conv_id, asst_msg_id, schema_json),
+        )
+        conn.commit()
+
+    return conv_id

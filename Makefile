@@ -2,7 +2,7 @@
 
 COMPOSE_FILE ?= infra/compose/docker-compose.dev.yml
 
-.PHONY: help install lint run lock db-up db-down db-reset migrate browsers test e2e c4-render c4-clean paywall-bootstrap
+.PHONY: help install lint run lock db-up db-down db-reset migrate browsers test e2e c4-render c4-clean paywall-bootstrap paywall-demo
 
 help: ## Show this help screen
 	@grep -E '^[a-zA-Z_-]+:.*##' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*##"}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -53,3 +53,6 @@ run: db-up ## Start Streamlit app (starts Postgres first)
 
 paywall-bootstrap: ## Bootstrap the merchant ATA for the paywall
 	poetry run python scripts/bootstrap_merchant_ata.py
+
+paywall-demo: ## Live paywall demo against devnet (seeds conv, opens modal, scan with Phantom)
+	poetry run python scripts/demo_paywall_live.py $(if $(CONV),--conv $(CONV))

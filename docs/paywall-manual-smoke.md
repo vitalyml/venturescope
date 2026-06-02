@@ -4,6 +4,10 @@ This document describes the manual end-to-end smoke procedure for the Solana
 USDC paywall against **Solana devnet**. It is the only sanctioned way to
 exercise the real `RpcSolanaClient` end-to-end; CI must never call live RPC.
 
+The flow is driven by `make paywall-demo`, which seeds a conversation with a
+complete business schema, starts Streamlit with `VENTURESCOPE_SOLANA_REAL=1`,
+and opens a headed Chromium browser already navigated to the payment modal.
+
 ## Prerequisites
 
 Before starting, verify each item:
@@ -13,63 +17,85 @@ Before starting, verify each item:
 - Devnet **SOL** in the merchant wallet for rent and fees. Use the Solana
   devnet faucet: <https://faucet.solana.com/>.
 - Devnet **USDC** in a payer wallet you control on a mobile device. Use the
-  Circle devnet faucet: <https://faucet.circle.com/>.
+  SPL token faucet: <https://spl-token-faucet.com/?token-name=USDC>.
 - A mobile wallet (Phantom or Solflare) with the network switched to
   **Devnet** and the same payer wallet imported.
-- A populated `.env` with:
-  - `VENTURESCOPE_SOLANA_CLUSTER=devnet`
-  - `VENTURESCOPE_SOLANA_RPC_URL=https://api.devnet.solana.com`
-  - `VENTURESCOPE_USDC_MINT=4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU`
-  - `VENTURESCOPE_MERCHANT_PUBKEY=<your merchant public key>`
-- Local Postgres up and migrations applied: `make db-up && make migrate`.
+- E2E Postgres up and migrated:
+  ```
+  COMPOSE_FILE=infra/compose/docker-compose.e2e.yml make db-up migrate
+  ```
+- Playwright Chromium installed: `make browsers` (one-time).
+- The two env vars exported in your shell:
+  ```
+  export VENTURESCOPE_MERCHANT_PUBKEY=<your merchant public key>
+  export VENTURESCOPE_SOLANA_RPC_URL=https://api.devnet.solana.com
+  ```
 
-## Step 1 — Bootstrap the merchant ATA
+## Step 1 — Bootstrap the merchant ATA (one-time)
 
 Confirm the merchant Associated Token Account (ATA) for the USDC mint exists.
 
 ```
-poetry run python -m scripts.bootstrap_merchant_ata --client real
+make paywall-bootstrap
 ```
 
 If the script reports the ATA is missing, create it once using the
 `spl-token` CLI command printed in the error. The script intentionally never
 signs or sends transactions.
 
-## Step 2 — Launch the app against real devnet
-
-Start Streamlit with the real RPC client enabled:
+## Step 2 — Run the live demo
 
 ```
-VENTURESCOPE_SOLANA_REAL=1 poetry run streamlit run src/venturescope/app.py
+make paywall-demo
 ```
 
-Open the local URL printed in the terminal (typically
-`http://localhost:8501`).
+What this does:
 
-## Step 3 — Open the paywall and capture the QR
+1. Inserts a fresh conversation + user/assistant messages + a fully populated
+   `BusinessDocument` schema snapshot into the E2E Postgres so the Calculator
+   tab renders all 16 locked panels.
+2. Starts Streamlit on port `8800` with `VENTURESCOPE_SOLANA_REAL=1`,
+   `VENTURESCOPE_FAKE_LLM=1`, and `VENTURESCOPE_FAKE_ROUTER_CLIENT=1` (the
+   LLM is stubbed; only the paywall path is live).
+3. Opens a headed Chromium browser, navigates to the seeded conversation,
+   switches to **Calculator → MRR**, clicks **Unlock with USDC**, and waits
+   for the payment modal to render.
+4. Opens the Playwright Inspector and pauses — leave it alone.
 
-1. Create a new conversation and exchange enough messages to surface the
-   Calculator tab.
-2. Navigate to **Calculator → MRR**.
-3. Click **Unlock**.
-4. The UI renders a Solana Pay QR code and a textual `solana:` URI for the
-   pending intent.
+## Step 3 — Pay with the mobile wallet
 
-## Step 4 — Pay with the mobile wallet
+1. Open Phantom or Solflare on your phone, confirm it is on **Devnet**.
+2. Scan the QR code from the browser tab.
+3. Review the amount and the merchant ATA destination shown by the wallet.
+4. Approve the transfer.
 
-1. Open Phantom or Solflare on your phone.
-2. Confirm the wallet network selector is set to **Devnet**.
-3. Scan the QR code from the browser tab.
-4. Review the amount and the merchant ATA destination shown by the wallet.
-5. Approve the transfer.
+## Step 4 — Watch the unlock
 
-## Step 5 — Verify unlock
+- Devnet confirmation usually finishes in 1–5 s.
+- The `@st.fragment(run_every=2.0)` polling fragment calls
+  `service.verify_and_unlock(intent)` on every tick.
+- Once the transaction is found and validated, the fragment calls
+  `st.rerun()`, the modal closes automatically, and all six paid charts
+  render in place of the locked panels.
+- Total wait after approving: ~5–10 s.
 
-1. Within roughly five seconds the verifier should mark the conversation
-   unlocked.
-2. The Calculator UI should refresh and all six paid tabs should render.
-3. Re-running the same Unlock flow on the same conversation must remain
-   unlocked (idempotency) and must not double-charge.
+**Do NOT click "Resume" in the Playwright Inspector** — the inspector is only
+there to keep the browser open so you can watch the transition. Close the
+browser window (or hit Resume) when you are done.
+
+## Resuming a previous demo
+
+If you closed the browser before the payment was detected but the transfer
+already landed on-chain, re-run the demo against the same conversation
+instead of seeding a new one:
+
+```
+make paywall-demo CONV=<conversation-uuid>
+```
+
+The script will reuse the existing pending intent. On first poll the verifier
+finds the on-chain transaction, marks the intent confirmed, and the charts
+unlock immediately.
 
 ## Troubleshooting
 
@@ -82,16 +108,19 @@ Open the local URL printed in the terminal (typically
   `spl-token create-account` command the script prints, then re-run Step 1.
 - **QR scans but no unlock after 30 seconds** — confirm the transaction shows
   status `Confirmed` in a devnet explorer
-  (<https://explorer.solana.com/?cluster=devnet>) and that the destination ATA
-  matches the one printed by the bootstrap script. A `wrong_destination` or
-  `amount_mismatch` rejection means the wallet picked an unexpected ATA or
-  edited the amount.
-- **Verifier never sees the transaction** — the payer wallet must include the
-  reference pubkey in the transaction's account list. Solana Pay-compliant
-  wallets do this automatically; if you sent a hand-crafted transfer, redo it
-  through the QR flow.
-- **`PaywallRpcError` on `account_exists`** — most often a bad RPC URL or
-  network error. Re-check `VENTURESCOPE_SOLANA_RPC_URL` and your network.
+  (<https://explorer.solana.com/?cluster=devnet>) and that the destination
+  ATA matches the one printed by the bootstrap script. A `wrong_destination`
+  or `amount_mismatch` rejection means the wallet picked an unexpected ATA
+  or edited the amount.
+- **Verifier never sees the transaction** — the payer wallet must include
+  the reference pubkey in the transaction's account list. Solana Pay-
+  compliant wallets do this automatically; if you sent a hand-crafted
+  transfer, redo it through the QR flow.
+- **Streamlit failed to start** — check `.demo-paywall.log` in the project
+  root for the underlying error.
+- **Modal closed but charts still locked** — refresh the page. The
+  `unlocked_at` column on the conversation will be set; `is_unlocked()`
+  returns True on the next render.
 
 ## Safety reminders
 
