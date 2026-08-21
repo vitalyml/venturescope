@@ -59,6 +59,7 @@ def test_app_main_configures_logging_once(monkeypatch: pytest.MonkeyPatch) -> No
 
     class _History:
         messages: list[object] = []
+        status = "active"
 
     class _Manager:
         def latest_conversation_id(self):

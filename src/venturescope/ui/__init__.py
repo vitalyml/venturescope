@@ -10,6 +10,10 @@ Three modules:
 from venturescope.ui.panel import render_calculator_panel, render_data_panel
 from venturescope.ui.settings_panel import build_session_budget, render_settings_panel
 
+# NB: render_lever_advisor_panel is intentionally NOT re-exported here. It lives in
+# ui/lever_panel.py and is imported directly (app.py) to avoid a circular import:
+# lever_panel -> conversation.freeform_context -> ui.calculator -> ui/__init__.
+
 __all__ = [
     "build_session_budget",
     "render_calculator_panel",

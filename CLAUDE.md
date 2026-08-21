@@ -189,6 +189,9 @@ Before reading files broadly, use code-review-graph MCP.
 | Change planner prompts / decomposition | `planner/prompts.py`, `planner/decompose.py` |
 | Change web-search subagent (loop, map-reduce, cache) | `search/` |
 | Change calculator engine | `calculators/subscription_recurring.py`, `calculators/SIMPLE_SUBSCRIPTION_V1.md` |
+| Change goal-seek (threshold search over the calculator) | `calculators/goal_seek.py` |
+| Change Lever Advisor (Pro) — goal-seek-over-tornado advisor | `lever_advisor/`, `docs/lever-advisor/design.md` |
+| Change finished-analysis grounding context builder | `conversation/freeform_context.py` |
 | Change extraction prompts / merge helpers | `extraction/` (prompts + deep-merge; main extraction loop lives in planner) |
 | Change schema fields | `contracts/` first; `schema/` is a compatibility re-export layer |
 | Change profile JSON | `schema/profiles/` |

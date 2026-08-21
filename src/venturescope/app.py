@@ -1398,6 +1398,16 @@ def main() -> None:
                 unsafe_allow_html=True,
             )
 
+            # Pro: Lever Advisor — появляется после того, как все параметры собраны
+            # (разговор finalized). Кнопка пока заглушка под оплату; клик запускает
+            # разработанную логику analyze_levers.
+            if history.status == "finalized":
+                from venturescope.ui.lever_panel import render_lever_advisor_panel
+
+                render_lever_advisor_panel(
+                    manager=manager, conversation_id=conv_id, history=history
+                )
+
             turn_in_flight = st.session_state.get("turn_in_flight", False)
             pending_prompt = st.session_state.get("pending_prompt")
             suggested_answers = [] if turn_in_flight else manager.active_suggested_answers(conv_id)
