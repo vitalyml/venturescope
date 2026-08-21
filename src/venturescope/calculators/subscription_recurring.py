@@ -250,7 +250,6 @@ def _collect_inputs(
             errors=errors,
             warnings=warnings,
             is_money=True,
-            requires_components=True,
         ),
         _required_float(
             "core.opex_rent_utilities_monthly",
@@ -264,7 +263,6 @@ def _collect_inputs(
             errors=errors,
             warnings=warnings,
             is_money=True,
-            requires_components=True,
         ),
         _required_float(
             "core.opex_other_monthly",
@@ -272,7 +270,6 @@ def _collect_inputs(
             errors=errors,
             warnings=warnings,
             is_money=True,
-            requires_components=True,
         ),
         _required_float(
             "core.founding_capital",
@@ -286,7 +283,6 @@ def _collect_inputs(
             errors=errors,
             warnings=warnings,
             is_money=True,
-            requires_components=True,
         ),
     ]
 
@@ -489,7 +485,6 @@ def _required_float(
     errors: list[str],
     warnings: list[str] | None = None,
     is_money: bool = False,
-    requires_components: bool = False,
 ) -> _InputValue | None:
     input_value = _parameter_to_float(path, parameter, errors=errors)
     _validate_parameter_quality(
@@ -499,7 +494,6 @@ def _required_float(
         warnings=warnings,
         is_required=True,
         is_money=is_money,
-        requires_components=requires_components,
     )
     return input_value
 
@@ -521,7 +515,6 @@ def _optional_float(
         warnings=None,
         is_required=False,
         is_money=is_money,
-        requires_components=False,
     )
     return input_value
 
@@ -551,12 +544,9 @@ def _validate_parameter_quality(
     warnings: list[str] | None,
     is_required: bool,
     is_money: bool,
-    requires_components: bool,
 ) -> None:
     if is_required and parameter.status == ParameterStatus.MISSING:
         errors.append(f"{path} is missing.")
-        if requires_components:
-            errors.append(f"{path} requires components but has no value yet.")
     if (
         parameter.status == ParameterStatus.FALLBACK_DEFAULT
         or parameter.source == SourceType.DEFAULT
@@ -568,28 +558,11 @@ def _validate_parameter_quality(
         errors.append(f"{path} is missing confidence.")
     if is_money and parameter.currency is None:
         errors.append(f"{path} is missing currency.")
-
-    numeric_value = _safe_float(parameter.value)
-    # ADR-0005 §E: requires-components paths must carry ≥1 component regardless
-    # of source. Previously WEB/DOCUMENT bypassed this check with only a
-    # warning; that allowed sub-component web results to masquerade as
-    # aggregate totals (e.g. one equipment price filling the whole capex_initial).
-    if (
-        requires_components
-        and numeric_value is not None
-        and numeric_value > 0
-        and not parameter.components
-    ):
-        errors.append(f"{path} is an unexplained aggregate and requires components.")
-
-
-def _safe_float(value: Any) -> float | None:
-    if value is None:
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
+    # Note: a grounded value (USER/WEB/DOCUMENT) with an empty `components`
+    # list is a valid *direct* total and is accepted here — see ADR-0007,
+    # which supersedes ADR-0005 §E's "components required regardless of
+    # source". Unsourced / DEFAULT / FALLBACK totals are still rejected by
+    # the source checks above, preserving the anti-masquerade intent.
 
 
 def _resolve_churn(

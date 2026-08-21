@@ -165,9 +165,70 @@ def test_subscription_recurring_blocks_default_high_impact_input() -> None:
     )
 
 
-def test_subscription_recurring_blocks_unexplained_user_aggregate() -> None:
+def test_subscription_recurring_accepts_direct_user_aggregate() -> None:
+    """The exact production-failure shape: a grounded USER total with no
+    components must be accepted, not blocked into an ask-user loop.
+
+    ADR-0007 supersedes ADR-0005 §E for grounded sources — a single grounded
+    number is a valid *direct* total; decomposition is optional (ADR-0006 §D).
+    """
     document = _document()
     document.core.opex_other_monthly.components = []
+    assert document.core.opex_other_monthly.source == SourceType.USER
+    assert (document.core.opex_other_monthly.value or 0) > 0
+
+    result = calculate_subscription_recurring(
+        document,
+        projection_months=12,
+        monte_carlo_runs=0,
+        random_seed=42,
+    )
+
+    computed = _subscription_computed(result)
+    assert computed.status == "SUCCESS", computed.errors
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "revenue_streams[0].variable_cost_per_unit",
+        "core.opex_salaries_monthly",
+        "core.opex_marketing_monthly",
+        "core.opex_other_monthly",
+        "core.capex_initial",
+    ],
+)
+def test_subscription_recurring_accepts_direct_grounded_aggregate(path: str) -> None:
+    """Whole-class lock: for every former component_sum field, a grounded
+    direct value with an empty components list is accepted. This is a general
+    mechanism (no per-field branch), not a per-case patch.
+    """
+    document = _document()
+    parameter = _param_at(document, path)
+    parameter.value = 25.0
+    parameter.components = []
+    parameter.source = SourceType.USER
+    parameter.status = ParameterStatus.FOUND
+
+    result = calculate_subscription_recurring(
+        document,
+        projection_months=12,
+        monte_carlo_runs=0,
+        random_seed=42,
+    )
+
+    computed = _subscription_computed(result)
+    assert computed.status == "SUCCESS", computed.errors
+
+
+def test_subscription_recurring_blocks_default_aggregate_without_components() -> None:
+    """Anti-masquerade survives the relaxation: an UNSOURCED/DEFAULT aggregate
+    with no components is still blocked by the source guard (ADR-0005 §E intent
+    for non-grounded values is preserved — only the grounded case is relaxed).
+    """
+    document = _document()
+    document.core.opex_other_monthly.components = []
+    document.core.opex_other_monthly.source = SourceType.DEFAULT
 
     result = calculate_subscription_recurring(
         document,
@@ -178,8 +239,9 @@ def test_subscription_recurring_blocks_unexplained_user_aggregate() -> None:
 
     computed = _subscription_computed(result)
     assert computed.status == "BLOCKED"
-    assert "core.opex_other_monthly is an unexplained aggregate and requires components." in (
-        computed.errors
+    assert (
+        "core.opex_other_monthly uses a default value; explicit planner input is required."
+        in computed.errors
     )
 
 
@@ -672,6 +734,13 @@ def _document() -> BusinessDocument:
     document.core.capex_initial = _money(0.0, unit="money", components=False)
     document.core.effective_tax_rate = _rate(20.0)
     return document
+
+
+def _param_at(document: BusinessDocument, path: str) -> Parameter[float]:
+    """Resolve a Parameter by the dot-path used in the calculator's validation."""
+    if path == "revenue_streams[0].variable_cost_per_unit":
+        return document.revenue_streams[0].variable_cost_per_unit
+    return getattr(document.core, path.removeprefix("core."))
 
 
 def _subscription_computed(document: BusinessDocument) -> SubscriptionRecurringComputed:
