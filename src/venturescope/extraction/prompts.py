@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from venturescope.extraction.models import ExtractionRequest
+
+if TYPE_CHECKING:
+    from venturescope.llm.client import LLMClient
 
 
 def _term(profile: dict[str, Any] | None, field_name: str) -> str:
@@ -75,6 +78,42 @@ class PromptBuilder:
 
     def build_question_text(self, profile: dict[str, Any], field_name: str) -> str:
         return build_question_text(profile, field_name)
+
+    def build_retry_question_text(
+        self,
+        *,
+        llm: LLMClient,
+        profile: dict[str, Any],
+        field_name: str,
+        original_question: str,
+        last_user_answer: str | None,
+    ) -> str | None:
+        """Reword a question after the user's previous answer yielded no usable value.
+
+        Returns a rephrased English question, or ``None`` if the LLM call fails so the
+        caller can fall back to the original-question-with-notice behaviour.
+        """
+        term = _term(profile, field_name)
+        system = (
+            "You rephrase a single data-collection question for a founder. "
+            "The user's previous answer did not contain a usable value for this field. "
+            "Reword the question so it does not read as a verbatim repeat: briefly "
+            "acknowledge that the previous answer wasn't usable, then ask again more "
+            "concretely, clarifying the expected unit or format. Keep it to one or two "
+            "sentences, English only. Do not invent example numbers or industry ranges. "
+            "Return only the question text."
+        )
+        user = (
+            f"Field: {term}\n"
+            f"Original question: {original_question}\n"
+            f"User's previous answer: {last_user_answer or '(empty)'}"
+        )
+        try:
+            text = llm.complete(system, user).strip()
+        except Exception:
+            # Any LLM failure must not break the turn; caller falls back to a notice.
+            return None
+        return text or None
 
     @staticmethod
     def _build_system_prompt(request: ExtractionRequest) -> str:

@@ -232,7 +232,14 @@ def build_graph(
                 short,
             )
             if result.soft_extraction_retry:
-                reply = f"{SOFT_NOTICE_PREFIX}{reply}"
+                rephrased = PromptBuilder().build_retry_question_text(
+                    llm=llm_client,
+                    profile=dict(profile),
+                    field_name=short,
+                    original_question=reply,
+                    last_user_answer=state.last_user_message,
+                )
+                reply = rephrased if rephrased is not None else f"{SOFT_NOTICE_PREFIX}{reply}"
             findings_block = _format_search_findings(result.recent_search_findings)
             if findings_block:
                 reply = f"{findings_block}\n\n{reply}"

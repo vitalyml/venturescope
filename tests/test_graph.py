@@ -503,10 +503,14 @@ def test_first_turn_routes_then_planner_asks_field(
     _assert_english(state_out["assistant_reply"])
 
 
-def test_soft_extraction_retry_prefixes_notice(
+def test_soft_extraction_retry_falls_back_to_notice(
     install_fake_llm: Any, allow_generic_profile: None
 ) -> None:
-    """Two consecutive ask_user calls with the same target → soft-retry banner."""
+    """Same-target re-ask + no scripted rephrase → fall back to the soft-retry banner.
+
+    The fake LLM has no ``text_responses``, so ``build_retry_question_text`` raises
+    internally and returns ``None``; the outer graph then prefixes ``SOFT_NOTICE_PREFIX``.
+    """
     target = "revenue_streams[0].price_per_unit"
     install_fake_llm(
         FakeLLMClient(
@@ -568,6 +572,73 @@ def test_soft_extraction_retry_prefixes_notice(
     assert third["planner_target_field"] == target
     assert third["assistant_reply"].startswith(SOFT_NOTICE_PREFIX)
     assert "Could you give the monthly price as a number?" in third["assistant_reply"]
+    _assert_english(third["assistant_reply"])
+
+
+def test_soft_extraction_retry_rephrases_question(
+    install_fake_llm: Any, allow_generic_profile: None
+) -> None:
+    """Same-target re-ask + a scripted rephrase → reworded question, no verbatim repeat."""
+    target = "revenue_streams[0].price_per_unit"
+    rephrased = "I couldn't read a number there — what monthly price do you charge, in US dollars?"
+    install_fake_llm(
+        FakeLLMClient(
+            structured_responses=[
+                _ask(target, "What is your monthly subscription price?"),
+                _evidence_zero(),
+                _ask(target, "What is your monthly subscription price?"),
+            ],
+        )
+    )
+
+    # The outer graph holds its own LLM client (intake guard + retry rephrase); give it
+    # only the rephrase text response, keyed so the intake guard's structured() call is
+    # unaffected and falls open as usual.
+    graph, _ = _build_outer(
+        router_profile="generic",
+        llm=FakeLLMClient(text_responses={("you rephrase", ""): rephrased}),
+    )
+    conversation_id = uuid4()
+    thread_id = str(conversation_id)
+
+    run_turn(
+        graph,
+        {
+            "conversation_id": conversation_id,
+            "messages": [{"role": "user", "content": "I sell consulting packages", "seq": 0}],
+            "last_user_message": "I sell consulting packages",
+        },
+        thread_id=thread_id,
+    )
+    run_turn(
+        graph,
+        {"conversation_id": conversation_id, "last_user_message": "United States"},
+        thread_id=thread_id,
+    )
+    run_turn(
+        graph,
+        {"conversation_id": conversation_id, "last_user_message": "USD"},
+        thread_id=thread_id,
+    )
+    second = run_turn(
+        graph,
+        {"conversation_id": conversation_id, "last_user_message": "indie"},
+        thread_id=thread_id,
+    )
+    assert second["assistant_reply"] == "What is your monthly subscription price?"
+    assert second["planner_target_field"] == target
+
+    third = run_turn(
+        graph,
+        {"conversation_id": conversation_id, "last_user_message": "uhh I don't really know"},
+        thread_id=thread_id,
+    )
+
+    assert third["planner_target_field"] == target
+    # The retry must not be a verbatim repeat and must not carry the raw fallback banner.
+    assert third["assistant_reply"] == rephrased
+    assert not third["assistant_reply"].startswith(SOFT_NOTICE_PREFIX)
+    assert third["assistant_reply"] != second["assistant_reply"]
     _assert_english(third["assistant_reply"])
 
 
